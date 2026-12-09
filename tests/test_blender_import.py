@@ -91,6 +91,33 @@ def run_blender_tests() -> None:
     assert sample_img.size[0] > 0 and sample_img.size[1] > 0
     print(f"[PASS] Packed TFC/PCC images created: {len(bpy.data.images)} (sample {sample_img.name} {sample_img.size[0]}x{sample_img.size[1]})")
 
+    # 3b. Character materials: hair/lash/eye/visor families, skin transmission is not a tint,
+    # spec-map emissive masks use one channel, and alpha is a packed channel
+    ash = resolver.get_package("BioH_Ashley_00")
+
+    def _ash_mat(name):
+        exp = next(e for e in ash.exports if e.object_name == name and e.class_name == "MaterialInstanceConstant")
+        return mat_builder.get_or_create_material(ash, exp)
+
+    fams = {
+        "HMF_HIR_PROAshley_Mat_1a": "hair",
+        "HMF_HED_PROLash_Mat_1a": "lash",
+        "HMF_EYE_PROAshley_MAT_1a": "eye",
+        "HMF_HGR_HVY_BRTb_VSR_MAT_1a": "visor",
+    }
+    for mname, fam in fams.items():
+        assert _ash_mat(mname).get("me3_material_family") == fam, mname
+    face = _ash_mat("HMF_HED_PROAshley_Face_Mat_1a")
+    fb = face.node_tree.nodes["Principled BSDF"]
+    assert fb.inputs["Base Color"].links and fb.inputs["Base Color"].links[0].from_node.type == "TEX_IMAGE", "face tinted"
+    assert fb.inputs["Subsurface Weight"].default_value > 0.1
+    assert all(img.alpha_mode == "CHANNEL_PACKED" for img in bpy.data.images)
+    marine = resolver.get_package("BioH_Marine_00")
+    san = mat_builder.get_or_create_material(marine, next(e for e in marine.exports if e.object_name == "HMM_ARM_SANa_MAT_1a"))
+    em = san.node_tree.nodes["Principled BSDF"].inputs["Emission Color"].links[0].from_node
+    assert em.type == "MIX" and em.inputs["A"].links[0].from_node.type == "MAP_RANGE", "emissive mask should be thresholded alpha"
+    print(f"[PASS] Character materials: {sorted(fams.values())}, face SSS, packed alpha, masked emissive")
+
     # 4. Test SkeletalMesh + AnimSequence (Blender 5.2 Layered Action)
     asari = resolver.get_package("Asari_Adept_MP")
     sk_exp = asari.find_exports_by_class("SkeletalMesh")[0]

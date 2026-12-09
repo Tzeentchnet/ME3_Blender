@@ -9,8 +9,9 @@ import bpy
 
 from ..me3_io.asset_resolver import AssetResolver
 from ..me3_io.diagnostics import note_issue
-from ..me3_io.material import MaterialData, TextureRef, parse_material
+from ..me3_io.material import MaterialData, TextureRef, is_placeholder_texture, parse_material
 from ..me3_io.package import ExportEntry, ME3Package
+from ..me3_io.properties import parse_export_properties
 from ..me3_io.texture import parse_texture2d
 
 
@@ -18,8 +19,13 @@ _SELECTOR_VEC_KEYWORDS = ("chooser", "mixer", "picker")
 # Vector parameters that are never a diffuse tint, even though their names contain "color".
 _NON_DIFFUSE_VEC_KEYWORDS = (
     "emis", "emmis", "spec", "phong", "fresnel", "rim", "fog", "glow", "refl", "cube", "env",
-    "tmission", "transmission", "subsurface", "sss",
+    "tmission", "transmission", "subsurface", "sss", "tmis", "tclr", "highlight", "aniso",
 )
+# Skin transmission (subsurface) colours on character head masters
+_TRANSMISSION_VEC_NAMES = ("TMIS_COLOR", "HED_TClr_Vector", "Tmission_Color")
+_TRANSMISSION_SCALAR_NAMES = ("TMis_Scalar", "HED_TMis_Scalar")
+_EMISSIVE_VEC_NAMES = ("Emissive_color", "Emis_Color", "Emissive", "QRN_ARM_ALL_Emis_Colour_Vector")
+_ALPHA_FORMATS = ("PF_DXT5", "PF_DXT3", "PF_A8R8G8B8")
 _GENERIC_TINT_NAMES = ("Diff_tint", "Diffuse_Tint", "Base_Color", "Color1", "Color/Bright", "Color")
 
 
@@ -53,6 +59,34 @@ def _pick_generic_tint(
         if any(k in name for k in ("diff", "color", "tint", "albedo")) and usable(name, val):
             return val
     return None
+
+
+def character_family(mdata: MaterialData) -> Optional[str]:
+    """Classify character masters that need their own graph: 'hair', 'lash', 'eye' or 'visor'.
+
+    Cooked ME3 masters keep only their parameter nodes, so families are recognised from the
+    master's name and its parameter names.
+    """
+    root = mdata.root_material.lower()
+    tex = {k.lower() for k in mdata.all_textures}
+    vec = {k.lower() for k in mdata.vectors}
+    if "hair" in root or tex & {"hair_diff", "hair_stack"}:
+        return "hair"
+    if "lash" in root or "hed_lash_diff" in tex:
+        return "lash"
+    if "eye_mask" in tex and "eye_iris_colour_vector" in vec:
+        return "eye"
+    if "vsr_colour_01" in vec:
+        return "visor"
+    return None
+
+
+def _texture_has_alpha(ref: TextureRef) -> bool:
+    try:
+        props, _ = parse_export_properties(ref.pkg, ref.export)
+    except Exception:
+        return False
+    return str(props.get("Format", "")) in _ALPHA_FORMATS
 
 
 def _get_tex_ci(mdata: MaterialData, *names: str) -> Optional[TextureRef]:
@@ -229,6 +263,9 @@ class MaterialBuilder:
         img.source = "FILE"
         img.filepath_raw = f"//me3_textures/{img.name}.dds"  # only used if the user unpacks
         img.colorspace_settings.name = "Non-Color" if (force_non_color or not tdata.srgb) else "sRGB"
+        # ME3 packs unrelated data (spec, emissive and opacity masks) into alpha. Without this,
+        # Blender treats alpha as coverage and blackens colour where alpha is 0.
+        img.alpha_mode = "CHANNEL_PACKED"
         self._image_cache[key] = img
         return img
 
@@ -689,8 +726,10 @@ class MaterialBuilder:
         norm_node = self._add_tex_node(nodes, links, mdata.normal_tex, (-420, -260), "Normal", force_non_color=True)
         self._add_normal_chain(nodes, links, norm_node, bsdf)
 
-        spec_pwr = _get_scalar_ci(mdata, "Spec_Pwr", "Spec_Power", default=None)
+        spec_pwr = _get_scalar_ci(mdata, "Spec_Pwr", "Spec_Power", "Phong_Spwr", default=None)
         bsdf.inputs["Roughness"].default_value = _spec_power_to_roughness(spec_pwr) if spec_pwr is not None else 0.55
+        self._add_spec_power_map(nodes, links, mdata, bsdf)
+        self._apply_transmission(mdata, bsdf)
 
         spec_node = self._add_tex_node(nodes, links, mdata.specular_tex, (-420, 0), "Specular/Mask", force_non_color=True)
         if spec_node is not None:
@@ -701,8 +740,35 @@ class MaterialBuilder:
 
         emis_allowed = _get_switch_ci(mdata, "Emis_Switch", default=True)
         if emis_allowed:
-            emis_node = self._add_tex_node(nodes, links, mdata.emissive_tex, (-420, -520), "Emissive")
-            if emis_node is not None:
+            emis_ref = mdata.emissive_tex
+            is_mask = emis_ref is not None and (
+                "mask" in emis_ref.param_name.lower()
+                or (
+                    mdata.specular_tex is not None
+                    and emis_ref.export.uindex == mdata.specular_tex.export.uindex
+                    and emis_ref.pkg is mdata.specular_tex.pkg
+                )
+            )
+            emis_node = self._add_tex_node(nodes, links, emis_ref, (-420, -520), "Emissive", force_non_color=is_mask)
+            if emis_node is not None and is_mask:
+                # A packed mask (e.g. Mask_emissive pointing at the spec map): light only where
+                # its alpha (or red, without alpha) is set, in the master's emissive colour.
+                mask_sock = emis_node.outputs["Alpha"] if _texture_has_alpha(emis_ref) else None
+                if mask_sock is None:
+                    sep = nodes.new("ShaderNodeSeparateColor")
+                    sep.location = (-240, -520)
+                    links.new(emis_node.outputs["Color"], sep.inputs["Color"])
+                    mask_sock = sep.outputs["Red"]
+                # Plates often sit at low mask values; only the bright strips are lights
+                mask_sock = _make_map_range(nodes, links, mask_sock, 0.0, 1.0, (-240, -620))
+                mask_sock.node.inputs["From Min"].default_value = 0.5
+                ecol = _get_vec_ci(mdata, *_EMISSIVE_VEC_NAMES)
+                if ecol is None or _is_near_black(ecol):
+                    ecol = (1.0, 1.0, 1.0, 1.0)
+                em_sock = _make_multiply_tint(nodes, links, mask_sock, _clamp_rgb(ecol, 1.0), (-180, -520))
+                links.new(em_sock, bsdf.inputs["Emission Color"])
+                bsdf.inputs["Emission Strength"].default_value = 2.0
+            elif emis_node is not None:
                 links.new(emis_node.outputs["Color"], bsdf.inputs["Emission Color"])
                 bsdf.inputs["Emission Strength"].default_value = 1.5
             elif "emmisive" in mdata.name.lower() or "emissive" in mdata.name.lower():
@@ -766,6 +832,127 @@ class MaterialBuilder:
 
         mat.surface_render_method = "BLENDED"
 
+    # ----- shared character helpers -----
+
+    def _add_spec_power_map(self, nodes, links, mdata: MaterialData, bsdf) -> None:
+        """Drive roughness from a specular-power stack (green channel: glossier is brighter)."""
+        for name, ref in mdata.all_textures.items():
+            low = name.lower()
+            if "spwr" in low and "stack" in low and not is_placeholder_texture(ref.export.object_name):
+                node = self._add_tex_node(nodes, links, ref, (-420, 120), "Spec Power", force_non_color=True)
+                if node is None:
+                    return
+                sep = nodes.new("ShaderNodeSeparateColor")
+                sep.location = (-200, 120)
+                links.new(node.outputs["Color"], sep.inputs["Color"])
+                links.new(_make_map_range(nodes, links, sep.outputs["Green"], 0.8, 0.2, (-20, 120)), bsdf.inputs["Roughness"])
+                return
+
+    def _apply_transmission(self, mdata: MaterialData, bsdf) -> None:
+        """Turn a head master's transmission colour into a light subsurface term."""
+        tcol = _get_vec_ci(mdata, *_TRANSMISSION_VEC_NAMES)
+        if tcol is None or _is_near_black(tcol):
+            return
+        amount = _get_scalar_ci(mdata, *_TRANSMISSION_SCALAR_NAMES, default=1.0)
+        amount = 1.0 if amount is None else max(0.0, min(1.0, amount))
+        peak = max(float(tcol[0]), float(tcol[1]), float(tcol[2]))
+        bsdf.inputs["Subsurface Weight"].default_value = 0.25 * amount
+        bsdf.inputs["Subsurface Radius"].default_value = tuple(max(0.05, float(c) / peak) for c in tcol[:3])
+        bsdf.inputs["Subsurface Scale"].default_value = 0.01
+
+    def _build_hair(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """Hair cards: green = strand brightness, alpha = coverage; colour comes from a vector."""
+        ref = _get_tex_ci(mdata, "HAIR_Diff", "Hair_Stack") or mdata.diffuse_tex
+        node = self._add_tex_node(nodes, links, ref, (-620, 200), "Hair", force_non_color=True)
+        col = _clamp_rgb(_get_vec_ci(mdata, "HED_Hair_Colour_Vector", "Hair_Color") or (0.08, 0.05, 0.03, 1.0), 1.0)
+        bsdf.inputs["Base Color"].default_value = col
+        if node is not None:
+            sep = nodes.new("ShaderNodeSeparateColor")
+            sep.location = (-400, 260)
+            links.new(node.outputs["Color"], sep.inputs["Color"])
+            # Strands average ~0.5 green: x2 keeps the master's colour as the mean
+            gain = nodes.new("ShaderNodeMath")
+            gain.operation = "MULTIPLY"
+            gain.inputs[1].default_value = 2.0
+            gain.location = (-240, 300)
+            links.new(sep.outputs["Green"], gain.inputs[0])
+            tinted = _make_multiply_tint(nodes, links, gain.outputs[0], col, (-80, 300))
+            links.new(tinted, bsdf.inputs["Base Color"])
+            links.new(node.outputs["Alpha"], bsdf.inputs["Alpha"])
+        hl = _get_vec_ci(mdata, "Highlight1Color", "Aniso_Color_1")
+        if hl is not None and not _is_near_black(hl):
+            peak = max(float(hl[0]), float(hl[1]), float(hl[2]))
+            bsdf.inputs["Specular Tint"].default_value = tuple(float(c) / peak for c in hl[:3]) + (1.0,)
+        bsdf.inputs["Roughness"].default_value = 0.4
+        mat.surface_render_method = "DITHERED"
+        mat.use_backface_culling = False
+
+    def _build_lash(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """Eyelash cards: the texture is coverage only; lashes are dark."""
+        ref = _get_tex_ci(mdata, "HED_Lash_Diff") or mdata.diffuse_tex or mdata.opacity_tex
+        col = _get_vec_ci(mdata, "HED_Lash_Diff_Vector")
+        bsdf.inputs["Base Color"].default_value = _clamp_rgb(col, 1.0) if col is not None else (0.01, 0.008, 0.006, 1.0)
+        bsdf.inputs["Roughness"].default_value = 0.6
+        node = self._add_tex_node(nodes, links, ref, (-420, 260), "Lash Opacity", force_non_color=True)
+        if node is not None:
+            sep = nodes.new("ShaderNodeSeparateColor")
+            sep.location = (-220, 260)
+            links.new(node.outputs["Color"], sep.inputs["Color"])
+            opac = _get_scalar_ci(mdata, "HED_Lash_Opac_Scalar", default=1.0)
+            mul = nodes.new("ShaderNodeMath")
+            mul.operation = "MULTIPLY"
+            mul.use_clamp = True
+            mul.inputs[1].default_value = 1.0 if opac is None else opac
+            mul.location = (-60, 260)
+            links.new(sep.outputs["Red"], mul.inputs[0])
+            links.new(mul.outputs[0], bsdf.inputs["Alpha"])
+        mat.surface_render_method = "DITHERED"
+        mat.use_backface_culling = False
+
+    def _build_eye(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """Eyes: greyscale iris tinted by EYE_Iris_Colour_Vector where EYE_Mask is red, under a glossy coat."""
+        diff = self._add_tex_node(nodes, links, _get_tex_ci(mdata, "EYE_Diff") or mdata.diffuse_tex, (-700, 300), "Eye Diffuse")
+        mask = self._add_tex_node(nodes, links, _get_tex_ci(mdata, "EYE_Mask"), (-700, 40), "Eye Mask", force_non_color=True)
+        color_sock = diff.outputs["Color"] if diff is not None else None
+        iris = _get_vec_ci(mdata, "EYE_Iris_Colour_Vector")
+        if color_sock is not None and mask is not None and iris is not None:
+            sep = nodes.new("ShaderNodeSeparateColor")
+            sep.location = (-480, 40)
+            links.new(mask.outputs["Color"], sep.inputs["Color"])
+            # The iris is grey (~0.5) in the texture, so x2 brings the tint back to the vector's colour
+            tinted = _make_multiply_tint(nodes, links, color_sock, _clamp_rgb(tuple(2.0 * c for c in iris[:3]) + (1.0,), 1.0), (-460, 300))
+            mix = _make_mix_rgba(nodes, "MIX", 0.0, (-240, 260))
+            links.new(sep.outputs["Red"], mix.inputs["Factor"])
+            links.new(color_sock, _mix_rgba_socket(mix, "A"))
+            links.new(tinted, _mix_rgba_socket(mix, "B"))
+            color_sock = _mix_rgba_socket(mix, "Result", is_output=True)
+        if color_sock is not None:
+            links.new(color_sock, bsdf.inputs["Base Color"])
+        iris_n = self._add_tex_node(nodes, links, _get_tex_ci(mdata, "EYE_Iris_Norm") or mdata.normal_tex, (-700, -240), "Iris Normal", force_non_color=True)
+        self._add_normal_chain(nodes, links, iris_n, bsdf)
+        bsdf.inputs["Roughness"].default_value = 0.35
+        bsdf.inputs["Coat Weight"].default_value = 1.0
+        bsdf.inputs["Coat Roughness"].default_value = 0.03
+        lens = self._add_tex_node(nodes, links, _get_tex_ci(mdata, "EYE_Lens_Norm"), (-700, -500), "Lens Normal", force_non_color=True)
+        if lens is not None:
+            nmap = nodes.new("ShaderNodeNormalMap")
+            nmap.location = (-120, -500)
+            links.new(lens.outputs["Color"], nmap.inputs["Color"])
+            links.new(nmap.outputs["Normal"], bsdf.inputs["Coat Normal"])
+
+    def _build_visor(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """Helmet visors: tinted, glossy glass with VSR_Opacity coverage."""
+        col = _get_vec_ci(mdata, "VSR_Colour_01") or (0.02, 0.02, 0.02, 1.0)
+        bsdf.inputs["Base Color"].default_value = _clamp_rgb(col, 1.0)
+        bsdf.inputs["Roughness"].default_value = 0.05
+        bsdf.inputs["Coat Weight"].default_value = 1.0
+        bsdf.inputs["Coat Roughness"].default_value = 0.02
+        opac = _get_scalar_ci(mdata, "VSR_Opacity", default=0.6)
+        bsdf.inputs["Alpha"].default_value = max(0.1, min(1.0, 0.6 if opac is None else opac))
+        norm = self._add_tex_node(nodes, links, _get_tex_ci(mdata, "HMM_VSR_Norm") or mdata.normal_tex, (-420, -260), "Visor Normal", force_non_color=True)
+        self._add_normal_chain(nodes, links, norm, bsdf)
+        mat.surface_render_method = "BLENDED"
+
     def get_or_create_material(self, pkg: ME3Package, exp: ExportEntry) -> bpy.types.Material:
         key = pkg.canonical_object_key(exp.uindex)
         cached = self._mat_cache.get(key)
@@ -812,7 +999,16 @@ class MaterialBuilder:
         elif root == "fogsheet_mm":
             self._build_fogsheet(mat, mdata, nodes, links, bsdf, out_node)
         else:
-            self._build_generic_pbr(mat, mdata, nodes, links, bsdf, out_node)
+            family = character_family(mdata)
+            builder = {
+                "hair": self._build_hair,
+                "lash": self._build_lash,
+                "eye": self._build_eye,
+                "visor": self._build_visor,
+            }.get(family, self._build_generic_pbr)
+            builder(mat, mdata, nodes, links, bsdf, out_node)
+            if family:
+                mat["me3_material_family"] = family
 
         self._mat_cache[key] = mat
         return mat

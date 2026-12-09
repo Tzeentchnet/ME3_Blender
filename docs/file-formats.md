@@ -336,6 +336,7 @@ Blender's decode of these files matches `decode_texture_pixels` to within 1/255 
 - **Tagged Property Sources**:
   - `MaterialInstanceConstant` / `MaterialInstanceTimeVarying`: `TextureParameterValues`, `VectorParameterValues`, `ScalarParameterValues`, and `Parent`.
   - `Material` / `DecalMaterial`: `BlendMode`, `TwoSided`, `LightingModel`, `OpacityMaskClipValue`, direct expression inputs (`DiffuseColor`, `Normal`, `SpecularColor`, `EmissiveColor`, `Opacity`, `OpacityMask`), and `Expressions` array (`MaterialExpressionScalarParameter`, `MaterialExpressionVectorParameter`, `MaterialExpressionStaticSwitchParameter`, and `TextureSample*` nodes).
+- **Cooked graphs**: cooking keeps only parameter expressions (`ScalarParameter`, `VectorParameter`, `TextureSampleParameter2D`/`Normal`/`Cube`, `StaticSwitchParameter`). Every other expression (Multiply, Lerp, TextureCoordinate, …) is removed, and an output pin (`DiffuseColor`, `Normal`, …) keeps its link only when it is wired straight to a parameter; otherwise its `Expression` is `0`. Some packages also carry a copy of a master with no `Expressions` at all, while the full parameter list sits in a `BIOG_*` package (for example `BIOG_HMF_HIR_PRO`, `BIOG_Humanoid_MASTER_MTR_R`). The shading network itself survives only as compiled shaders, so builders work from parameter names.
 - **Cooked Binary Tail (`_parse_fmaterial_binary`)**:
   Reads `FMaterialResource` after properties:
   1. `err_cnt` (`int32`) + `err_cnt` `FString` error messages.

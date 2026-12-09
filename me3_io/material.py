@@ -80,12 +80,23 @@ def _classify_texture_slot(param_name: str, tex_name: str) -> str:
     return "unknown"
 
 
+# Global stand-in textures (flat white/black/normal) that masters use as parameter defaults.
+# They carry no surface detail, so they never fill a diffuse/normal/specular/emissive slot.
+_PLACEHOLDER_PREFIXES = ("gbl_arm_all_",)
+
+
+def is_placeholder_texture(tex_name: str) -> bool:
+    return tex_name.lower().startswith(_PLACEHOLDER_PREFIXES)
+
+
 def _is_secondary_param(param_name: str) -> bool:
     p = param_name.lower()
     return p.startswith(("ice_", "detail_", "det_", "overlay_", "snow_"))
 
 
 def _assign_slot(mat: MaterialData, slot: str, ref: TextureRef) -> None:
+    if is_placeholder_texture(ref.export.object_name):
+        return
     if slot == "diffuse":
         if mat.diffuse_tex is None or (_is_secondary_param(mat.diffuse_tex.param_name) and not _is_secondary_param(ref.param_name)):
             mat.diffuse_tex = ref

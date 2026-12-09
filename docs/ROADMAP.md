@@ -118,7 +118,7 @@ The character workflow (model, then animations) is the most common use and has t
 | ~~N6 a, b: faster sampling, linear interpolation~~ | S | Done in 1.0.1 (`bisect`, `LINEAR` keys) |
 | ~~AnimSet picker~~ | M | Done. The sidebar's **Animations** panel lists every sequence (frame count, RateScale, AnimSet) from headers only, with a search field and tick boxes; only ticked sequences are decoded |
 | ~~Push imported Actions to NLA (optional)~~ | S | Done. *Push to NLA Tracks* option on both animation importers: one muted track per Action |
-| Dedicated character master material builder(s) | M | All 82 character MICs sampled in the audit go through the generic path. Cover skin, hair (alpha-tested, two-sided), eyes and armour tint masks |
+| ~~Dedicated character master material builder(s)~~ | M | Done. A survey of 84 character MICs found 29 masters, so builders are per family rather than per master: hair, eyelashes, eyes and visors get their own graphs; skin transmission becomes subsurface instead of a red tint; spec-map emissive masks emit from alpha only; global `GBL_ARM_ALL_*` placeholders no longer fill slots; and images use *Channel Packed* alpha (alpha-0 texels were rendering black, e.g. Tali's suit and Ashley's eyes). Checked by rendering Ashley, Garrus, Liara, James, Tali, EDI, Kaidan and the Prothean. Open: armour tint masks (`MultiPlayer` tint `B` channel), EDI's visor, MP weapon masters |
 | SkeletalMesh sockets as empties / bones | S | `Sockets` property on SkeletalMesh; useful for attaching weapons |
 | Renormalise skin weights (3.11 j) | S | |
 | Morph targets as shape keys | L | `MorphTargetSet` on heads; prerequisite for facial animation |
@@ -161,7 +161,7 @@ The character workflow (model, then animations) is the most common use and has t
 
 These are bigger bets. Each needs a short spike before it's scheduled.
 
-1. **Material graph translation.** Today seven master materials have hand-built Blender graphs and everything else gets a guessed Principled BSDF. Cooked materials still contain their `MaterialExpression*` objects (the parser already walks `Expressions`), so a translator from common expression nodes (TextureSample, Multiply, Lerp, Add, ComponentMask, VectorParameter, ScalarParameter, TexCoord, Panner, VertexColor, StaticSwitch) to Blender nodes could replace most of the hand-written builders and the generic fallback. Start with an expression-class histogram across the game to see what coverage is realistic.
+1. ~~**Material graph translation.**~~ **Not feasible (checked).** The histogram this item asked for shows that cooking strips every expression except parameters: in 1,081 Materials across 10 packages, the only expression classes left are `ScalarParameter`, `VectorParameter`, `TextureSampleParameter2D`/`Normal`/`Cube` and `StaticSwitchParameter` (plus 2 others). Output pins keep a link only when wired straight to a parameter. The graph survives only as compiled shader bytecode. Material fidelity has to come from per-master or per-family builders driven by parameter names.
 2. **Cinematics.** `InterpData` / Matinee groups hold camera tracks, actor movement and the animation sequence each actor plays. Importing a conversation or cutscene as a camera plus animated, placed characters would be a distinctive feature. Depends on 1.1 (timing, AnimSet handling).
 3. **Facial animation.** FaceFX (`FaceFXAnimSet`) drives morph targets and face bones. It depends on morph-target import and is a large reverse-engineering job.
 4. **Mass Effect Legendary Edition.** This is where most current modding happens, but it's a different engine build: different package versions, different serialisation details, and Oodle-compressed packages. Oodle decompression needs a proprietary library that can't be bundled. Treat it as a separate investigation, not an extension of the current reader.
@@ -174,8 +174,8 @@ These are bigger bets. Each needs a short spike before it's scheduled.
 
 1. ~~1.0.1 in full.~~ Done.
 2. ~~N4 (lights).~~ Done.
-3. Character materials (1.1). ~~AnimSet picker~~ done.
+3. ~~Character materials and the AnimSet picker (1.1).~~ Done.
 4. Game-free tests and CI (1.4), before the larger refactors below.
 5. Cross-import asset reuse (N3), the sub-level checklist (N5) and SFAR block reads (3.7).
 6. Baked lighting mode.
-7. A spike on material graph translation to decide whether it replaces the hand-built builders.
+7. ~~A spike on material graph translation.~~ Done: not feasible, cooked materials keep only parameter nodes (see §4).

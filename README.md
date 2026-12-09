@@ -108,7 +108,7 @@ To choose individual sequences instead of importing a whole package:
 
 - **Units and axes:** UE3 is left-handed, Z-up, centimetres. Imports are converted to Blender's right-handed, Z-up metres by mirroring Y and scaling by 0.01.
 - **Normals:** Custom split normals come from the game's packed tangent-space normals. Normal maps are converted from DirectX to OpenGL convention (green channel flipped).
-- **Materials:** A few ME3 master materials have hand-built node graphs (`ME3_OPAQUE_MM`, `Placeable_MM`, `LD_Hardsurfaces_MM`, `MultiPlayer_MASTER_MAT`, `VertexBlend_Surface2Ice_MM`, snow-pile and fog-sheet materials). Everything else falls back to a generic diffuse/normal/specular/emissive Principled BSDF guessed from parameter and texture names. Expect approximations, not exact matches with the game.
+- **Materials:** A few ME3 master materials have hand-built node graphs (`ME3_OPAQUE_MM`, `Placeable_MM`, `LD_Hardsurfaces_MM`, `MultiPlayer_MASTER_MAT`, `VertexBlend_Surface2Ice_MM`, snow-pile and fog-sheet materials). Character hair, eyelashes, eyes and helmet visors get their own graphs, and head masters get a light subsurface term from their skin transmission colour. Everything else falls back to a generic diffuse/normal/specular/emissive Principled BSDF guessed from parameter and texture names. Cooked materials keep their parameters but not their node graphs, so these are approximations, not exact matches with the game. Textures use Blender's *Channel Packed* alpha mode, because ME3 stores masks rather than transparency in most alpha channels.
 - **Original data:** Armatures store the UE3 reference skeleton in the custom properties `me3_bone_names` and `me3_ref_bones_json`. Animation import uses these for retargeting.
 
 ## Limitations

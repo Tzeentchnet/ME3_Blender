@@ -113,10 +113,11 @@ UE3 uses a **left-handed Z-up centimeter** coordinate system; Blender uses a **r
 
 - **Image Caching (`get_or_create_image`)**:
   - Caches `bpy.types.Image` by `(canonical_object_key, force_non_color)`.
-  - Calls `parse_texture2d(..., as_dds=True)` and packs the returned DDS bytes as the image's file (`img.pack(data=...)`, `source = "FILE"`, `filepath_raw = "//me3_textures/<name>.dds"`), then sets `colorspace_settings.name` to `"Non-Color"` (if `force_non_color` or `not tdata.srgb`) or `"sRGB"`. DXT textures stay block-compressed in the `.blend`, and Blender decodes packed images lazily on first display, so importing never holds decoded pixels or encodes PNGs (see [file formats §3.3](file-formats.md)).
+  - Calls `parse_texture2d(..., as_dds=True)` and packs the returned DDS bytes as the image's file (`img.pack(data=...)`, `source = "FILE"`, `filepath_raw = "//me3_textures/<name>.dds"`), then sets `colorspace_settings.name` to `"Non-Color"` (if `force_non_color` or `not tdata.srgb`) or `"sRGB"`, and `alpha_mode = "CHANNEL_PACKED"`: ME3 packs masks into alpha, and Blender's default would blacken colour wherever alpha is 0. DXT textures stay block-compressed in the `.blend`, and Blender decodes packed images lazily on first display, so importing never holds decoded pixels or encodes PNGs (see [file formats §3.3](file-formats.md)).
 - **Texture Slot Classification ([`me3_io/material.py`](../me3_io/material.py#L42-L99))**:
   - `_classify_texture_slot` identifies packed/utility textures (`msk3`, `spec_stack`, `detail_spec`, `detail_msk`, `spec_rgb`, `spec_img` -> `"specular"`; `tint_map`, `stripe_map`, `ice_mask`, `falloff`, `cubemap`, etc. -> `"mask"`) before matching `"normal"`, `"emissive"`, `"opacity"`, `"specular"`, and `"diffuse"` tokens.
   - `_is_secondary_param` prevents `ice_`, `detail_`, `det_`, `overlay_`, or `snow_` parameters from overwriting primary diffuse/normal slots.
+  - `is_placeholder_texture` keeps the global stand-ins (`GBL_ARM_ALL_White`, `_Black`, `_Norm`, `_NormHQ`) out of every slot; they stay in `all_textures`.
 - **Master Material Builders (`get_or_create_material`)**:
   Dispatches on `mdata.root_material.lower()` to build a Principled BSDF node graph:
 
@@ -129,7 +130,15 @@ UE3 uses a **left-handed Z-up centimeter** coordinate system; Blender uses a **r
   | `multiplayer_master_mat`, `mp_tnt_master_mat` | `_build_multiplayer_master` | `Diffuse_Stack_Map` tinted via `Tint_Map` RGB/Alpha masks (`Tint_Color01`, `Tint_Color02`, `SkinTone`), `Normal_Map`, and `Spec_Stack_Map` (`R` Specular, `G` Roughness, `A` Emissive mask). |
   | `snow_pile_01_mm`, `snow_pile_bg_01_mm` | `_build_snow_pile` | Separate diffuse/normal UV tiling (`Snow_Diff_Tile`, `Snow_Norm_TileX/Y`), `Diffuse_Tint`, fixed `0.65` roughness. |
   | `fogsheet_mm` | `_build_fogsheet` | Emission-only fog color with `FalloffTexture` dot `Falloff_Mixer (R G B)` * `MultiplyTexture1.R` * `0.15` alpha (`BLENDED`). |
-  | *(all others)* | `_build_generic_pbr` | Generic PBR graph using resolved `diffuse_tex`, `normal_tex`, `specular_tex`, `emissive_tex`, `opacity_tex`, tint vector heuristics, and `Spec_Pwr`. |
+  | *(others, by `character_family`)* | `_build_hair`, `_build_lash`, `_build_eye`, `_build_visor` | See below. The family is stored as the `me3_material_family` custom property. |
+  | *(all others)* | `_build_generic_pbr` | Generic PBR graph using resolved `diffuse_tex`, `normal_tex`, `specular_tex`, `emissive_tex`, `opacity_tex`, tint vector heuristics, `Spec_Pwr`/`Phong_Spwr`, a `*Spwr*Stack` green channel as roughness, and skin transmission. |
+
+- **Character families (`character_family`)**: cooked masters keep only their parameter nodes (links to the output pins are stripped), so character masters are recognised by name and parameter names, not by translating their graph:
+  - `hair` (master name contains `hair`, or a `HAIR_Diff`/`Hair_Stack` texture): base colour = `HED_Hair_Colour_Vector`/`Hair_Color` x texture green x 2, alpha = texture alpha, `Highlight1Color`/`Aniso_Color_1` as specular tint, `DITHERED`, no backface culling.
+  - `lash` (`lash` master, or `HED_Lash_Diff`): dark base colour (`HED_Lash_Diff_Vector`), alpha = texture red x `HED_Lash_Opac_Scalar`, `DITHERED`, two-sided.
+  - `eye` (`EYE_Mask` texture and `EYE_Iris_Colour_Vector`): `EYE_Diff` with the iris (mask red) tinted by `2 x EYE_Iris_Colour_Vector`, `EYE_Iris_Norm` as the base normal, a glossy coat with `EYE_Lens_Norm` as the coat normal.
+  - `visor` (`VSR_Colour_01` vector): `VSR_Colour_01` glass, alpha = `VSR_Opacity`, glossy coat, `BLENDED`.
+- **Generic-path character rules**: skin transmission vectors (`TMIS_COLOR`, `HED_TClr_Vector`, `Tmission_Color`) are never used as a diffuse tint; they set a light subsurface term (weight `0.25 x TMis_Scalar`, radius from the colour, scale 1 cm). An emissive texture that is a mask (param name contains `mask`, or the same texture as the spec map) emits from its alpha (red if the format has no alpha), remapped from 0.5-1 to 0-1, in the master's emissive colour or white.
 
 - **Blend Modes (`_apply_blend_mode`)**:
   - `BLEND_Additive`: `Transparent BSDF` + `Emission` via `Add Shader`, `surface_render_method = "BLENDED"`.
