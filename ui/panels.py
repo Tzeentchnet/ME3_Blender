@@ -5,7 +5,7 @@ from __future__ import annotations
 import bpy
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, IntProperty, StringProperty
 
-from .operators import TEX_SIZE_ITEMS
+from .operators import IGNORE_CHARACTERS_DESC, TEX_SIZE_ITEMS
 
 
 class ME3LevelListItem(bpy.types.PropertyGroup):
@@ -28,6 +28,7 @@ class ME3SceneProperties(bpy.types.PropertyGroup):
     import_static_meshes: BoolProperty(name="Static Meshes", default=True)
     import_skeletal_meshes: BoolProperty(name="Skeletal Meshes", default=True)
     import_lights: BoolProperty(name="Lights", default=True)
+    ignore_characters: BoolProperty(name="Ignore Characters", description=IGNORE_CHARACTERS_DESC, default=True)
     import_materials: BoolProperty(name="Materials & Textures", default=True)
     max_texture_size: EnumProperty(name="Max Tex Size", items=TEX_SIZE_ITEMS, default="1024")
 
@@ -65,6 +66,9 @@ class VIEW3D_PT_me3_importer(bpy.types.Panel):
             col.prop(props, "include_design_levels")
             col.prop(props, "import_static_meshes")
             col.prop(props, "import_skeletal_meshes")
+            sub = col.row()
+            sub.active = props.import_skeletal_meshes or props.import_static_meshes
+            sub.prop(props, "ignore_characters")
             col.prop(props, "import_lights")
             col.prop(props, "import_materials")
             col.prop(props, "max_texture_size")

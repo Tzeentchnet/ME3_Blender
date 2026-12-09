@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import struct
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
@@ -64,6 +65,7 @@ class Texture2DData:
     srgb: bool
     is_normal_map: bool
     rgba: Optional[np.ndarray]  # float32 (H, W, 4), bottom-up for Blender
+    dds: Optional[bytes] = None  # DDS file bytes of the chosen mip (as_dds=True)
 
 
 def _decode_rgb565(c: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -262,6 +264,114 @@ def decode_texture_pixels(raw: bytes, width: int, height: int, pixel_format: str
     return np.ascontiguousarray(out[::-1, :, :])
 
 
+# ---------------------------------------------------------------------------
+# DDS container output
+#
+# Blender reads DDS natively, so handing it the game's own block-compressed mip
+# (wrapped in a DDS header and packed into the .blend as-is) avoids decoding in
+# Python and PNG-encoding in img.pack(). Blender also decodes packed images
+# lazily: nothing is decompressed until the image is actually displayed.
+# ---------------------------------------------------------------------------
+
+_DDS_FOURCC = {"PF_DXT1": b"DXT1", "PF_DXT3": b"DXT3", "PF_DXT5": b"DXT5"}
+_DDS_BLOCK_BYTES = {"PF_DXT1": 8, "PF_DXT3": 16, "PF_DXT5": 16}
+_DDSD_CAPS, _DDSD_HEIGHT, _DDSD_WIDTH, _DDSD_PITCH = 0x1, 0x2, 0x4, 0x8
+_DDSD_PIXELFORMAT, _DDSD_LINEARSIZE = 0x1000, 0x80000
+_DDPF_ALPHAPIXELS, _DDPF_FOURCC, _DDPF_RGB = 0x1, 0x4, 0x40
+_DDSCAPS_TEXTURE = 0x1000
+
+
+def _dds_header(width: int, height: int, flags: int, pitch_or_linear: int, pixel_format: bytes) -> bytes:
+    hdr = (
+        struct.pack("<7I", 124, flags, height, width, pitch_or_linear, 0, 1)
+        + b"\0" * 44
+        + pixel_format
+        + struct.pack("<5I", _DDSCAPS_TEXTURE, 0, 0, 0, 0)
+    )
+    return b"DDS " + hdr
+
+
+def _flip_green_bc1_color_blocks(colors: np.ndarray, always_four_color: bool) -> None:
+    """Invert the green channel of BC1 colour blocks in place (DirectX -> OpenGL normal maps).
+
+    colors is a writable uint8 (N, 8) view: two RGB565 endpoints and 32 bits of 2-bit
+    indices. Every palette entry is a linear blend of the endpoints, so inverting G in
+    both endpoints inverts it in every texel. In DXT1 the endpoint order selects the
+    block mode (c0 > c1: 4 colours, else 3 colours + transparent), and the flip can
+    change the order; those blocks get their endpoints swapped and indices remapped
+    so they keep their mode. DXT3/DXT5 colour blocks are always 4-colour
+    (always_four_color), so their order doesn't matter.
+    """
+    c0 = colors[:, 0].astype(np.uint16) | (colors[:, 1].astype(np.uint16) << 8)
+    c1 = colors[:, 2].astype(np.uint16) | (colors[:, 3].astype(np.uint16) << 8)
+    four_color = c0 > c1
+    g_mask = np.uint16(0x07E0)
+    n0 = (c0 & ~g_mask) | (g_mask - (c0 & g_mask))
+    n1 = (c1 & ~g_mask) | (g_mask - (c1 & g_mask))
+    if always_four_color:
+        swap = np.zeros(len(colors), dtype=bool)
+    else:
+        # Keep the mode: 4-colour blocks need n0 > n1, 3-colour blocks need n0 <= n1.
+        # (The flip is a bijection, so endpoints that differed still differ.)
+        swap = np.where(four_color, n0 <= n1, n0 > n1)
+    e0 = np.where(swap, n1, n0)
+    e1 = np.where(swap, n0, n1)
+    colors[:, 0] = (e0 & 0xFF).astype(np.uint8)
+    colors[:, 1] = (e0 >> 8).astype(np.uint8)
+    colors[:, 2] = (e1 & 0xFF).astype(np.uint8)
+    colors[:, 3] = (e1 >> 8).astype(np.uint8)
+    if np.any(swap):
+        idx = colors[swap, 4:8].copy().view("<u4").ravel()
+        # Swapping endpoints maps index 0<->1 (bit pattern xor 1) in both modes, and
+        # 2<->3 in 4-colour mode only (3-colour: 2 = midpoint, 3 = transparent).
+        lo = idx & 0x55555555
+        hi = (idx >> 1) & 0x55555555
+        sw4 = four_color[swap]
+        flip_lo = np.where(sw4, np.uint32(0x55555555), ~hi & np.uint32(0x55555555))
+        idx = (idx & ~np.uint32(0x55555555)) | (lo ^ flip_lo)
+        colors[swap, 4:8] = idx.astype("<u4").view(np.uint8).reshape(-1, 4)
+
+
+def _bc_raw_to_dds(raw: bytes, width: int, height: int, pixel_format: str, flip_green: bool) -> Optional[bytes]:
+    bw = max(1, (width + 3) // 4)
+    bh = max(1, (height + 3) // 4)
+    block = _DDS_BLOCK_BYTES[pixel_format]
+    size = bw * bh * block
+    if len(raw) < size:
+        return None
+    data = raw[:size]
+    if flip_green:
+        blocks = np.frombuffer(data, dtype=np.uint8).reshape(-1, block).copy()
+        _flip_green_bc1_color_blocks(blocks[:, block - 8:], always_four_color=pixel_format != "PF_DXT1")
+        data = blocks.tobytes()
+    pf = struct.pack("<II4s5I", 32, _DDPF_FOURCC, _DDS_FOURCC[pixel_format], 0, 0, 0, 0, 0)
+    flags = _DDSD_CAPS | _DDSD_HEIGHT | _DDSD_WIDTH | _DDSD_PIXELFORMAT | _DDSD_LINEARSIZE
+    return _dds_header(width, height, flags, size, pf) + data
+
+
+def rgba_to_dds(rgba_top_down: np.ndarray) -> bytes:
+    """Wrap float (H, W, 4) RGBA in [0, 1] (top row first) as an uncompressed 32-bit BGRA DDS."""
+    h, w = rgba_top_down.shape[:2]
+    bgra = np.clip(rgba_top_down[:, :, [2, 1, 0, 3]] * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+    pf = struct.pack("<8I", 32, _DDPF_RGB | _DDPF_ALPHAPIXELS, 0, 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000)
+    flags = _DDSD_CAPS | _DDSD_HEIGHT | _DDSD_WIDTH | _DDSD_PIXELFORMAT | _DDSD_PITCH
+    return _dds_header(w, h, flags, w * 4, pf) + bgra.tobytes()
+
+
+def encode_mip_as_dds(raw: bytes, width: int, height: int, pixel_format: str, is_normal_map: bool) -> Optional[bytes]:
+    """DDS file bytes for one mip, with the same channel conventions as decode_texture_pixels.
+
+    DXT1/3/5 pass through compressed (normal maps get their green channel inverted at
+    block level). Other formats are decoded and stored as uncompressed BGRA.
+    """
+    if pixel_format in _DDS_FOURCC:
+        return _bc_raw_to_dds(raw, width, height, pixel_format, flip_green=is_normal_map)
+    decoded = decode_texture_pixels(raw, width, height, pixel_format, is_normal_map=is_normal_map)
+    if decoded is None:
+        return None
+    return rgba_to_dds(decoded[::-1])
+
+
 def _load_mip_bytes(mip: TextureMip, tfc_name: Optional[str], resolver: Optional[AssetResolver]) -> Optional[bytes]:
     if mip.flags & BULKDATA_UNUSED:
         return None
@@ -286,8 +396,13 @@ def parse_texture2d(
     resolver: Optional[AssetResolver] = None,
     max_size: int = 2048,
     decode: bool = True,
+    as_dds: bool = False,
 ) -> Texture2DData:
-    """Parse a Texture2D export and optionally decode the best mip <= max_size."""
+    """Parse a Texture2D export and optionally decode the best mip <= max_size.
+
+    With as_dds the chosen mip is returned as DDS file bytes (Texture2DData.dds)
+    instead of decoded pixels; see encode_mip_as_dds.
+    """
     props, r = parse_export_properties(pkg, exp)
 
     fmt_prop = props.get("Format")
@@ -326,6 +441,7 @@ def parse_texture2d(
     chosen_w = int(props.get("SizeX", 0) or 0)
     chosen_h = int(props.get("SizeY", 0) or 0)
     rgba: Optional[np.ndarray] = None
+    dds: Optional[bytes] = None
 
     if decode and mips:
         # Filter usable mips (prefer <= max_size; fallback to smallest available if all exceed)
@@ -336,11 +452,15 @@ def parse_texture2d(
             raw_bytes = _load_mip_bytes(mip, tfc_name, resolver)
             if raw_bytes is None:
                 continue
-            decoded = decode_texture_pixels(raw_bytes, mip.width, mip.height, pixel_format, is_normal_map=is_normal)
-            if decoded is not None:
+            if as_dds:
+                dds = encode_mip_as_dds(raw_bytes, mip.width, mip.height, pixel_format, is_normal_map=is_normal)
+                ok = dds is not None
+            else:
+                rgba = decode_texture_pixels(raw_bytes, mip.width, mip.height, pixel_format, is_normal_map=is_normal)
+                ok = rgba is not None
+            if ok:
                 chosen_w = mip.width
                 chosen_h = mip.height
-                rgba = decoded
                 break
 
     return Texture2DData(
@@ -353,4 +473,5 @@ def parse_texture2d(
         srgb=srgb,
         is_normal_map=is_normal,
         rgba=rgba,
+        dds=dds,
     )

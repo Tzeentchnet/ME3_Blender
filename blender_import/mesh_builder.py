@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from typing import Dict, List, Optional, Tuple
+from contextlib import contextmanager
+from typing import Dict, Iterator, List, Optional, Tuple
 
 import bpy
 import mathutils
@@ -51,6 +52,31 @@ def _compute_bone_tail_and_roll(
     return tail_dir, z_axis
 
 
+@contextmanager
+def _armature_edit_mode(arm_obj: bpy.types.Object) -> Iterator[bpy.types.ArmatureEditBones]:
+    """Edit mode for arm_obj, entered inside a private, otherwise empty scene.
+
+    Bones can only be created in edit mode, which needs bpy.ops.object.mode_set. bpy.ops
+    re-evaluates the context view layer before and after every operator, and in a large
+    level that has just had objects added that means rebuilding depsgraph relations for
+    the whole scene: ~0.5 s per call with 12k objects. A throwaway scene holding only
+    the armature makes the same calls take about a millisecond.
+    """
+    scene = bpy.data.scenes.new("ME3_ArmatureEdit")
+    try:
+        scene.collection.objects.link(arm_obj)
+        view_layer = scene.view_layers[0]
+        view_layer.objects.active = arm_obj
+        with bpy.context.temp_override(scene=scene, view_layer=view_layer, active_object=arm_obj, object=arm_obj):
+            bpy.ops.object.mode_set(mode="EDIT")
+            try:
+                yield arm_obj.data.edit_bones
+            finally:
+                bpy.ops.object.mode_set(mode="OBJECT")
+    finally:
+        bpy.data.scenes.remove(scene)
+
+
 class MeshBuilder:
     """Builds and caches Blender Mesh datablocks for StaticMeshes and SkeletalMeshes."""
 
@@ -59,6 +85,9 @@ class MeshBuilder:
         self.mat_builder = mat_builder
         # Keyed by canonical object path, so a mesh cooked into many sub-levels is built once.
         self._static_cache: Dict[str, bpy.types.Mesh] = {}
+        # Skeletal mesh key -> (armature data, mesh data, parsed mesh, armature object custom props)
+        self._skeletal_cache: Dict[str, Tuple[bpy.types.Armature, bpy.types.Mesh, SkeletalMeshData, dict]] = {}
+        self._cached_armatures: set = set()  # as_pointer() of armature data in _skeletal_cache
         self._placeholder_mats: Dict[str, bpy.types.Material] = {}
 
     def _placeholder_material(self, name: str) -> bpy.types.Material:
@@ -96,7 +125,7 @@ class MeshBuilder:
         mesh.polygons.add(num_polys)
         mesh.polygons.foreach_set("loop_start", np.arange(0, num_loops, 3, dtype=np.int32))
         mesh.polygons.foreach_set("loop_total", np.full(num_polys, 3, dtype=np.int32))
-        mesh.polygons.foreach_set("use_smooth", np.ones(num_polys, dtype=bool))
+        # Faces are smooth by default in Blender 4.1+ (no "sharp_face" attribute).
 
         # Material slots & per-polygon material_index
         mat_indices = np.zeros(num_polys, dtype=np.int32)
@@ -138,11 +167,16 @@ class MeshBuilder:
         mesh.validate(verbose=False)
         mesh.update()
 
-        # Assign custom split normals matching original vertex count via loop vertex indices
+        # Custom normals: the game stores one normal per vertex, so set them per vertex
+        # (about twice as fast as expanding them to every corner). validate() can drop
+        # degenerate faces but never vertices.
         try:
-            loop_vidx = np.empty(len(mesh.loops), dtype=np.int32)
-            mesh.loops.foreach_get("vertex_index", loop_vidx)
-            mesh.normals_split_custom_set(norms_bl[loop_vidx])
+            if len(mesh.vertices) == num_verts:
+                mesh.normals_split_custom_set_from_vertices(norms_bl)
+            else:
+                loop_vidx = np.empty(len(mesh.loops), dtype=np.int32)
+                mesh.loops.foreach_get("vertex_index", loop_vidx)
+                mesh.normals_split_custom_set(norms_bl[loop_vidx])
         except Exception as ex:
             note_issue(self.resolver, "custom normals", f"{pkg.name}.{mesh.name}", ex)
 
@@ -228,11 +262,7 @@ class MeshBuilder:
             if i > 0 and 0 <= bone.parent_index < len(sk.bones) and bone.parent_index != i:
                 children.setdefault(bone.parent_index, []).append(i)
 
-        prev_active = bpy.context.view_layer.objects.active
-        bpy.context.view_layer.objects.active = arm_obj
-        bpy.ops.object.mode_set(mode="EDIT")
-        try:
-            ebones = arm_data.edit_bones
+        with _armature_edit_mode(arm_obj) as ebones:
             existing_eb_ci = {eb.name.lower(): eb for eb in ebones}
             new_eb_by_idx: Dict[int, bpy.types.EditBone] = {}
             for i in missing_indices:
@@ -254,9 +284,6 @@ class MeshBuilder:
                     parent_eb = existing_eb_ci.get(sk.bones[bone.parent_index].name.lower())
                     if parent_eb is not None:
                         new_eb_by_idx[i].parent = parent_eb
-        finally:
-            bpy.ops.object.mode_set(mode="OBJECT")
-            bpy.context.view_layer.objects.active = prev_active
 
         if existing_raw:
             combined_raw = list(existing_raw)
@@ -279,8 +306,21 @@ class MeshBuilder:
         collection: bpy.types.Collection,
         name_override: Optional[str] = None,
         target_armature: Optional[bpy.types.Object] = None,
+        share_data: bool = False,
     ) -> Tuple[bpy.types.Object, bpy.types.Object, SkeletalMeshData]:
-        """Build Armature + skinned Mesh object for a USkeletalMesh export."""
+        """Build Armature + skinned Mesh object for a USkeletalMesh export.
+
+        With share_data, a SkeletalMesh already built by this builder (as a root, not as
+        an attachment) gets new objects that share its Armature and Mesh datablocks, the
+        way static mesh instances share meshes. Attaching a part to a shared armature
+        later gives that armature its own copy first.
+        """
+        key = pkg.canonical_object_key(exp.uindex)
+        if share_data and target_armature is None:
+            cached = self._skeletal_cache.get(key)
+            if cached is not None:
+                return self._instance_skeletal_mesh(cached, collection, name_override or cached[2].name)
+
         sk = parse_skeletal_mesh(pkg, exp)
         base_name = name_override or sk.name
 
@@ -288,6 +328,8 @@ class MeshBuilder:
         existing_ci: Optional[Dict[str, str]] = None
         if target_armature is not None:
             arm_obj = target_armature
+            if arm_obj.data.users > 1 or arm_obj.data.as_pointer() in self._cached_armatures:
+                arm_obj.data = arm_obj.data.copy()  # don't add bones to other instances' rig
             arm_data = arm_obj.data
             existing_ci = {b.name.lower(): b.name for b in arm_data.bones}
             missing_indices = [i for i, b in enumerate(sk.bones) if b.name.lower() not in existing_ci]
@@ -316,11 +358,7 @@ class MeshBuilder:
                 if i > 0 and 0 <= bone.parent_index < len(sk.bones) and bone.parent_index != i:
                     children.setdefault(bone.parent_index, []).append(i)
 
-            prev_active = bpy.context.view_layer.objects.active
-            bpy.context.view_layer.objects.active = arm_obj
-            bpy.ops.object.mode_set(mode="EDIT")
-            try:
-                ebones = arm_data.edit_bones
+            with _armature_edit_mode(arm_obj) as ebones:
                 created_ebones: List[bpy.types.EditBone] = []
                 for i, bone in enumerate(sk.bones):
                     eb = ebones.new(bone.name)
@@ -337,9 +375,6 @@ class MeshBuilder:
                 for i, bone in enumerate(sk.bones):
                     if i > 0 and 0 <= bone.parent_index < len(created_ebones) and bone.parent_index != i:
                         created_ebones[i].parent = created_ebones[bone.parent_index]
-            finally:
-                bpy.ops.object.mode_set(mode="OBJECT")
-                bpy.context.view_layer.objects.active = prev_active
 
             # Store original UE3 rest-pose local transforms on the armature for animation retargeting
             arm_obj["me3_bone_names"] = [b.name for b in sk.bones]
@@ -372,14 +407,54 @@ class MeshBuilder:
             vgroups = [mesh_obj.vertex_groups.new(name=existing_ci.get(b.name.lower(), b.name)) for b in sk.bones]
         else:
             vgroups = [mesh_obj.vertex_groups.new(name=b.name) for b in sk.bones]
-        b_idx = sk.bone_indices
-        b_wgt = sk.bone_weights
-        for v_i in range(len(sk.positions)):
-            for k in range(4):
-                w = float(b_wgt[v_i, k])
-                if w > 1e-4:
-                    bi = int(b_idx[v_i, k])
-                    if 0 <= bi < len(vgroups):
-                        vgroups[bi].add((v_i,), w, "REPLACE")
+        _assign_vertex_weights(vgroups, sk.bone_indices, sk.bone_weights)
 
+        if share_data and target_armature is None:
+            props = {k: arm_obj[k] for k in ("me3_bone_names", "me3_ref_bones_json") if k in arm_obj}
+            if key not in self._skeletal_cache:
+                self._skeletal_cache[key] = (arm_data, mesh, sk, props)
+                self._cached_armatures.add(arm_data.as_pointer())
         return arm_obj, mesh_obj, sk
+
+    @staticmethod
+    def _instance_skeletal_mesh(
+        cached: Tuple[bpy.types.Armature, bpy.types.Mesh, SkeletalMeshData, dict],
+        collection: bpy.types.Collection,
+        base_name: str,
+    ) -> Tuple[bpy.types.Object, bpy.types.Object, SkeletalMeshData]:
+        arm_data, mesh, sk, props = cached
+        arm_obj = bpy.data.objects.new(name=f"{base_name}_Armature", object_data=arm_data)
+        collection.objects.link(arm_obj)
+        for k, v in props.items():
+            arm_obj[k] = v
+        mesh_obj = bpy.data.objects.new(name=base_name, object_data=mesh)  # vertex groups live on the mesh
+        collection.objects.link(mesh_obj)
+        mesh_obj.parent = arm_obj
+        mod = mesh_obj.modifiers.new(name="Armature", type="ARMATURE")
+        mod.object = arm_obj
+        return arm_obj, mesh_obj, sk
+
+
+def _assign_vertex_weights(vgroups: list, bone_indices: np.ndarray, bone_weights: np.ndarray) -> None:
+    """Add skin weights with one VertexGroup.add() call per (bone, weight) pair.
+
+    Weights are stored as uint8/255, so a bone has at most 255 distinct weights; grouping
+    turns one Python call per vertex influence into a few hundred calls per mesh.
+    """
+    n_verts = len(bone_indices)
+    if n_verts == 0 or not vgroups:
+        return
+    vids = np.repeat(np.arange(n_verts, dtype=np.int64), bone_indices.shape[1])
+    bones = bone_indices.reshape(-1).astype(np.int64)
+    wq = np.rint(bone_weights.reshape(-1) * 255.0).astype(np.int64)
+    keep = (wq > 0) & (bones >= 0) & (bones < len(vgroups))
+    vids, bones, wq = vids[keep], bones[keep], wq[keep]
+    # A vertex listing the same bone twice keeps the later influence, as before.
+    keys = bones * 256 + wq
+    order = np.argsort(keys, kind="stable")
+    keys, vids = keys[order], vids[order]
+    starts = np.flatnonzero(np.r_[True, keys[1:] != keys[:-1]])
+    ends = np.r_[starts[1:], len(keys)]
+    for s, e in zip(starts.tolist(), ends.tolist()):
+        k = int(keys[s])
+        vgroups[k >> 8].add(vids[s:e].tolist(), (k & 0xFF) / 255.0, "REPLACE")

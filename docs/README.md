@@ -40,20 +40,20 @@ flowchart LR
 | [__init__.py](../__init__.py) | Extension entry point (`ME3AddonPreferences`, File > Import menu hooks, class/property registration). |
 | [me3_io/](../me3_io/__init__.py) | Blender-independent UE3/ME3 binary readers, archive/package parsers, property deserializer, and asset resolver. |
 | [me3_io/binary_reader.py](../me3_io/binary_reader.py) | Little-endian `BinaryReader`, UE3 primitive types (`FName`, `FBulkData`), block decompression, and packed normal decoding. |
-| [me3_io/package.py](../me3_io/package.py) | `.pcc` (ver `684` / `194`) package header, chunked zlib/LZO1X decompression, and Name/Import/Export tables. |
+| [me3_io/package.py](../me3_io/package.py) | `.pcc` (ver `684` / `194`) package header, chunked zlib (parallel, thread pool)/LZO1X decompression, and Name/Import/Export tables. |
 | [me3_io/sfar.py](../me3_io/sfar.py) | DLC `Default.sfar` archive reader with MD5 filelist indexing and LZMA block decompression. |
 | [me3_io/properties.py](../me3_io/properties.py) | UE3 object header skipping (`skip_object_header`) and tagged property stream parser (`read_tagged_properties`). |
-| [me3_io/asset_resolver.py](../me3_io/asset_resolver.py) | Indexes `CookedPCConsole` and `DLC` packages/TFCs, caches open `ME3Package` instances, and resolves cross-package `uindex` references. |
+| [me3_io/asset_resolver.py](../me3_io/asset_resolver.py) | Indexes `CookedPCConsole` and `DLC` packages/TFCs, caches open `ME3Package` instances (by count, or by decompressed size during level imports), and resolves cross-package `uindex` references. |
 | [me3_io/static_mesh.py](../me3_io/static_mesh.py) | `StaticMesh` LOD0 geometry, UVs, packed normals/tangents, vertex colors, and material sections parser. |
-| [me3_io/skeletal_mesh.py](../me3_io/skeletal_mesh.py) | `SkeletalMesh` `RefSkeleton`, GPU-skin vertex buffers, chunk bone-map remapping, and `ParentAnimComponent` hierarchy resolution. |
-| [me3_io/texture.py](../me3_io/texture.py) | `Texture2D` mip metadata, `.tfc` streaming, and vectorized NumPy BC1/BC2/BC3/BC5/V8U8/uncompressed decoders. |
+| [me3_io/skeletal_mesh.py](../me3_io/skeletal_mesh.py) | `SkeletalMesh` `RefSkeleton`, GPU-skin vertex buffers, chunk bone-map remapping, `ParentAnimComponent` hierarchy resolution, and character-rig detection (`head` + `pelvis` bones). |
+| [me3_io/texture.py](../me3_io/texture.py) | `Texture2D` mip metadata, `.tfc` streaming, vectorized NumPy BC1/BC2/BC3/BC5/V8U8/uncompressed decoders, and DDS output (DXT passthrough with block-level normal-map green flip). |
 | [me3_io/material.py](../me3_io/material.py) | `Material`, `MaterialInstanceConstant`, `FMaterialResource`, and `FStaticParameterSet` parser with parent-chain inheritance. |
 | [me3_io/animation.py](../me3_io/animation.py) | `AnimSet`, `BioAnimSetData`, and `AnimSequence` parser and keyframe track decompressor. |
-| [me3_io/level.py](../me3_io/level.py) | World `StreamingLevels`, `Level` actor list, `StaticMeshCollectionActor`, `StaticLightCollectionActor`, actor/component transforms, and lights. |
+| [me3_io/level.py](../me3_io/level.py) | World `StreamingLevels`, `Level` actor list, `StaticMeshCollectionActor`, `StaticLightCollectionActor`, actor/component transforms, lights, and optional character-actor filtering (`ignore_characters`). |
 | [blender_import/](../blender_import/__init__.py) | Blender 5.2 scene construction layer. |
 | [blender_import/coords.py](../blender_import/coords.py) | Coordinate system, quaternion, triangle winding, and 4x4 matrix conversions (UE3 LH Z-up cm to Blender RH Z-up m). |
-| [blender_import/mesh_builder.py](../blender_import/mesh_builder.py) | `MeshBuilder` for cached `bpy.types.Mesh` datablocks, unified armatures, and bone weights. |
-| [blender_import/material_builder.py](../blender_import/material_builder.py) | `MaterialBuilder` for packed `bpy.types.Image`s and ME3 shader-specialized Principled BSDF node graphs. |
+| [blender_import/mesh_builder.py](../blender_import/mesh_builder.py) | `MeshBuilder` for cached `bpy.types.Mesh` datablocks, shared skeletal-prop armatures/meshes, unified armatures, and bone weights. |
+| [blender_import/material_builder.py](../blender_import/material_builder.py) | `MaterialBuilder` for DDS-packed `bpy.types.Image`s and ME3 shader-specialized Principled BSDF node graphs. |
 | [blender_import/anim_builder.py](../blender_import/anim_builder.py) | `build_action_on_armature` creating Blender 5.2 Layered Actions from `AnimSequenceData`. |
 | [blender_import/level_builder.py](../blender_import/level_builder.py) | `import_level_package` assembling persistent and streaming sub-levels into Blender Collections. |
 | [ui/](../ui/__init__.py) | Blender UI operators and View3D sidebar panel. |

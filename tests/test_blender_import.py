@@ -162,11 +162,23 @@ def run_blender_tests() -> None:
     assert max_disp_gear > 0.05, f"Expected Garrus headgear mesh to animate, max_disp={max_disp_gear:.4f}"
     print(f"[PASS] Garrus unified rig & animated head/headgear: head_disp={max_disp_head:.3f}m, gear_disp={max_disp_gear:.3f}m")
 
-    # 6. Test BioD_Nor_134RomGarrus level import shares Armature between Garrus body & head
-    import_level_package(
+    # 6a. By default, level imports leave characters out (Garrus, his head, his bed sheets stay)
+    skip_stats = import_level_package(
         "BioD_Nor_134RomGarrus",
         resolver,
         options=LevelImportOptions(import_streaming_levels=False, import_materials=False),
+    )
+    skip_col = bpy.data.collections["BioD_Nor_134RomGarrus"]
+    assert skip_stats.skipped_characters >= 1, skip_stats
+    assert not any(o.name.startswith("SFXStuntActor_1864") for o in skip_col.objects), "Garrus imported despite ignore_characters"
+    print(f"[PASS] Level ignore_characters: skipped {skip_stats.skipped_characters} character(s), kept {skip_stats.skeletal_instances} skeletal prop(s)")
+    skip_col.name = "BioD_Nor_134RomGarrus_NoChars"
+
+    # 6b. With characters, BioD_Nor_134RomGarrus shares one Armature between Garrus body & head
+    import_level_package(
+        "BioD_Nor_134RomGarrus",
+        resolver,
+        options=LevelImportOptions(import_streaming_levels=False, import_materials=False, ignore_characters=False),
     )
     nor_col = bpy.data.collections["BioD_Nor_134RomGarrus"]
     gar_body_lvl = nor_col.objects["SFXStuntActor_1864"]

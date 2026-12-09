@@ -4,9 +4,9 @@ A Blender 5.x extension that reads **Mass Effect 3 (PC, 2012)** game data direct
 
 - **Static meshes** with UVs, custom split normals, vertex colours and material slots
 - **Skeletal meshes** (characters, creatures, weapons) with armatures and vertex weights. Head, hair and headgear parts are bound to the body armature
-- **Materials and textures**: Principled BSDF node graphs with decoded textures packed into the `.blend` (DXT1/3/5, BC5/3Dc, V8U8, G8, A8R8G8B8, FloatRGBA)
+- **Materials and textures**: Principled BSDF node graphs with textures packed into the `.blend` as DDS (DXT1/3/5 stay block-compressed; BC5/3Dc, V8U8, G8, A8R8G8B8 and FloatRGBA are decoded)
 - **Animations**: AnimSets/AnimSequences converted into Blender 5 layered Actions (one action per sequence)
-- **Levels**: `BioP_*` persistent levels with their `BioA_*`/`BioD_*` streaming sub-levels, mesh instances, collection actors, skeletal actors and lights, organised into collections
+- **Levels**: `BioP_*` persistent levels with their `BioA_*`/`BioD_*` streaming sub-levels, mesh instances, collection actors, skeletal actors and lights, organised into collections. Characters are left out by default
 
 Everything is parsed in pure Python and NumPy. You don't need any external tools, converters or ME3Explorer/Legendary Explorer exports.
 
@@ -67,10 +67,11 @@ Both `…\Mass Effect 3` and `…\Mass Effect 3\BIOGame` work as the root.
 | Streaming Sub-Levels | Also import every sub-level listed in the persistent level's `StreamingLevels` |
 | Design Levels (BioD_*) | Include design/gameplay sub-levels (props, characters, set dressing) |
 | Static Meshes / Skeletal Meshes / Lights | Toggle each actor type |
-| Materials & Textures | Build node materials and decode textures (slowest part of an import) |
-| Max Tex Size | Largest mip decoded: 512, 1024, 2048 or 4096 px |
+| Ignore Characters | On by default. Leaves out characters (pawns, and cinematic stunt actors with a character rig) along with their heads, hair, headgear and held props. Skeletal props such as doors, bed sheets and vehicles are still imported. Turn it off to get the characters placed in their cutscene positions |
+| Materials & Textures | Build node materials and pack textures |
+| Max Tex Size | Largest mip imported: 512, 1024, 2048 or 4096 px |
 
-Each level becomes a collection, with one child collection per sub-level and a `<level>_Lights` collection. Identical meshes share one mesh datablock across instances.
+Each level becomes a collection, with one child collection per sub-level and a `<level>_Lights` collection. Identical meshes share one mesh datablock across instances (skeletal props share their armature too).
 
 ### 2. File → Import menu
 
@@ -105,7 +106,7 @@ Each level becomes a collection, with one child collection per sub-level and a `
 - Lightmaps, collision, kismet/sequence logic, particle systems, landscapes/terrain, decals and post-process volumes are not imported.
 - Morph targets and face morphs (`BioMorphFace`) are not applied.
 - Light intensities are rough conversions; expect to re-balance lighting.
-- **Very large levels are heavy.** Importing a whole hub with all sub-levels (for example `BioP_Nor`: 111 sub-levels, 12k instances) takes about 7½ minutes and 3.4 GB of RAM (progress is shown in the status bar and the console). Switching such a scene to Material Preview or Rendered shading can use all available memory. For big maps, import individual `BioA_*` sub-levels, turn off *Design Levels*, use a 512 px texture cap, and inspect in Solid shading.
+- **Large levels are big scenes.** A whole hub with all sub-levels (for example `BioP_Nor`: 111 sub-levels, 12k instances, ~600 materials) imports in about 8 seconds and 1.6 GB of RAM with default options, or 15 seconds and 2.3 GB with characters (Blender 5.2, 1024 px textures). Progress is shown in the status bar and the console. Textures are decoded only when first displayed, so switching to Material Preview or Rendered shading is where the remaining cost lands: Blender then compiles every material and uploads every texture. For big maps, inspect in Solid shading first, or import individual `BioA_*` sub-levels.
 - `RateScale` on animation sequences is ignored, so some animations play slower than in game.
 - Items that fail to import (a mesh, texture, material, actor or animation) are skipped so the rest of the import can finish. The import then shows a warning with the number of failures, and lists each one in the console (**Window → Toggle System Console**). Level imports also print one progress line per sub-level there.
 

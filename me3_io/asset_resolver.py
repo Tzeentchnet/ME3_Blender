@@ -25,6 +25,7 @@ class AssetResolver:
         self._sfars: List[SfarArchive] = []
 
         self._pkg_cache: OrderedDict[str, ME3Package] = OrderedDict()
+        self._cache_byte_budget = 0  # 0: limit by max_cached_packages (see large_cache)
         # (package, uindex, hint key) -> result; misses are cached per hint set only.
         self._resolve_cache: Dict[Tuple[str, int, Tuple[str, ...]], Optional[Tuple[ME3Package, ExportEntry]]] = {}
 
@@ -243,8 +244,34 @@ class AssetResolver:
     def _put_cache(self, key: str, pkg: ME3Package) -> None:
         self._pkg_cache[key] = pkg
         self._pkg_cache.move_to_end(key)
-        while len(self._pkg_cache) > self.max_cached_packages:
-            self._pkg_cache.popitem(last=False)
+        self._evict()
+
+    def _evict(self) -> None:
+        budget = self._cache_byte_budget
+        if budget:
+            total = sum(p.buffer_size for p in self._pkg_cache.values())
+            while len(self._pkg_cache) > 1 and total > budget:
+                total -= self._pkg_cache.popitem(last=False)[1].buffer_size
+        else:
+            while len(self._pkg_cache) > self.max_cached_packages:
+                self._pkg_cache.popitem(last=False)
+
+    @contextmanager
+    def large_cache(self, max_bytes: int = 1 << 30) -> Iterator[None]:
+        """Inside the block, bound the package cache by decompressed size instead of count.
+
+        A level import touches every sub-level twice (once to index it for cross-package
+        lookups, once to import it). With the 48-package cap a hub like BioP_Nor
+        (116 packages, ~450 MiB) parsed everything twice. Afterwards the cache is trimmed
+        back to max_cached_packages so the long-lived resolver stays small.
+        """
+        prev = self._cache_byte_budget
+        self._cache_byte_budget = max_bytes
+        try:
+            yield
+        finally:
+            self._cache_byte_budget = prev
+            self._evict()
 
     def read_tfc_slice(self, tfc_name: str, offset: int, size: int) -> Optional[bytes]:
         key = tfc_name.lower()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import struct
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Tuple
 
@@ -174,6 +175,16 @@ class ExportEntry:
     class_name: str = ""
 
 
+_POOL: Optional[ThreadPoolExecutor] = None
+
+
+def _decompress_pool() -> ThreadPoolExecutor:
+    global _POOL
+    if _POOL is None:
+        _POOL = ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1), thread_name_prefix="me3_zlib")
+    return _POOL
+
+
 class ME3Package:
     """Represents a decompressed Mass Effect 3 .pcc package."""
 
@@ -199,6 +210,7 @@ class ME3Package:
         self._exports_by_class: Dict[str, List[ExportEntry]] = {}
         self._exports_by_path: Dict[str, ExportEntry] = {}
         self._canon_keys: Dict[int, str] = {}
+        self._path_cache: Dict[int, str] = {}
 
         self._parse(raw_bytes)
 
@@ -241,6 +253,7 @@ class ME3Package:
             chunks = [r.unpack("<IIII") for _ in range(chunk_count)]
             max_end = max(uoff + usize for uoff, usize, _, _ in chunks)
             buf = bytearray(max_end)
+            blocks: List[Tuple[int, bytes, int]] = []  # (output offset, compressed bytes, size)
             for uoff, usize, coff, _csize in chunks:
                 cr = BinaryReader(raw, coff)
                 csig = cr.read_u32()
@@ -255,19 +268,21 @@ class ME3Package:
                 blks = [cr.unpack("<II") for _ in range(num_blks)]
                 out_pos = uoff
                 for bc, bu in blks:
-                    comp_data = cr.read_bytes(bc)
-                    if self.compression_flags == 1:
-                        dec = zlib.decompress(comp_data)
-                    elif self.compression_flags == 2:
-                        dec = _decompress_lzo1x(comp_data, bu)
-                    elif self.compression_flags == 0:
-                        dec = comp_data
-                    else:
-                        raise NotImplementedError(f"Unsupported PCC compression_flags={self.compression_flags}")
-                    if len(dec) != bu:
-                        raise ValueError(f"Chunk block size mismatch: {len(dec)} != {bu}")
-                    buf[out_pos:out_pos + bu] = dec
+                    blocks.append((out_pos, cr.read_bytes(bc), bu))
                     out_pos += bu
+            if self.compression_flags == 1:
+                # zlib releases the GIL, so a package's blocks decompress in parallel.
+                decoded = _decompress_pool().map(zlib.decompress, [b[1] for b in blocks])
+            elif self.compression_flags == 2:
+                decoded = (_decompress_lzo1x(comp, bu) for _, comp, bu in blocks)
+            elif self.compression_flags == 0:
+                decoded = (comp for _, comp, _ in blocks)
+            else:
+                raise NotImplementedError(f"Unsupported PCC compression_flags={self.compression_flags}")
+            for (out_pos, _comp, bu), dec in zip(blocks, decoded):
+                if len(dec) != bu:
+                    raise ValueError(f"Chunk block size mismatch: {len(dec)} != {bu}")
+                buf[out_pos:out_pos + bu] = dec
             self._buffer = bytes(buf)
         else:
             self._buffer = raw
@@ -363,28 +378,31 @@ class ME3Package:
         return f"{imp.object_name}_{imp.object_number - 1}" if imp.object_number > 0 else imp.object_name
 
     def get_full_object_path(self, uindex: int) -> str:
-        """Return dot-separated object path within package (e.g. 'Group.Sub.Name')."""
-        parts: List[str] = []
+        """Return dot-separated object path within package (e.g. 'Group.Sub.Name').
+
+        Memoised: each entry's path is its outer's path plus its own name, so building
+        the path table for a whole package is linear instead of O(exports x depth).
+        """
+        cache = self._path_cache
+        hit = cache.get(uindex)
+        if hit is not None:
+            return hit
+        chain: List[Tuple[int, str]] = []
+        visited = set()
         cur = uindex
-        guard = 0
-        while cur != 0 and guard < 64:
-            guard += 1
-            if cur > 0:
-                exp = self.get_export(cur)
-                if exp is None:
-                    break
-                nm = f"{exp.object_name}_{exp.object_number - 1}" if exp.object_number > 0 else exp.object_name
-                parts.append(nm)
-                cur = exp.outer_index
-            else:
-                imp = self.get_import(cur)
-                if imp is None:
-                    break
-                nm = f"{imp.object_name}_{imp.object_number - 1}" if imp.object_number > 0 else imp.object_name
-                parts.append(nm)
-                cur = imp.outer_index
-        parts.reverse()
-        return ".".join(parts)
+        while cur != 0 and cur not in cache and cur not in visited and len(chain) < 64:
+            entry = self.get_export(cur) if cur > 0 else self.get_import(cur)
+            if entry is None:
+                break
+            visited.add(cur)
+            nm = f"{entry.object_name}_{entry.object_number - 1}" if entry.object_number > 0 else entry.object_name
+            chain.append((cur, nm))
+            cur = entry.outer_index
+        base = cache.get(cur, "")
+        for uid, nm in reversed(chain):
+            base = f"{base}.{nm}" if base else nm
+            cache[uid] = base
+        return cache.get(uindex, "")
 
     def find_exports_by_class(self, class_name: str) -> List[ExportEntry]:
         return self._exports_by_class.get(class_name, [])
@@ -420,6 +438,11 @@ class ME3Package:
     def export_paths(self) -> Iterable[str]:
         """Lower-cased full object paths of all exports."""
         return self._exports_by_path.keys()
+
+    @property
+    def buffer_size(self) -> int:
+        """Size of the decompressed package data held in memory."""
+        return len(self._buffer)
 
     def get_export_bytes(self, exp: ExportEntry) -> memoryview:
         start = exp.serial_offset

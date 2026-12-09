@@ -17,6 +17,7 @@ from .binary_reader import (
 from .package import ExportEntry, ME3Package
 from .diagnostics import note_issue
 from .properties import PropertyCollection, parse_export_properties
+from .skeletal_mesh import is_character_skeleton, parse_skeletal_mesh_bone_names
 
 
 def ue3_rotator_to_matrix4x4(rot: Tuple[int, int, int]) -> List[float]:
@@ -92,6 +93,7 @@ class SkeletalMeshInstance:
     hidden: bool = False
     component_uid: int = 0
     parent_component_uid: int = 0
+    actor_class: str = ""
 
 
 @dataclass(slots=True)
@@ -120,6 +122,7 @@ class LevelData:
     static_instances: List[StaticMeshInstance] = field(default_factory=list)
     skeletal_instances: List[SkeletalMeshInstance] = field(default_factory=list)
     lights: List[LightInstance] = field(default_factory=list)
+    skipped_characters: int = 0  # character actors left out by ignore_characters
 
 
 def _prop_ci(props: PropertyCollection, *names: str, default=None):
@@ -387,13 +390,49 @@ def parse_streaming_levels(pkg: ME3Package) -> List[StreamingLevelRef]:
     return refs
 
 
+def _is_character_mesh(
+    mesh_pkg: ME3Package,
+    mesh_exp: ExportEntry,
+    cache: Dict[str, bool],
+) -> bool:
+    key = mesh_pkg.canonical_object_key(mesh_exp.uindex)
+    hit = cache.get(key)
+    if hit is None:
+        try:
+            hit = is_character_skeleton(parse_skeletal_mesh_bone_names(mesh_pkg, mesh_exp))
+        except Exception:
+            hit = False
+        cache[key] = hit
+    return hit
+
+
+def _is_character_actor(
+    actor_cls: str,
+    skel_meshes: List[Tuple[ME3Package, ExportEntry]],
+    cache: Dict[str, bool],
+) -> bool:
+    """A pawn, or an actor (stunt actor, SkeletalMeshActor, ...) whose rig is a character rig."""
+    if "pawn" in actor_cls.lower():
+        return True
+    return any(_is_character_mesh(mp, me, cache) for mp, me in skel_meshes)
+
+
 def parse_level(
     pkg: ME3Package,
     resolver: Optional[AssetResolver] = None,
     include_hidden: bool = False,
+    ignore_characters: bool = False,
+    character_cache: Optional[Dict[str, bool]] = None,
 ) -> LevelData:
-    """Parse World streaming levels, StaticMesh/Light CollectionActors, Actors, and Lights from a PCC."""
+    """Parse World streaming levels, StaticMesh/Light CollectionActors, Actors, and Lights from a PCC.
+
+    ignore_characters leaves out every mesh of character actors (pawns, and stunt/skeletal
+    actors with a character rig), including attached heads, hair and held props.
+    character_cache (canonical mesh key -> is character) can be shared across calls.
+    """
     level_data = LevelData(package_name=pkg.name)
+    if character_cache is None:
+        character_cache = {}
 
     # 1. StreamingLevels from BioWorldInfo / WorldInfo
     level_data.streaming_levels = parse_streaming_levels(pkg)
@@ -566,13 +605,47 @@ def parse_level(
                 seen_comp_uids.add(child_exp.uindex)
                 cand_comp_uids.append(child_exp.uindex)
 
-        for c_uid in cand_comp_uids:
-            c_exp = pkg.get_export(c_uid)
-            if c_exp is None:
-                continue
+        comp_exps = [e for e in (pkg.get_export(u) for u in cand_comp_uids) if e is not None]
+        resolved_comps: Dict[int, tuple] = {}
+
+        def _comp_props(c_exp: ExportEntry):
+            hit = resolved_comps.get(c_exp.uindex)
+            if hit is None:
+                hit = _resolve_component_props_with_archetype(pkg, c_exp, resolver)
+                resolved_comps[c_exp.uindex] = hit
+            return hit
+
+        def _skeletal_mesh_of(merged) -> Optional[Tuple[ME3Package, ExportEntry]]:
+            sk_entry = merged.get("SkeletalMesh")
+            if sk_entry is None:
+                return None
+            sk_src_pkg, sk_uid = sk_entry
+            if not isinstance(sk_uid, int) or sk_uid == 0:
+                return None
+            m_res = resolver.resolve_object(sk_src_pkg, sk_uid) if resolver else ((sk_src_pkg, sk_src_pkg.get_export(sk_uid)) if sk_uid > 0 else None)
+            if m_res is None or m_res[1] is None or m_res[1].class_name != "SkeletalMesh":
+                return None
+            return m_res
+
+        if ignore_characters and comp_exps:
+            skel_meshes = []
+            for c_exp in comp_exps:
+                if c_exp.class_name != "SkeletalMeshComponent":
+                    continue
+                try:
+                    m_res = _skeletal_mesh_of(_comp_props(c_exp)[2])
+                except Exception:
+                    m_res = None
+                if m_res is not None:
+                    skel_meshes.append(m_res)
+            if _is_character_actor(cls, skel_meshes, character_cache):
+                level_data.skipped_characters += 1
+                comp_exps = []
+
+        for c_exp in comp_exps:
             if c_exp.class_name == "StaticMeshComponent":
                 try:
-                    _cprops, c_rem, merged = _resolve_component_props_with_archetype(pkg, c_exp, resolver)
+                    _cprops, c_rem, merged = _comp_props(c_exp)
                     hidden_entry = merged.get("HiddenGame")
                     hidden = bool(hidden_entry[1]) if hidden_entry else False
                     if not include_hidden and hidden:
@@ -611,19 +684,13 @@ def parse_level(
                     note_issue(resolver, "static mesh actor", f"{pkg.name}.{a_exp.object_name}", ex)
             elif c_exp.class_name == "SkeletalMeshComponent":
                 try:
-                    _cprops, _c_rem, merged = _resolve_component_props_with_archetype(pkg, c_exp, resolver)
+                    _cprops, _c_rem, merged = _comp_props(c_exp)
                     hidden_entry = merged.get("HiddenGame")
                     hidden = bool(hidden_entry[1]) if hidden_entry else False
                     if not include_hidden and hidden:
                         continue
-                    sk_entry = merged.get("SkeletalMesh")
-                    if sk_entry is None:
-                        continue
-                    sk_src_pkg, sk_uid = sk_entry
-                    if not isinstance(sk_uid, int) or sk_uid == 0:
-                        continue
-                    m_res = resolver.resolve_object(sk_src_pkg, sk_uid) if resolver else ((sk_src_pkg, sk_src_pkg.get_export(sk_uid)) if sk_uid > 0 else None)
-                    if m_res is None or m_res[1] is None or m_res[1].class_name != "SkeletalMesh":
+                    m_res = _skeletal_mesh_of(merged)
+                    if m_res is None:
                         continue
                     local_dict = {k: merged[k][1] for k in ("Translation", "Rotation", "Scale", "Scale3D") if k in merged}
                     comp_local = _component_local_matrix_from_dict(local_dict)
@@ -647,6 +714,7 @@ def parse_level(
                             hidden=hidden,
                             component_uid=c_exp.uindex,
                             parent_component_uid=pac_uid,
+                            actor_class=cls,
                         )
                     )
                 except Exception as ex:

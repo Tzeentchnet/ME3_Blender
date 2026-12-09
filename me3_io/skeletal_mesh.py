@@ -47,8 +47,8 @@ class SkeletalMeshData:
     sections: List[MeshSection]
 
 
-def parse_skeletal_mesh(pkg: ME3Package, exp: ExportEntry) -> SkeletalMeshData:
-    """Parse RefSkeleton, LOD0 skinning, UVs, normals, indices, and material sections."""
+def _read_header_and_bones(pkg: ME3Package, exp: ExportEntry):
+    """Read the binary up to and including the RefSkeleton. Returns (reader, materials, bones)."""
     _props, r = parse_export_properties(pkg, exp)
 
     _bounds = r.read_box_sphere_bounds()
@@ -69,6 +69,28 @@ def parse_skeletal_mesh(pkg: ME3Package, exp: ExportEntry) -> SkeletalMeshData:
         parent_idx = r.read_i32()
         _bcolor = r.read_u32()
         bones.append(RefBone(name=bname, parent_index=parent_idx, position=bpos, orientation=bori))
+    return r, materials, bones
+
+
+def parse_skeletal_mesh_bone_names(pkg: ME3Package, exp: ExportEntry) -> List[str]:
+    """Read only the RefSkeleton bone names (cheap: stops before the vertex data)."""
+    return [b.name for b in _read_header_and_bones(pkg, exp)[2]]
+
+
+# Every humanoid/creature character rig in ME3 (human, asari, turian, krogan, salarian,
+# quarian, geth, ...) has both of these bones. Props, doors, vehicles, cloth and
+# cinematic helpers rigged as SkeletalMeshes do not.
+_CHARACTER_BONES = ("head", "pelvis")
+
+
+def is_character_skeleton(bone_names: List[str]) -> bool:
+    low = {n.lower() for n in bone_names}
+    return all(b in low for b in _CHARACTER_BONES)
+
+
+def parse_skeletal_mesh(pkg: ME3Package, exp: ExportEntry) -> SkeletalMeshData:
+    """Parse RefSkeleton, LOD0 skinning, UVs, normals, indices, and material sections."""
+    r, materials, bones = _read_header_and_bones(pkg, exp)
 
     _skel_depth = r.read_i32()
     lod_cnt = r.read_i32()

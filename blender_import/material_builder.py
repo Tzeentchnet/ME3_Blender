@@ -202,6 +202,7 @@ class MaterialBuilder:
         if key in self._image_cache:
             return self._image_cache[key]
 
+        name = tex_ref.export.object_name
         try:
             tdata = parse_texture2d(
                 tex_ref.pkg,
@@ -209,26 +210,25 @@ class MaterialBuilder:
                 resolver=self.resolver,
                 max_size=self.max_texture_size,
                 decode=True,
+                as_dds=True,
             )
         except Exception as ex:
-            note_issue(self.resolver, "texture", f"{tex_ref.pkg.name}.{tex_ref.export.object_name}", ex)
+            note_issue(self.resolver, "texture", f"{tex_ref.pkg.name}.{name}", ex)
             self._image_cache[key] = None
             return None
 
-        if tdata.rgba is None or tdata.width <= 0 or tdata.height <= 0:
+        if tdata.dds is None or tdata.width <= 0 or tdata.height <= 0:
             self._image_cache[key] = None
             return None
 
-        img = bpy.data.images.new(
-            name=tex_ref.export.object_name,
-            width=tdata.width,
-            height=tdata.height,
-            alpha=True,
-            float_buffer=False,
-        )
+        # Pack the DDS bytes as the image's file. Blender decodes packed images lazily,
+        # on first display, so the import itself never holds decoded pixels, and the
+        # .blend stores the game's block-compressed data rather than a re-encoded PNG.
+        img = bpy.data.images.new(name=name, width=1, height=1, alpha=True)
+        img.pack(data=tdata.dds, data_len=len(tdata.dds))
+        img.source = "FILE"
+        img.filepath_raw = f"//me3_textures/{img.name}.dds"  # only used if the user unpacks
         img.colorspace_settings.name = "Non-Color" if (force_non_color or not tdata.srgb) else "sRGB"
-        img.pixels.foreach_set(tdata.rgba.ravel())
-        img.pack()
         self._image_cache[key] = img
         return img
 

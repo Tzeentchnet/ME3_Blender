@@ -26,16 +26,16 @@ All modules in `me3_io/` depend only on Python standard library and NumPy (`bpy`
 | [`binary_reader.py`](../me3_io/binary_reader.py) | `FBulkData` | `flags`, `element_count`, `size_on_disk`, `offset_in_file`, `data: Optional[bytes]` |
 | [`package.py`](../me3_io/package.py) | `ImportEntry` | `uindex` (`< 0`), `class_package`, `class_name`, `outer_index`, `object_name`, `object_number` |
 | [`package.py`](../me3_io/package.py) | `ExportEntry` | `uindex` (`> 0`), `class_index`, `super_index`, `outer_index`, `object_name`, `object_number`, `archetype_index`, `object_flags`, `serial_size`, `serial_offset`, `export_flags`, `package_flags`, `class_name` |
-| [`package.py`](../me3_io/package.py) | `ME3Package` | `path`, `name`, `names`, `imports`, `exports`, `_buffer`, `_exports_by_class`, `_exports_by_path` |
+| [`package.py`](../me3_io/package.py) | `ME3Package` | `path`, `name`, `names`, `imports`, `exports`, `_buffer` (`buffer_size`), `_exports_by_class`, `_exports_by_path`, `_path_cache` |
 | [`sfar.py`](../me3_io/sfar.py) | `SfarEntry` | `md5`, `block_size_idx`, `uncompressed_size`, `data_offset`, `path` |
 | [`properties.py`](../me3_io/properties.py) | `PropertyItem` | `name`, `prop_type`, `value`, `array_index`, `struct_type`, `enum_type` |
 | [`properties.py`](../me3_io/properties.py) | `PropertyCollection` | `items`, `by_name`, `binary_offset` |
 | [`static_mesh.py`](../me3_io/static_mesh.py) | `MeshSection`, `StaticMeshData` | `sections` (`material_uid`, `first_index`, `num_triangles`, `material_index`); `positions`, `normals`, `tangents`, `uvs`, `colors`, `indices` |
 | [`skeletal_mesh.py`](../me3_io/skeletal_mesh.py) | `RefBone`, `SkelChunk`, `SkeletalMeshData` | `bones` (`name`, `parent_index`, `position`, `orientation`); `materials`, `positions`, `normals`, `tangents`, `uvs`, `bone_indices`, `bone_weights`, `indices`, `sections` |
-| [`texture.py`](../me3_io/texture.py) | `TextureMip`, `Texture2DData` | `width`, `height`, `pixel_format`, `tfc_name`, `srgb`, `is_normal_map`, `rgba` (`float32 (H, W, 4)` bottom-up) |
+| [`texture.py`](../me3_io/texture.py) | `TextureMip`, `Texture2DData` | `width`, `height`, `pixel_format`, `tfc_name`, `srgb`, `is_normal_map`, `rgba` (`float32 (H, W, 4)` bottom-up, `decode=True`), `dds` (DDS file bytes of the chosen mip, `as_dds=True`) |
 | [`material.py`](../me3_io/material.py) | `TextureRef`, `MaterialData` | `blend_mode`, `two_sided`, `unlit`, `root_material`, `opacity_mask_clip`, `diffuse_tex`/`normal_tex`/`specular_tex`/`emissive_tex`/`opacity_tex`, `all_textures`, `vectors`, `scalars`, `static_switches`, `referenced_textures` |
 | [`animation.py`](../me3_io/animation.py) | `BoneTrack`, `AnimSequenceData`, `AnimSetData` | `track_bone_names`, `use_translation_bones`, `sequences` (`length`, `num_frames`, `rate_scale`, `tracks` of `pos_keys` and `rot_keys`) |
-| [`level.py`](../me3_io/level.py) | `StaticMeshInstance`, `SkeletalMeshInstance`, `LightInstance`, `StreamingLevelRef`, `LevelData` | `package_name`, `streaming_levels`, `static_instances` (`local_to_world`, `material_overrides`, `override_vertex_colors`), `skeletal_instances` (`component_uid`, `parent_component_uid`), `lights` |
+| [`level.py`](../me3_io/level.py) | `StaticMeshInstance`, `SkeletalMeshInstance`, `LightInstance`, `StreamingLevelRef`, `LevelData` | `package_name`, `streaming_levels`, `static_instances` (`local_to_world`, `material_overrides`, `override_vertex_colors`), `skeletal_instances` (`component_uid`, `parent_component_uid`, `actor_class`), `lights`, `skipped_characters` |
 
 ### 2.2 `AssetResolver` ([`me3_io/asset_resolver.py`](../me3_io/asset_resolver.py))
 
@@ -48,6 +48,8 @@ All modules in `me3_io/` depend only on Python standard library and NumPy (`bpy`
    - `register_extra_dir(directory)` registers `.pcc` and `.tfc` files from the directory of any user-opened `.pcc` using `setdefault`.
 2. **LRU Package Cache (`get_package`)**:
    - Maintains an `OrderedDict` capped at `max_cached_packages = 48`, evicting least-recently-used packages.
+   - Level imports run inside `large_cache()`, which bounds the cache by decompressed size (1 GiB) instead of count, then trims it back to 48 packages afterwards. A level import touches each sub-level twice (once to index it for hint lookups, once to import it). With the count cap, `BioP_Nor` (116 packages, ~450 MiB) parsed every package twice.
+   - `ME3Package` decompresses a package's zlib blocks on a shared thread pool (zlib releases the GIL) and memoises `get_full_object_path` (each path is its outer's path plus one name).
 3. **Cross-Package Object Resolution (`resolve_object`)**:
    - Positive `uindex` resolves directly in the local `pkg`.
    - Negative `uindex` caches lookups by `(pkg.name.lower(), uindex, hints)`, where `hints` is the explicit `hint_packages` plus any set by an enclosing `hint_scope(...)`. It splits `pkg.get_full_object_path(uindex)` to obtain `root_pkg_name` and `sub_path`, then searches (skipping `pkg` itself):
@@ -73,6 +75,7 @@ All modules in `me3_io/` depend only on Python standard library and NumPy (`bpy`
   - Skips world/volume/camera/prefab actors (`BioWorldInfo`, `WorldInfo`, `BlockingVolume`, `TriggerVolume`, `WwiseEnvironmentVolume`, `CameraActor`, `PrefabInstance`) and hidden actors (`bHidden`, `bHiddenEd`, `bOnlyOwnerSee`) unless `include_hidden=True`.
   - Discovers actor components from `StaticMeshComponent` / `SkeletalMeshComponent` properties, the `Components` array, and `outer_index` child indexing.
   - Resolves missing `StaticMesh`, `SkeletalMesh`, `Materials`, `Translation`, `Rotation`, `Scale`, `Scale3D`, and `HiddenGame` properties up to 4 levels along `archetype_index` (`_resolve_component_props_with_archetype`).
+  - With `ignore_characters=True`, drops every mesh component of character actors before their materials are resolved, and counts them in `LevelData.skipped_characters`. An actor is a character if its class name contains `pawn` (`BioPawn`, `SFXPawn_*`), or if one of its SkeletalMeshes has a character rig: both a `head` and a `pelvis` bone (`skeletal_mesh.is_character_skeleton`, which reads only the RefSkeleton via `parse_skeletal_mesh_bone_names`). In Normandy this catches every `SFXStuntActor`/`BioPawn` character and its attached head, hair and headgear. Doors, vehicles, cloth, datapads, glasses and cinematic helpers have no such rig and are kept. Results are cached per mesh across sub-levels (`character_cache`).
 
 ---
 
@@ -95,20 +98,22 @@ UE3 uses a **left-handed Z-up centimeter** coordinate system; Blender uses a **r
 
 - **Static Meshes (`get_or_create_static_mesh`)**:
   - Caches `bpy.types.Mesh` datablocks in `_static_cache` keyed by `pkg.canonical_object_key(uindex)` (lower-cased object path + class; package-qualified only for objects not nested under a `Package` export). The copies of a shared asset cooked into many sub-levels are therefore built once. `MaterialBuilder` keys its image and material caches the same way.
-  - Uses vectorized `foreach_set` for vertices, triangle loops, smooth polygon flags, and `material_index` per section.
-  - Creates UV layers `UVMap`, `UVMap_1`, ..., corner `FLOAT_COLOR` attribute `"Color"` if vertex colors are present, runs `mesh.validate()` / `mesh.update()`, and sets custom split normals via `mesh.normals_split_custom_set`.
+  - Uses vectorized `foreach_set` for vertices, triangle loops and `material_index` per section. Faces are smooth by default (no `sharp_face` attribute).
+  - Creates UV layers `UVMap`, `UVMap_1`, ..., corner `FLOAT_COLOR` attribute `"Color"` if vertex colors are present, runs `mesh.validate()` / `mesh.update()`, and sets custom split normals per vertex via `mesh.normals_split_custom_set_from_vertices` (the game stores one normal per vertex).
   - `apply_vertex_colors(mesh, colors)` writes per-instance `OverrideVertexColors` onto the `"Color"` corner attribute.
 - **Skeletal Meshes & Unified Armatures (`build_skeletal_mesh`)**:
   - Builds a `bpy.types.Armature` from `RefSkeleton` bone local transforms (`Translation(ue3_vec) @ ue3_quat.to_matrix().to_4x4()`), computing bone tails toward averaged child heads (or local X-axis / `+0.04m` fallback) and aligning roll to the bone's local Z axis (`_compute_bone_tail_and_roll`).
   - Stores `"me3_bone_names"` and `"me3_ref_bones_json"` custom properties on the Armature object so animation retargeting always has the exact UE3 rest-pose transforms.
   - When `target_armature` is supplied (for attached head/hair/headgear parts), `_append_missing_bones_to_armature` adds any new bones in Edit Mode without altering existing bones, updates `"me3_ref_bones_json"`, and binds the child mesh to the shared Armature.
-  - Assigns skinning weights via per-bone `vertex_groups` (threshold `w > 1e-4`).
+  - Edit Mode is entered through `_armature_edit_mode`, inside a throwaway scene holding only the armature (`context.temp_override(scene=..., view_layer=...)`). `bpy.ops` re-evaluates the context view layer around every operator call, and in the user's scene that rebuilds depsgraph relations for every object just imported: ~0.5 s per call at 12k objects, which made skeletal props 90% of a `BioP_Nor` import.
+  - With `share_data=True` (level imports, for rigs nothing attaches to), repeated SkeletalMeshes reuse the first build's Armature and Mesh datablocks; only new objects are created. Vertex groups live on the mesh, so the shared skinning carries over. An attachment to a shared armature copies it first.
+  - Assigns skinning weights via per-bone `vertex_groups`, with one `VertexGroup.add()` call per (bone, uint8 weight) pair (`_assign_vertex_weights`).
 
 ### 3.3 `MaterialBuilder` ([`blender_import/material_builder.py`](../blender_import/material_builder.py))
 
 - **Image Caching (`get_or_create_image`)**:
-  - Caches `bpy.types.Image` by `(pkg.name.lower(), exp.uindex, force_non_color)`.
-  - Calls `parse_texture2d(..., decode=True)`, sets `colorspace_settings.name` to `"Non-Color"` (if `force_non_color` or `not tdata.srgb`) or `"sRGB"`, writes RGBA floats via `img.pixels.foreach_set`, and calls `img.pack()`.
+  - Caches `bpy.types.Image` by `(canonical_object_key, force_non_color)`.
+  - Calls `parse_texture2d(..., as_dds=True)` and packs the returned DDS bytes as the image's file (`img.pack(data=...)`, `source = "FILE"`, `filepath_raw = "//me3_textures/<name>.dds"`), then sets `colorspace_settings.name` to `"Non-Color"` (if `force_non_color` or `not tdata.srgb`) or `"sRGB"`. DXT textures stay block-compressed in the `.blend`, and Blender decodes packed images lazily on first display, so importing never holds decoded pixels or encodes PNGs (see [file formats §3.3](file-formats.md)).
 - **Texture Slot Classification ([`me3_io/material.py`](../me3_io/material.py#L42-L99))**:
   - `_classify_texture_slot` identifies packed/utility textures (`msk3`, `spec_stack`, `detail_spec`, `detail_msk`, `spec_rgb`, `spec_img` -> `"specular"`; `tint_map`, `stripe_map`, `ice_mask`, `falloff`, `cubemap`, etc. -> `"mask"`) before matching `"normal"`, `"emissive"`, `"opacity"`, `"specular"`, and `"diffuse"` tokens.
   - `_is_secondary_param` prevents `ice_`, `detail_`, `det_`, `overlay_`, or `snow_` parameters from overwriting primary diffuse/normal slots.
@@ -150,8 +155,8 @@ UE3 uses a **left-handed Z-up centimeter** coordinate system; Blender uses a **r
 ### 3.5 `level_builder` ([`blender_import/level_builder.py`](../blender_import/level_builder.py))
 
 - **Configuration & Stats**:
-  - `LevelImportOptions`: `import_streaming_levels`, `include_design_levels`, `include_hidden`, `import_static_meshes`, `import_skeletal_meshes`, `import_lights`, `import_materials`, `import_textures`, `max_texture_size` (default `1024`), `max_streaming_levels` (`0` = all).
-  - `LevelImportStats`: `sublevels_loaded`, `unique_static_meshes`, `static_instances`, `skeletal_instances`, `lights`, `missing_packages`.
+  - `LevelImportOptions`: `import_streaming_levels`, `include_design_levels`, `include_hidden`, `import_static_meshes`, `import_skeletal_meshes`, `import_lights`, `ignore_characters` (default `True`), `import_materials`, `import_textures`, `max_texture_size` (default `1024`), `max_streaming_levels` (`0` = all).
+  - `LevelImportStats`: `sublevels_loaded`, `unique_static_meshes`, `static_instances`, `skeletal_instances`, `lights`, `skipped_characters`, `missing_packages`.
 - **Assembly Pipeline (`import_level_package`)**:
   1. Creates a root Collection named after the root package and shares one `MaterialBuilder` and `MeshBuilder` across the root level and all sub-levels.
   2. Iterates `root_lvl.streaming_levels` (optional cap `max_streaming_levels`), skipping already-visited packages, `"_loc_"` packages, `"bios_*"` packages, and `"biod_*"` packages when `include_design_levels=False`; records unresolved names in `stats.missing_packages`.
@@ -179,7 +184,7 @@ UE3 uses a **left-handed Z-up centimeter** coordinate system; Blender uses a **r
 ### 4.2 View3D Panel & Scene Properties ([`ui/panels.py`](../ui/panels.py))
 
 - `ME3LevelListItem`: `name` (`StringProperty`) and `kind` (`"BioP"` / `"BioA"` / `"BioD"`).
-- `ME3SceneProperties`: Stores `me3_root`, `level_items`, `active_level_index`, and level import toggles (`import_streaming_levels`, `include_design_levels`, `import_static_meshes`, `import_skeletal_meshes`, `import_lights`, `import_materials`, `max_texture_size`).
+- `ME3SceneProperties`: Stores `me3_root`, `level_items`, `active_level_index`, and level import toggles (`import_streaming_levels`, `include_design_levels`, `import_static_meshes`, `import_skeletal_meshes`, `ignore_characters`, `import_lights`, `import_materials`, `max_texture_size`).
 - `ME3_UL_level_list`: `UIList` displaying indexed levels with `WORLD` (`BioP`) or `OUTLINER_COLLECTION` (`BioA`/`BioD`) icons.
 - `VIEW3D_PT_me3_importer`: View3D sidebar panel under category `"ME3"` exposing install scanning, level list + options, and direct `.pcc` import buttons.
 
@@ -188,4 +193,4 @@ UE3 uses a **left-handed Z-up centimeter** coordinate system; Blender uses a **r
 ## 5. Test Suite
 
 - **[`tests/test_me3_parsers.py`](../tests/test_me3_parsers.py)**: Standalone Python script validating `AssetResolver`, `SfarArchive`, property parsing across `BioA_Cat002_050Shuttle` / `BioP_CitHub` / `Asari_Adept_MP`, `Texture2D` + TFC decoding, `MaterialInstanceConstant`, `StaticMesh`, `SkeletalMesh`, `AnimSet`/`AnimSequence`, `Level` parsing, outward Blender winding alignment, `BioA_MPNov_100Exterior` transform/mirror/vertex-color regressions, `BioD_MPNov` archetype inheritance, `FMaterialResource`/`StaticSwitch`/shader regressions, and `ParentAnimComponent` links (Garrus, Kaidan, EDI, `BioD_Nor_134RomGarrus`).
-- **[`tests/test_blender_import.py`](../tests/test_blender_import.py)**: Headless Blender 5.2 integration test verifying extension registration/unregistration, `me3.scan_install`, `StaticMesh` + packed TFC textures, `SkeletalMesh` + Blender 5.2 Layered Action evaluation, `import_scene.me3_models` + `import_scene.me3_animset` unified Garrus rig animation, `BioD_Nor_134RomGarrus` level skeletal attachment, `BioP_Cat002` streaming sub-level assembly, and `.blend` serialization.
+- **[`tests/test_blender_import.py`](../tests/test_blender_import.py)**: Headless Blender 5.2 integration test verifying extension registration/unregistration, `me3.scan_install`, `StaticMesh` + packed TFC textures, `SkeletalMesh` + Blender 5.2 Layered Action evaluation, `import_scene.me3_models` + `import_scene.me3_animset` unified Garrus rig animation, `BioD_Nor_134RomGarrus` level character skipping (default) and skeletal attachment (`ignore_characters=False`), `BioP_Cat002` streaming sub-level assembly, and `.blend` serialization.

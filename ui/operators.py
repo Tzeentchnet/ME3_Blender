@@ -94,11 +94,16 @@ def _find_layer_collection(
     return None
 
 
+IGNORE_CHARACTERS_DESC = (
+    "Skip character actors (pawns and cinematic stunt actors with a character rig) together with "
+    "their heads, hair, headgear and held props. Skeletal props such as doors are still imported"
+)
+
 TEX_SIZE_ITEMS = (
-    ("512", "512 px (Fast)", "Cap decoded textures at 512 px"),
-    ("1024", "1024 px (Balanced)", "Cap decoded textures at 1024 px"),
-    ("2048", "2048 px (High)", "Cap decoded textures at 2048 px"),
-    ("4096", "Full Resolution", "Decode highest available mip"),
+    ("512", "512 px (Fast)", "Cap imported textures at 512 px"),
+    ("1024", "1024 px (Balanced)", "Cap imported textures at 1024 px"),
+    ("2048", "2048 px (High)", "Cap imported textures at 2048 px"),
+    ("4096", "Full Resolution", "Import the highest available mip"),
 )
 
 
@@ -161,6 +166,8 @@ def _import_level(op: bpy.types.Operator, name_or_path: str, resolver: AssetReso
         f"Imported {os.path.basename(name_or_path)}: {stats.sublevels_loaded} levels, {stats.static_instances} static "
         f"({stats.unique_static_meshes} unique), {stats.skeletal_instances} skel, {stats.lights} lights"
     )
+    if stats.skipped_characters:
+        msg += f", {stats.skipped_characters} characters skipped"
     if stats.missing_packages:
         msg += f", {len(stats.missing_packages)} sub-level(s) not found"
     _report_result(op, msg, stats.issues)
@@ -191,6 +198,7 @@ class ME3_OT_import_selected_level(bpy.types.Operator):
             import_static_meshes=props.import_static_meshes,
             import_skeletal_meshes=props.import_skeletal_meshes,
             import_lights=props.import_lights,
+            ignore_characters=props.ignore_characters,
             import_materials=props.import_materials,
             import_textures=props.import_materials,
             max_texture_size=int(props.max_texture_size),
@@ -212,6 +220,11 @@ class IMPORT_SCENE_OT_me3_level(bpy.types.Operator, ImportHelper):
     import_static_meshes: BoolProperty(name="Import Static Meshes", default=True)
     import_skeletal_meshes: BoolProperty(name="Import Skeletal Meshes", default=True)
     import_lights: BoolProperty(name="Import Lights", default=True)
+    ignore_characters: BoolProperty(
+        name="Ignore Characters",
+        description=IGNORE_CHARACTERS_DESC,
+        default=True,
+    )
     import_materials: BoolProperty(name="Import Materials & Textures", default=True)
     max_texture_size: EnumProperty(name="Max Texture Size", items=TEX_SIZE_ITEMS, default="1024")
 
@@ -223,6 +236,7 @@ class IMPORT_SCENE_OT_me3_level(bpy.types.Operator, ImportHelper):
             import_static_meshes=self.import_static_meshes,
             import_skeletal_meshes=self.import_skeletal_meshes,
             import_lights=self.import_lights,
+            ignore_characters=self.ignore_characters,
             import_materials=self.import_materials,
             import_textures=self.import_materials,
             max_texture_size=int(self.max_texture_size),

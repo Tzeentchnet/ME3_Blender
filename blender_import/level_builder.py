@@ -27,6 +27,7 @@ class LevelImportOptions:
     import_static_meshes: bool = True
     import_skeletal_meshes: bool = True
     import_lights: bool = True
+    ignore_characters: bool = True  # leave out pawns/stunt actors and their attached parts
     import_materials: bool = True
     import_textures: bool = True
     max_texture_size: int = 1024
@@ -40,6 +41,7 @@ class LevelImportStats:
     static_instances: int = 0
     skeletal_instances: int = 0
     lights: int = 0
+    skipped_characters: int = 0
     missing_packages: List[str] = field(default_factory=list)
     issues: IssueLog = field(default_factory=IssueLog)
 
@@ -133,6 +135,7 @@ def _import_single_level_data(
             _visit_comp(idx)
 
         comp_armatures: Dict[int, bpy.types.Object] = {}
+        has_attachments = {s.parent_component_uid for s in lvl.skeletal_instances if s.parent_component_uid}
         for s_inst in ordered_skel:
             try:
                 target_arm = comp_armatures.get(s_inst.parent_component_uid) if s_inst.parent_component_uid else None
@@ -142,6 +145,8 @@ def _import_single_level_data(
                     collection=target_col,
                     name_override=s_inst.name,
                     target_armature=target_arm,
+                    # Identical props (doors, ...) share datablocks; rigs that get parts attached don't.
+                    share_data=s_inst.component_uid not in has_attachments,
                 )
                 if target_arm is None:
                     arm_obj.matrix_world = ue3_matrix_to_blender(_offset_ue3_matrix(s_inst.local_to_world, offset))
@@ -270,13 +275,13 @@ def import_level_package(
 
     hints = level_hint_packages(root_pkg, resolver, [s.package_name for s in parse_streaming_levels(root_pkg)])
     t0 = time.perf_counter()
-    with resolver.collect_issues() as issues, resolver.hint_scope(hints):
+    with resolver.collect_issues() as issues, resolver.hint_scope(hints), resolver.large_cache():
         _import_level_tree(root_pkg, root_col, resolver, options, stats, mesh_builder, mat_builder)
     stats.issues = issues
     print(
         f"[ME3] Imported {root_pkg.name}: {stats.sublevels_loaded} level(s), {stats.static_instances} static "
-        f"({stats.unique_static_meshes} unique), {stats.skeletal_instances} skeletal, {stats.lights} lights "
-        f"in {time.perf_counter() - t0:.1f}s"
+        f"({stats.unique_static_meshes} unique), {stats.skeletal_instances} skeletal, {stats.lights} lights, "
+        f"{stats.skipped_characters} characters skipped in {time.perf_counter() - t0:.1f}s"
     )
     if stats.missing_packages:
         print(f"[ME3]   Missing streaming packages: {', '.join(stats.missing_packages)}")
@@ -294,7 +299,20 @@ def _import_level_tree(
     mat_builder: Optional[MaterialBuilder],
 ) -> None:
     seen_unique_meshes: Set[str] = set()
-    root_lvl = parse_level(root_pkg, resolver=resolver, include_hidden=options.include_hidden)
+    character_cache: Dict[str, bool] = {}
+
+    def _parse(pkg: ME3Package) -> LevelData:
+        lvl = parse_level(
+            pkg,
+            resolver=resolver,
+            include_hidden=options.include_hidden,
+            ignore_characters=options.ignore_characters,
+            character_cache=character_cache,
+        )
+        stats.skipped_characters += lvl.skipped_characters
+        return lvl
+
+    root_lvl = _parse(root_pkg)
 
     # Work out the sub-levels first so progress has a known total.
     todo: list = []
@@ -328,7 +346,7 @@ def _import_level_tree(
                 print(f"[ME3] ({idx}/{total}) {sref.package_name}: package not found, skipped")
                 continue
             sub_col = _get_or_create_collection(sub_pkg.name, root_col)
-            sub_lvl = parse_level(sub_pkg, resolver=resolver, include_hidden=options.include_hidden)
+            sub_lvl = _parse(sub_pkg)
             _import_one_level(
                 sub_lvl, sub_col, mesh_builder, mat_builder, options, stats, seen_unique_meshes, idx, total,
                 offset=sref.offset,

@@ -318,6 +318,15 @@ Immediately following properties, `parse_texture2d` reads `int32 mip_count`, fol
 
 Normal maps are detected when `pixel_format` is in `("PF_NormalMap_HQ", "PF_BC5", "PF_ATI2", "PF_V8U8")`, `"Normalmap"` is in `CompressionSettings`, or `"norm"` is in `exp.object_name.lower()`. For `PF_DXT1`, `PF_DXT3`, `PF_DXT5`, `PF_A8R8G8B8`, and `PF_B8G8R8A8` flagged as normal maps, the green channel is inverted (`1.0 - G`). Finally, all decoded arrays are vertically flipped (`out[::-1, :, :]`) to convert UE3 top-down rows into Blender bottom-up image coordinates.
 
+#### DDS Output (`parse_texture2d(..., as_dds=True)`, `encode_mip_as_dds`)
+
+The importer doesn't hand Blender decoded pixels. It wraps the chosen mip in a DDS file (128-byte header, single mip, top-down rows) and packs those bytes into the `.blend`:
+
+- `PF_DXT1` / `PF_DXT3` / `PF_DXT5` pass through unchanged with FourCC `DXT1` / `DXT3` / `DXT5`. For normal maps the DirectX-to-OpenGL green flip is applied to the compressed blocks: inverting G (`63 - g`) in both RGB565 endpoints inverts it in every interpolated texel. In DXT1 the endpoint order selects the block mode (`c0 > c1` gives 4 colours, otherwise 3 colours + transparent). When the flip changes that order, the endpoints are swapped and the 2-bit indices remapped (`0<->1`, plus `2<->3` in 4-colour mode). DXT3/DXT5 colour blocks are always 4-colour, so they are never swapped.
+- Every other format goes through `decode_texture_pixels` (same conventions as above) and is stored as uncompressed 32-bit BGRA (`DDPF_RGB | DDPF_ALPHAPIXELS`).
+
+Blender's decode of these files matches `decode_texture_pixels` to within 1/255 on 558 Normandy textures (all formats, including flipped normal maps).
+
 ---
 
 ### 3.4 `Material` & `MaterialInstance*` ([`me3_io/material.py`](../me3_io/material.py))
