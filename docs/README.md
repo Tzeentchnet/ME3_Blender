@@ -56,10 +56,10 @@ flowchart LR
 | [blender_import/coords.py](../blender_import/coords.py) | Coordinate system, quaternion, triangle winding, and 4x4 matrix conversions (UE3 LH Z-up cm to Blender RH Z-up m). |
 | [blender_import/mesh_builder.py](../blender_import/mesh_builder.py) | `MeshBuilder` for cached `bpy.types.Mesh` datablocks, shared skeletal-prop armatures/meshes, unified armatures, and bone weights. |
 | [blender_import/material_builder.py](../blender_import/material_builder.py) | `MaterialBuilder` for DDS-packed `bpy.types.Image`s and ME3 shader-specialized Principled BSDF node graphs. |
-| [blender_import/anim_builder.py](../blender_import/anim_builder.py) | `build_action_on_armature` creating Blender 5.2 Layered Actions from `AnimSequenceData`. |
+| [blender_import/anim_builder.py](../blender_import/anim_builder.py) | `build_action_on_armature` creating Blender 5.2 Layered Actions from `AnimSequenceData`, and `push_action_to_nla`. |
 | [blender_import/level_builder.py](../blender_import/level_builder.py) | `import_level_package` assembling persistent and streaming sub-levels into Blender Collections. |
 | [ui/](../ui/__init__.py) | Blender UI operators and View3D sidebar panel. |
 | [ui/operators.py](../ui/operators.py) | Install scanner and File > Import operators (`me3.scan_install`, `me3.import_selected_level`, `import_scene.me3_*`). |
-| [ui/panels.py](../ui/panels.py) | `ME3SceneProperties`, `ME3_UL_level_list`, and `VIEW3D_PT_me3_importer` (`ME3` N-Panel tab). |
+| [ui/panels.py](../ui/panels.py) | `ME3SceneProperties`, `ME3_UL_level_list`, `ME3_UL_anim_list`, `VIEW3D_PT_me3_importer` (`ME3` N-Panel tab) and its `VIEW3D_PT_me3_animations` child panel. |
 | [tests/test_me3_parsers.py](../tests/test_me3_parsers.py) | Standalone parser and regression verification script against a local ME3 install. |
 | [tests/test_blender_import.py](../tests/test_blender_import.py) | Headless Blender 5.2 end-to-end integration tests. |

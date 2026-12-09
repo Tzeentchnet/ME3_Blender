@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import struct
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Container, Dict, List, Optional, Tuple
 
 from .asset_resolver import AssetResolver
 from .binary_reader import BinaryReader
@@ -29,6 +29,22 @@ class AnimSequenceData:
     num_frames: int
     rate_scale: float
     tracks: List[BoneTrack]
+
+
+@dataclass(slots=True)
+class SequenceInfo:
+    """An AnimSequence's header, read without decompressing its tracks."""
+    sequence_name: str
+    num_frames: int
+    length: float
+    rate_scale: float
+
+
+@dataclass(slots=True)
+class AnimSetInfo:
+    name: str
+    uindex: int  # the AnimSet's export index in its package
+    sequences: List[SequenceInfo]
 
 
 @dataclass(slots=True)
@@ -231,18 +247,18 @@ def _decode_rot_track(
     return list(zip(times, vals))
 
 
-def parse_anim_sequence(
-    pkg: ME3Package,
-    exp: ExportEntry,
-    track_bone_names: List[str],
-) -> AnimSequenceData:
-    """Parse and decompress a single UAnimSequence."""
-    props, r = parse_export_properties(pkg, exp)
+def _sequence_header(props: dict, exp: ExportEntry) -> SequenceInfo:
+    return SequenceInfo(
+        sequence_name=str(props.get("SequenceName", exp.object_name)),
+        num_frames=int(props.get("NumFrames", 1) or 1),
+        length=float(props.get("SequenceLength", 1.0) or 1.0),
+        rate_scale=float(props.get("RateScale", 1.0) or 1.0),
+    )
 
-    seq_name = str(props.get("SequenceName", exp.object_name))
-    length = float(props.get("SequenceLength", 1.0) or 1.0)
-    num_frames = int(props.get("NumFrames", 1) or 1)
-    rate_scale = float(props.get("RateScale", 1.0) or 1.0)
+
+def _decode_sequence(exp: ExportEntry, props: dict, r: BinaryReader, track_bone_names: List[str]) -> AnimSequenceData:
+    head = _sequence_header(props, exp)
+    num_frames = head.num_frames
 
     trans_fmt = str(props.get("TranslationCompressionFormat", "ACF_None"))
     rot_fmt = str(props.get("RotationCompressionFormat", "ACF_Float96NoW"))
@@ -267,20 +283,63 @@ def parse_anim_sequence(
 
     return AnimSequenceData(
         name=exp.object_name,
-        sequence_name=seq_name,
-        length=length,
+        sequence_name=head.sequence_name,
+        length=head.length,
         num_frames=num_frames,
-        rate_scale=rate_scale,
+        rate_scale=head.rate_scale,
         tracks=tracks,
     )
+
+
+def parse_anim_sequence(
+    pkg: ME3Package,
+    exp: ExportEntry,
+    track_bone_names: List[str],
+) -> AnimSequenceData:
+    """Parse and decompress a single UAnimSequence."""
+    props, r = parse_export_properties(pkg, exp)
+    return _decode_sequence(exp, props, r, track_bone_names)
+
+
+def _resolve(pkg: ME3Package, uid: int, resolver: Optional[AssetResolver]):
+    if resolver is not None:
+        return resolver.resolve_object(pkg, uid)
+    return (pkg, pkg.get_export(uid)) if uid > 0 else None
+
+
+def _sequence_exports(pkg: ME3Package, props: dict, resolver: Optional[AssetResolver]):
+    """Yield (package, export) for each entry of an AnimSet's Sequences array."""
+    for seq_uid in props.get("Sequences", []):
+        if not isinstance(seq_uid, int) or seq_uid == 0:
+            continue
+        s_res = _resolve(pkg, seq_uid, resolver)
+        if s_res is not None and s_res[1] is not None:
+            yield s_res
+
+
+def list_anim_sets(pkg: ME3Package, resolver: Optional[AssetResolver] = None) -> List[AnimSetInfo]:
+    """List the package's AnimSets and their sequence headers, without decoding any keys."""
+    out: List[AnimSetInfo] = []
+    for exp in pkg.find_exports_by_class("AnimSet"):
+        props, _ = parse_export_properties(pkg, exp)
+        seqs = []
+        for s_pkg, s_exp in _sequence_exports(pkg, props, resolver):
+            s_props, _ = parse_export_properties(s_pkg, s_exp)
+            seqs.append(_sequence_header(s_props, s_exp))
+        out.append(AnimSetInfo(name=exp.object_name, uindex=exp.uindex, sequences=seqs))
+    return out
 
 
 def parse_anim_set(
     pkg: ME3Package,
     exp: ExportEntry,
     resolver: Optional[AssetResolver] = None,
+    only: Optional[Container[str]] = None,
 ) -> AnimSetData:
-    """Parse a UAnimSet and all its AnimSequences (resolving m_pBioAnimSetData for TrackBoneNames)."""
+    """Parse a UAnimSet and its AnimSequences (resolving m_pBioAnimSetData for TrackBoneNames).
+
+    With `only`, sequences whose SequenceName is not in it are skipped before their keys are decoded.
+    """
     props, _ = parse_export_properties(pkg, exp)
 
     track_bones = [str(n) for n in props.get("TrackBoneNames", [])]
@@ -288,7 +347,7 @@ def parse_anim_set(
 
     bio_data_uid = props.get("m_pBioAnimSetData", 0)
     if isinstance(bio_data_uid, int) and bio_data_uid != 0:
-        res = resolver.resolve_object(pkg, bio_data_uid) if resolver else ((pkg, pkg.get_export(bio_data_uid)) if bio_data_uid > 0 else None)
+        res = _resolve(pkg, bio_data_uid, resolver)
         if res is not None and res[1] is not None:
             bprops, _ = parse_export_properties(res[0], res[1])
             if not track_bones:
@@ -297,13 +356,11 @@ def parse_anim_set(
                 use_trans = [str(n) for n in bprops.get("UseTranslationBoneNames", [])]
 
     sequences: List[AnimSequenceData] = []
-    for seq_uid in props.get("Sequences", []):
-        if not isinstance(seq_uid, int) or seq_uid == 0:
+    for s_pkg, s_exp in _sequence_exports(pkg, props, resolver):
+        s_props, r = parse_export_properties(s_pkg, s_exp)
+        if only is not None and str(s_props.get("SequenceName", s_exp.object_name)) not in only:
             continue
-        s_res = resolver.resolve_object(pkg, seq_uid) if resolver else ((pkg, pkg.get_export(seq_uid)) if seq_uid > 0 else None)
-        if s_res is None or s_res[1] is None:
-            continue
-        sequences.append(parse_anim_sequence(s_res[0], s_res[1], track_bones))
+        sequences.append(_decode_sequence(s_exp, s_props, r, track_bones))
 
     return AnimSetData(
         name=exp.object_name,

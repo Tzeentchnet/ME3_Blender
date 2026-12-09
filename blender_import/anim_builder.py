@@ -262,3 +262,16 @@ def build_action_on_armature(
         scene.frame_end = int(math.ceil(action.frame_end))
 
     return action
+
+
+def push_action_to_nla(arm_obj: bpy.types.Object, action: bpy.types.Action, mute: bool = True) -> bpy.types.NlaStrip:
+    """Put `action` on its own NLA track of `arm_obj` (muted by default) so a batch can be browsed and blended."""
+    if arm_obj.animation_data is None:
+        arm_obj.animation_data_create()
+    track = arm_obj.animation_data.nla_tracks.new()
+    track.name = action.name
+    strip = track.strips.new(action.name, int(action.frame_start), action)
+    if len(action.slots) and strip.action_slot is None:
+        strip.action_slot = action.slots[0]
+    track.mute = mute
+    return strip

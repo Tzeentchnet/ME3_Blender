@@ -5,7 +5,7 @@ A Blender 5.x extension that reads **Mass Effect 3 (PC, 2012)** game data direct
 - **Static meshes** with UVs, custom split normals, vertex colours and material slots
 - **Skeletal meshes** (characters, creatures, weapons) with armatures and vertex weights. Head, hair and headgear parts are bound to the body armature
 - **Materials and textures**: Principled BSDF node graphs with textures packed into the `.blend` as DDS (DXT1/3/5 stay block-compressed; BC5/3Dc, V8U8, G8, A8R8G8B8 and FloatRGBA are decoded)
-- **Animations**: AnimSets/AnimSequences converted into Blender 5 layered Actions (one action per sequence)
+- **Animations**: AnimSets/AnimSequences converted into Blender 5 layered Actions (one action per sequence), picked from a list in the sidebar or imported in bulk
 - **Levels**: `BioP_*` persistent levels with their `BioA_*`/`BioD_*` streaming sub-levels, mesh instances, collection actors, skeletal actors and lights, organised into collections. Characters are left out by default
 
 Everything is parsed in pure Python and NumPy. You don't need any external tools, converters or ME3Explorer/Legendary Explorer exports.
@@ -85,15 +85,24 @@ Each level becomes a collection, with one child collection per sub-level and a `
 
 > Character packages (`BioH_*`) also hold VFX meshes for powers (shockwaves, biotic spheres and similar) that would sit at the world origin on top of the character. With **Hide Effect Meshes** on (the default), a package's StaticMeshes go into a `<package>_EffectMeshes` collection that is excluded from the view layer whenever the package also contains SkeletalMeshes. Tick the collection's checkbox in the Outliner to show them.
 
-**Animations options:** *Sequence Filter*, *Max Sequences* (0 = all), *Apply Rate Scale* (play each sequence at its in-game speed), *Fit Scene Frame Range*. Select the armature, or any mesh bound to it, before running the import. Each sequence becomes its own Action named `<AnimSet>.<Sequence>`, with its own frame range and a fake user so it is kept when you save. The last one imported is left active. Switch between them in the Action Editor.
+**Animations options:** *Sequence Filter*, *Max Sequences* (0 = all), *Apply Rate Scale* (play each sequence at its in-game speed), *Fit Scene Frame Range*, *Push to NLA Tracks* (each Action also goes on its own muted NLA track, so a batch can be browsed and blended in the NLA editor). Select the armature, or any mesh bound to it, before running the import. Each sequence becomes its own Action named `<AnimSet>.<Sequence>`, with its own frame range and a fake user so it is kept when you save. The last one imported is left active. Switch between them in the Action Editor.
 
 > ME3 animations are sampled at 30 fps. They are resampled to the scene's frame rate, which the import never changes. Set the scene to 30 fps first if you want one key per game frame.
+
+### 3. Pick animations (ME3 sidebar tab → Animations)
+
+To choose individual sequences instead of importing a whole package:
+
+1. Open the **Animations** sub-panel and set **Package** to a `.pcc` file, or type a package name from the scanned install (for example `BioH_Liara_00`, including DLC packages).
+2. Click **List Sequences**. Every sequence in the package's AnimSets is listed with its frame count, in-game speed (when `RateScale` ≠ 1) and AnimSet.
+3. Type in the search field to narrow the list. **All**, **None** and **Invert** act only on the sequences shown.
+4. Select the target armature (or a mesh bound to it), then click **Import N Sequence(s)**. The options match the File → Import entry.
 
 ### Typical character workflow
 
 1. **File → Import → Mass Effect 3 Models**, pick e.g. `BIOGame\CookedPCConsole\BioH_Liara_00.pcc`.
 2. Select the resulting `*_Armature`.
-3. **File → Import → Mass Effect 3 Animations**, pick the same `.pcc` (or any package with compatible AnimSets).
+3. **File → Import → Mass Effect 3 Animations**, pick the same `.pcc` (or any package with compatible AnimSets). Or use the sidebar's **Animations** panel to pick sequences one by one.
 
 ## Conventions
 

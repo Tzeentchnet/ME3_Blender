@@ -9,7 +9,7 @@ This document describes the module organization, data structures, cross-package 
 - **[`blender_manifest.toml`](../blender_manifest.toml)**: Declares extension ID `io_scene_me3` (version `1.0.0`, `type = "add-on"`, `blender_version_min = "5.0.0"`, `SPDX:GPL-3.0-or-later`).
 - **[`__init__.py`](../__init__.py)**:
   - Defines `ME3AddonPreferences` with `me3_root` (`DIR_PATH`, default `""`).
-  - Registers `_CLASSES` in order: `ME3AddonPreferences`, `ME3LevelListItem`, `ME3SceneProperties`, `ME3_UL_level_list`, `ME3_OT_scan_install`, `ME3_OT_import_selected_level`, `IMPORT_SCENE_OT_me3_level`, `IMPORT_SCENE_OT_me3_models`, `IMPORT_SCENE_OT_me3_animset`, `VIEW3D_PT_me3_importer`.
+  - Registers `_CLASSES` in order: `ME3AddonPreferences`, `ME3LevelListItem`, `ME3AnimSequenceItem`, `ME3SceneProperties`, `ME3_UL_level_list`, `ME3_UL_anim_list`, `ME3_OT_scan_install`, `ME3_OT_import_selected_level`, `IMPORT_SCENE_OT_me3_level`, `IMPORT_SCENE_OT_me3_models`, `IMPORT_SCENE_OT_me3_animset`, `ME3_OT_list_anim_sequences`, `ME3_OT_select_anim_sequences`, `ME3_OT_import_anim_sequences`, `VIEW3D_PT_me3_importer`, `VIEW3D_PT_me3_animations`.
   - Attaches `bpy.types.Scene.me3_props` (`PointerProperty(type=ME3SceneProperties)`) and appends three entries (`Level`, `Models`, `Animations`) to `bpy.types.TOPBAR_MT_file_import`.
 
 ---
@@ -34,7 +34,7 @@ All modules in `me3_io/` depend only on Python standard library and NumPy (`bpy`
 | [`skeletal_mesh.py`](../me3_io/skeletal_mesh.py) | `RefBone`, `SkelChunk`, `SkeletalMeshData` | `bones` (`name`, `parent_index`, `position`, `orientation`); `materials`, `positions`, `normals`, `tangents`, `uvs`, `bone_indices`, `bone_weights`, `indices`, `sections` |
 | [`texture.py`](../me3_io/texture.py) | `TextureMip`, `Texture2DData` | `width`, `height`, `pixel_format`, `tfc_name`, `srgb`, `is_normal_map`, `rgba` (`float32 (H, W, 4)` bottom-up, `decode=True`), `dds` (DDS file bytes of the chosen mip, `as_dds=True`) |
 | [`material.py`](../me3_io/material.py) | `TextureRef`, `MaterialData` | `blend_mode`, `two_sided`, `unlit`, `root_material`, `opacity_mask_clip`, `diffuse_tex`/`normal_tex`/`specular_tex`/`emissive_tex`/`opacity_tex`, `all_textures`, `vectors`, `scalars`, `static_switches`, `referenced_textures` |
-| [`animation.py`](../me3_io/animation.py) | `BoneTrack`, `AnimSequenceData`, `AnimSetData` | `track_bone_names`, `use_translation_bones`, `sequences` (`length`, `num_frames`, `rate_scale`, `tracks` of `pos_keys` and `rot_keys`) |
+| [`animation.py`](../me3_io/animation.py) | `BoneTrack`, `AnimSequenceData`, `AnimSetData`, `SequenceInfo`, `AnimSetInfo` | `track_bone_names`, `use_translation_bones`, `sequences` (`length`, `num_frames`, `rate_scale`, `tracks` of `pos_keys` and `rot_keys`). `list_anim_sets` returns `AnimSetInfo` (`name`, `uindex`, sequence headers) without decoding keys; `parse_anim_set(..., only=names)` decodes only the named sequences |
 | [`level.py`](../me3_io/level.py) | `StaticMeshInstance`, `SkeletalMeshInstance`, `LightInstance`, `StreamingLevelRef`, `LevelData` | `package_name`, `streaming_levels`, `static_instances` (`local_to_world`, `material_overrides`, `override_vertex_colors`), `skeletal_instances` (`component_uid`, `parent_component_uid`, `actor_class`), `lights`, `skipped_characters` |
 
 ### 2.2 `AssetResolver` ([`me3_io/asset_resolver.py`](../me3_io/asset_resolver.py))
@@ -154,6 +154,8 @@ UE3 uses a **left-handed Z-up centimeter** coordinate system; Blender uses a **r
 5. Names the Action `<AnimSet>.<SequenceName>` (`action_name`), sets `use_fake_user` so Actions that are not assigned survive saving, sets its own frame range (`use_frame_range`), and stores `me3_anim_set`, `me3_sequence`, `me3_rate_scale` and `me3_sequence_length` custom properties.
 6. Assigns `arm_obj.animation_data.action` and `action_slot`. The scene frame rate is never changed; `set_scene_range=True` sets the scene frame range to the Action's.
 
+`push_action_to_nla` puts an Action on its own NLA track (named after the Action, muted by default) with a strip starting at the Action's first frame and bound to its slot.
+
 ### 3.5 `level_builder` ([`blender_import/level_builder.py`](../blender_import/level_builder.py))
 
 - **Configuration & Stats**:
@@ -181,18 +183,26 @@ UE3 uses a **left-handed Z-up centimeter** coordinate system; Blender uses a **r
 | `me3.import_selected_level` | Import Selected Level | Imports the active item from `level_items` using `scene.me3_props` toggles via `import_level_package`. |
 | `import_scene.me3_level` | Import Mass Effect 3 Level (.pcc) | File-browser importer (`ImportHelper`) calling `import_level_package` on a chosen `.pcc`. |
 | `import_scene.me3_models` | Import Mass Effect 3 Models (.pcc) | Imports `StaticMesh` and `SkeletalMesh` exports into `<pkg>_Models` (with `name_filter` and `link_attachments` topological parent-armature linking via `resolve_skeletal_mesh_parents`). |
-| `import_scene.me3_animset` | Import Mass Effect 3 Animations (.pcc) | Imports `AnimSet` sequences onto the active `ARMATURE` (or the parent armature found via `active_object.find_armature()` if a `MESH` is active), supporting `name_filter`, `max_sequences`, `apply_rate_scale`, and `fit_scene_range` (sets the scene frame range to the last imported Action). |
+| `import_scene.me3_animset` | Import Mass Effect 3 Animations (.pcc) | Imports `AnimSet` sequences onto the active `ARMATURE` (or the parent armature found via `active_object.find_armature()` if a `MESH` is active), supporting `name_filter`, `max_sequences`, `apply_rate_scale`, `fit_scene_range` (sets the scene frame range to the last imported Action) and `push_to_nla`. |
+| `me3.list_anim_sequences` | List Sequences | Opens `anim_package` (a `.pcc` path or an indexed package name) and fills `anim_items` from `list_anim_sets`. |
+| `me3.select_anim_sequences` | Select Sequences | Ticks (`ALL`), unticks (`NONE`) or flips (`INVERT`) the items that match `anim_filter`. |
+| `me3.import_anim_sequences` | Import Ticked Sequences | Imports the ticked items (grouped by AnimSet export index) onto the target armature with `anim_apply_rate_scale`, `anim_fit_scene_range` and `anim_push_to_nla`. |
+
+The three animation importers share `_import_sequences` and `_target_armature`.
 
 ### 4.2 View3D Panel & Scene Properties ([`ui/panels.py`](../ui/panels.py))
 
 - `ME3LevelListItem`: `name` (`StringProperty`) and `kind` (`"BioP"` / `"BioA"` / `"BioD"`).
-- `ME3SceneProperties`: Stores `me3_root`, `level_items`, `active_level_index`, and level import toggles (`import_streaming_levels`, `include_design_levels`, `import_static_meshes`, `import_skeletal_meshes`, `ignore_characters`, `import_lights`, `import_materials`, `max_texture_size`).
+- `ME3AnimSequenceItem`: `name` (`<AnimSet>.<Sequence>`), `anim_set`, `anim_set_uindex`, `sequence`, `num_frames`, `length`, `rate_scale`, `selected`.
+- `ME3SceneProperties`: Stores `me3_root`, `level_items`, `active_level_index`, level import toggles (`import_streaming_levels`, `include_design_levels`, `import_static_meshes`, `import_skeletal_meshes`, `ignore_characters`, `import_lights`, `import_materials`, `max_texture_size`), and the animation picker state (`anim_package`, `anim_package_loaded`, `anim_items`, `active_anim_index`, `anim_filter`, `anim_apply_rate_scale`, `anim_fit_scene_range`, `anim_push_to_nla`).
 - `ME3_UL_level_list`: `UIList` displaying indexed levels with `WORLD` (`BioP`) or `OUTLINER_COLLECTION` (`BioA`/`BioD`) icons.
+- `ME3_UL_anim_list`: `UIList` of sequences with a tick box, frame count, RateScale and AnimSet; `filter_items` uses `anim_filter`.
 - `VIEW3D_PT_me3_importer`: View3D sidebar panel under category `"ME3"` exposing install scanning, level list + options, and direct `.pcc` import buttons.
+- `VIEW3D_PT_me3_animations`: collapsed child panel with the animation picker.
 
 ---
 
 ## 5. Test Suite
 
 - **[`tests/test_me3_parsers.py`](../tests/test_me3_parsers.py)**: Standalone Python script validating `AssetResolver`, `SfarArchive`, property parsing across `BioA_Cat002_050Shuttle` / `BioP_CitHub` / `Asari_Adept_MP`, `Texture2D` + TFC decoding, `MaterialInstanceConstant`, `StaticMesh`, `SkeletalMesh`, `AnimSet`/`AnimSequence`, `Level` parsing, outward Blender winding alignment, `BioA_MPNov_100Exterior` transform/mirror/vertex-color regressions, `BioD_MPNov` archetype inheritance, `FMaterialResource`/`StaticSwitch`/shader regressions, and `ParentAnimComponent` links (Garrus, Kaidan, EDI, `BioD_Nor_134RomGarrus`).
-- **[`tests/test_blender_import.py`](../tests/test_blender_import.py)**: Headless Blender 5.2 integration test verifying extension registration/unregistration, `me3.scan_install`, `StaticMesh` + packed TFC textures, `SkeletalMesh` + Blender 5.2 Layered Action evaluation, `import_scene.me3_models` + `import_scene.me3_animset` unified Garrus rig animation, `BioD_Nor_134RomGarrus` level character skipping (default) and skeletal attachment (`ignore_characters=False`), `BioP_Cat002` streaming sub-level assembly, and `.blend` serialization.
+- **[`tests/test_blender_import.py`](../tests/test_blender_import.py)**: Headless Blender 5.2 integration test verifying extension registration/unregistration, `me3.scan_install`, `StaticMesh` + packed TFC textures, `SkeletalMesh` + Blender 5.2 Layered Action evaluation, `import_scene.me3_models` + `import_scene.me3_animset` unified Garrus rig animation, the AnimSet picker (filter, tick, import onto muted NLA tracks), `BioD_Nor_134RomGarrus` level character skipping (default) and skeletal attachment (`ignore_characters=False`), `BioP_Cat002` streaming sub-level assembly, and `.blend` serialization.

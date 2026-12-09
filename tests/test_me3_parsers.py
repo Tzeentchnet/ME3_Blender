@@ -14,7 +14,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from me3_io.animation import parse_anim_set
+from me3_io.animation import list_anim_sets, parse_anim_set
 from me3_io.asset_resolver import AssetResolver
 from me3_io.level import parse_level
 from me3_io.material import parse_material
@@ -105,6 +105,16 @@ def run_all() -> None:
                     n = math.sqrt(sum(c * c for c in q))
                     assert 0.95 <= n <= 1.05
     print(f"[PASS] AnimSet/AnimSequence: {len(asets)} sets, {seq_count} sequences decoded")
+
+    # Listing reads the same headers without decoding, and `only` decodes just the named sequences
+    infos = list_anim_sets(asari, resolver=resolver)
+    assert sum(len(i.sequences) for i in infos) == seq_count
+    first = infos[0]
+    pick = {first.sequences[0].sequence_name}
+    sub = parse_anim_set(asari, asari.get_export(first.uindex), resolver=resolver, only=pick)
+    assert [s.sequence_name for s in sub.sequences] == list(pick) and sub.sequences[0].tracks
+    assert sub.sequences[0].num_frames == first.sequences[0].num_frames
+    print(f"[PASS] list_anim_sets: {len(infos)} sets, {seq_count} sequence headers; filtered parse OK")
 
     # Levels
     biop_cat = resolver.get_package("BioP_Cat002")

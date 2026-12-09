@@ -116,8 +116,8 @@ The character workflow (model, then animations) is the most common use and has t
 | --- | --- | --- |
 | ~~Correct sequence timing~~ | S | Done in 1.0.1. Every sampled sequence has `SequenceLength == NumFrames / 30`, so source frames are 1/30 s apart (not `SequenceLength / (NumFrames − 1)`). Keys are resampled onto whole scene frames |
 | ~~N6 a, b: faster sampling, linear interpolation~~ | S | Done in 1.0.1 (`bisect`, `LINEAR` keys) |
-| AnimSet picker | M | Operator lists AnimSets/sequences in the package (with frame counts) and lets the user tick which to import, instead of a substring filter |
-| Push imported Actions to NLA (optional) | S | Makes a batch import browsable and blendable |
+| ~~AnimSet picker~~ | M | Done. The sidebar's **Animations** panel lists every sequence (frame count, RateScale, AnimSet) from headers only, with a search field and tick boxes; only ticked sequences are decoded |
+| ~~Push imported Actions to NLA (optional)~~ | S | Done. *Push to NLA Tracks* option on both animation importers: one muted track per Action |
 | Dedicated character master material builder(s) | M | All 82 character MICs sampled in the audit go through the generic path. Cover skin, hair (alpha-tested, two-sided), eyes and armour tint masks |
 | SkeletalMesh sockets as empties / bones | S | `Sockets` property on SkeletalMesh; useful for attaching weapons |
 | Renormalise skin weights (3.11 j) | S | |
@@ -174,7 +174,7 @@ These are bigger bets. Each needs a short spike before it's scheduled.
 
 1. ~~1.0.1 in full.~~ Done.
 2. ~~N4 (lights).~~ Done.
-3. Character materials and the AnimSet picker (1.1).
+3. Character materials (1.1). ~~AnimSet picker~~ done.
 4. Game-free tests and CI (1.4), before the larger refactors below.
 5. Cross-import asset reuse (N3), the sub-level checklist (N5) and SFAR block reads (3.7).
 6. Baked lighting mode.

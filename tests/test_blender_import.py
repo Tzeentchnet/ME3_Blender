@@ -225,6 +225,31 @@ def run_blender_tests() -> None:
     kept_actions = sorted(a.name for a in new_actions)
     print(f"[PASS] Multi-sequence import: {kept_actions}")
 
+    # 5c. AnimSet picker: list the package, tick by filter, import only the ticked sequences onto NLA tracks
+    props = bpy.context.scene.me3_props
+    props.anim_package = "BioH_Liara_00"
+    assert bpy.ops.me3.list_anim_sequences() == {"FINISHED"}
+    items = props.anim_items
+    assert len(items) > 4 and all(it.num_frames > 0 for it in items), len(items)
+    assert len({it.anim_set_uindex for it in items}) >= 2
+    props.anim_filter = "CB_CoverNeutral_Nav"
+    bpy.ops.me3.select_anim_sequences(action="ALL")
+    ticked = [it.name for it in items if it.selected]
+    assert len(ticked) == 2 and all(n.endswith(".CB_CoverNeutral_Nav") for n in ticked), ticked
+    props.anim_push_to_nla = True
+    bpy.context.view_layer.objects.active = gar_arm
+    nla_before = len(gar_arm.animation_data.nla_tracks)
+    before = set(bpy.data.actions.keys())
+    assert bpy.ops.me3.import_anim_sequences() == {"FINISHED"}
+    picked = sorted(a.name for a in bpy.data.actions if a.name not in before)
+    assert len(picked) == 2 and all(a["me3_sequence"] == "CB_CoverNeutral_Nav" for a in map(bpy.data.actions.get, picked)), picked
+    tracks = list(gar_arm.animation_data.nla_tracks)[nla_before:]
+    assert len(tracks) == 2 and all(t.mute and len(t.strips) == 1 for t in tracks), [t.name for t in tracks]
+    assert {t.strips[0].action.name for t in tracks} == set(picked)
+    assert all(t.strips[0].action_slot is not None for t in tracks)
+    kept_actions += picked
+    print(f"[PASS] AnimSet picker: {len(items)} sequences listed, imported {picked} onto muted NLA tracks")
+
     # 6a. By default, level imports leave characters out (Garrus, his head, his bed sheets stay)
     skip_stats = import_level_package(
         "BioD_Nor_134RomGarrus",

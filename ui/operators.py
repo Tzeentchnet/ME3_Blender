@@ -11,11 +11,11 @@ import bpy
 from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
 
-from ..blender_import.anim_builder import build_action_on_armature
+from ..blender_import.anim_builder import build_action_on_armature, push_action_to_nla
 from ..blender_import.level_builder import LevelImportOptions, import_level_package
 from ..blender_import.material_builder import MaterialBuilder
 from ..blender_import.mesh_builder import EmptyMeshError, MeshBuilder
-from ..me3_io.animation import parse_anim_set
+from ..me3_io.animation import list_anim_sets, parse_anim_set
 from ..me3_io.asset_resolver import AssetResolver
 from ..me3_io.diagnostics import IssueLog, note_issue
 from ..me3_io.skeletal_mesh import resolve_skeletal_mesh_parents
@@ -401,6 +401,90 @@ class IMPORT_SCENE_OT_me3_models(bpy.types.Operator, ImportHelper):
         return count
 
 
+PUSH_TO_NLA_DESC = (
+    "Also put each imported Action on its own muted NLA track, so a batch can be browsed and blended "
+    "in the NLA editor"
+)
+
+
+def _target_armature(context) -> Optional[bpy.types.Object]:
+    """The active Armature, or the Armature the active mesh is bound to."""
+    obj = context.active_object
+    if obj is not None and obj.type == "MESH":
+        obj = obj.find_armature()
+    return obj if obj is not None and obj.type == "ARMATURE" else None
+
+
+_NO_ARMATURE_MSG = "Select a target Armature object (or a mesh bound to one) before importing animations."
+
+
+def _open_anim_package(context, path_or_name: str):
+    resolver = get_resolver(get_me3_root(context))
+    return resolver, resolver.get_package(path_or_name)
+
+
+def _import_sequences(
+    context,
+    arm_obj: bpy.types.Object,
+    pkg,
+    resolver: AssetResolver,
+    *,
+    selection: Optional[dict[int, set[str]]] = None,
+    name_filter: str = "",
+    limit: int = 0,
+    apply_rate_scale: bool = True,
+    fit_scene_range: bool = True,
+    push_to_nla: bool = False,
+):
+    """Build an Action per sequence. `selection` maps AnimSet export index -> sequence names to import.
+
+    Returns (number imported, IssueLog).
+    """
+    filt = name_filter.strip().lower()
+    imported = 0
+    last_action = None
+    with resolver.collect_issues() as issues:
+        for exp in pkg.find_exports_by_class("AnimSet"):
+            if limit > 0 and imported >= limit:
+                break
+            only = None
+            if selection is not None:
+                only = selection.get(exp.uindex)
+                if not only:
+                    continue
+            try:
+                aset = parse_anim_set(pkg, exp, resolver=resolver, only=only)
+            except Exception as ex:
+                note_issue(resolver, "AnimSet", f"{pkg.name}.{exp.object_name}", ex)
+                continue
+            for seq in aset.sequences:
+                sname = seq.sequence_name or seq.name
+                if filt and filt not in sname.lower():
+                    continue
+                try:
+                    last_action = build_action_on_armature(
+                        seq,
+                        arm_obj,
+                        use_translation_bones=aset.use_translation_bones,
+                        anim_set_name=aset.name,
+                        apply_rate_scale=apply_rate_scale,
+                    )
+                    if push_to_nla:
+                        push_action_to_nla(arm_obj, last_action)
+                except Exception as ex:
+                    note_issue(resolver, "animation", f"{exp.object_name}.{sname}", ex)
+                    continue
+                imported += 1
+                if limit > 0 and imported >= limit:
+                    break
+
+    if last_action is not None and fit_scene_range:
+        context.scene.frame_start = int(last_action.frame_range[0])
+        context.scene.frame_end = int(math.ceil(last_action.frame_range[1]))
+    issues.print_report(f"{pkg.name} animation import")
+    return imported, issues
+
+
 class IMPORT_SCENE_OT_me3_animset(bpy.types.Operator, ImportHelper):
     bl_idname = "import_scene.me3_animset"
     bl_label = "Import Mass Effect 3 Animations (.pcc)"
@@ -422,61 +506,132 @@ class IMPORT_SCENE_OT_me3_animset(bpy.types.Operator, ImportHelper):
         description="Set the scene's frame range to the last imported Action. The scene frame rate is never changed",
         default=True,
     )
+    push_to_nla: BoolProperty(name="Push to NLA Tracks", description=PUSH_TO_NLA_DESC, default=False)
 
     def execute(self, context):
         return _run_guarded(self, f"Importing {os.path.basename(self.filepath)}", lambda: self._import(context))
 
     def _import(self, context) -> set:
-        arm_obj = context.active_object
-        if arm_obj is not None and arm_obj.type == "MESH":
-            arm_obj = arm_obj.find_armature()
-        if arm_obj is None or arm_obj.type != "ARMATURE":
-            self.report({"ERROR"}, "Select a target Armature object before importing animations.")
+        arm_obj = _target_armature(context)
+        if arm_obj is None:
+            self.report({"ERROR"}, _NO_ARMATURE_MSG)
             return {"CANCELLED"}
-
-        resolver = get_resolver(get_me3_root(context))
-        resolver.register_extra_dir(os.path.dirname(self.filepath))
-        pkg = resolver.get_package(self.filepath)
+        resolver, pkg = _open_anim_package(context, self.filepath)
         if pkg is None:
             self.report({"ERROR"}, f"Failed to open {self.filepath}")
             return {"CANCELLED"}
+        imported, issues = _import_sequences(
+            context,
+            arm_obj,
+            pkg,
+            resolver,
+            name_filter=self.name_filter,
+            limit=self.max_sequences,
+            apply_rate_scale=self.apply_rate_scale,
+            fit_scene_range=self.fit_scene_range,
+            push_to_nla=self.push_to_nla,
+        )
+        _report_result(self, f"Imported {imported} animation actions onto {arm_obj.name}", issues)
+        return {"FINISHED"}
 
-        filt = self.name_filter.strip().lower()
-        imported = 0
-        last_action = None
-        limit = self.max_sequences
-        with resolver.collect_issues() as issues:
-            for exp in pkg.find_exports_by_class("AnimSet"):
-                if limit > 0 and imported >= limit:
-                    break
-                try:
-                    aset = parse_anim_set(pkg, exp, resolver=resolver)
-                except Exception as ex:
-                    note_issue(resolver, "AnimSet", f"{pkg.name}.{exp.object_name}", ex)
-                    continue
-                for seq in aset.sequences:
-                    sname = seq.sequence_name or seq.name
-                    if filt and filt not in sname.lower():
-                        continue
-                    try:
-                        last_action = build_action_on_armature(
-                            seq,
-                            arm_obj,
-                            use_translation_bones=aset.use_translation_bones,
-                            anim_set_name=aset.name,
-                            apply_rate_scale=self.apply_rate_scale,
-                        )
-                    except Exception as ex:
-                        note_issue(resolver, "animation", f"{exp.object_name}.{sname}", ex)
-                        continue
-                    imported += 1
-                    if limit > 0 and imported >= limit:
-                        break
 
-        if last_action is not None and self.fit_scene_range:
-            context.scene.frame_start = int(last_action.frame_range[0])
-            context.scene.frame_end = int(math.ceil(last_action.frame_range[1]))
+class ME3_OT_list_anim_sequences(bpy.types.Operator):
+    bl_idname = "me3.list_anim_sequences"
+    bl_label = "List Sequences"
+    bl_description = "List the AnimSets and sequences in the chosen package so you can pick which to import"
 
-        issues.print_report(f"{pkg.name} animation import")
+    def execute(self, context):
+        return _run_guarded(self, "Listing sequences", lambda: self._list(context))
+
+    def _list(self, context) -> set:
+        props = context.scene.me3_props
+        src = bpy.path.abspath(props.anim_package.strip())
+        if not src:
+            self.report({"ERROR"}, "Choose an animation package (.pcc path or package name) first.")
+            return {"CANCELLED"}
+        resolver, pkg = _open_anim_package(context, src)
+        if pkg is None:
+            self.report({"ERROR"}, f"Package not found: {src}")
+            return {"CANCELLED"}
+        sets = list_anim_sets(pkg, resolver=resolver)
+        props.anim_items.clear()
+        for aset in sets:
+            for seq in aset.sequences:
+                it = props.anim_items.add()
+                it.name = f"{aset.name}.{seq.sequence_name}"
+                it.anim_set = aset.name
+                it.anim_set_uindex = aset.uindex
+                it.sequence = seq.sequence_name
+                it.num_frames = seq.num_frames
+                it.length = seq.length
+                it.rate_scale = seq.rate_scale
+        props.anim_package_loaded = src
+        props.active_anim_index = 0
+        n = len(props.anim_items)
+        self.report({"INFO"}, f"{pkg.name}: {len(sets)} AnimSets, {n} sequences")
+        return {"FINISHED"}
+
+
+class ME3_OT_select_anim_sequences(bpy.types.Operator):
+    bl_idname = "me3.select_anim_sequences"
+    bl_label = "Select Sequences"
+    bl_description = "Tick or untick the sequences shown by the filter"
+    bl_options = {"INTERNAL", "UNDO"}
+
+    action: EnumProperty(
+        items=(
+            ("ALL", "All", "Tick every sequence"),
+            ("NONE", "None", "Untick every sequence"),
+            ("INVERT", "Invert", "Flip every tick"),
+        ),
+        default="ALL",
+    )
+
+    def execute(self, context):
+        props = context.scene.me3_props
+        text = props.anim_filter.strip().lower()
+        for it in props.anim_items:
+            if text and text not in it.name.lower():
+                continue
+            it.selected = True if self.action == "ALL" else False if self.action == "NONE" else not it.selected
+        return {"FINISHED"}
+
+
+class ME3_OT_import_anim_sequences(bpy.types.Operator):
+    bl_idname = "me3.import_anim_sequences"
+    bl_label = "Import Ticked Sequences"
+    bl_description = "Import the ticked sequences as Actions on the active Armature"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        return _run_guarded(self, "Importing animations", lambda: self._import(context))
+
+    def _import(self, context) -> set:
+        props = context.scene.me3_props
+        selection: dict[int, set[str]] = {}
+        for it in props.anim_items:
+            if it.selected:
+                selection.setdefault(it.anim_set_uindex, set()).add(it.sequence)
+        if not selection:
+            self.report({"ERROR"}, "No sequences ticked.")
+            return {"CANCELLED"}
+        arm_obj = _target_armature(context)
+        if arm_obj is None:
+            self.report({"ERROR"}, _NO_ARMATURE_MSG)
+            return {"CANCELLED"}
+        resolver, pkg = _open_anim_package(context, props.anim_package_loaded)
+        if pkg is None:
+            self.report({"ERROR"}, f"Package not found: {props.anim_package_loaded}")
+            return {"CANCELLED"}
+        imported, issues = _import_sequences(
+            context,
+            arm_obj,
+            pkg,
+            resolver,
+            selection=selection,
+            apply_rate_scale=props.anim_apply_rate_scale,
+            fit_scene_range=props.anim_fit_scene_range,
+            push_to_nla=props.anim_push_to_nla,
+        )
         _report_result(self, f"Imported {imported} animation actions onto {arm_obj.name}", issues)
         return {"FINISHED"}
