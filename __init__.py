@@ -25,9 +25,9 @@ class ME3AddonPreferences(bpy.types.AddonPreferences):
 
     me3_root: StringProperty(
         name="ME3 Installation Path",
-        description="Root Mass Effect 3 directory containing BIOGame",
+        description="Root Mass Effect 3 directory containing BIOGame. Used when the scene's ME3 Directory is empty",
         subtype="DIR_PATH",
-        default=r"I:\ARCHIVEPAGE\ME3",
+        default="",
     )
 
     def draw(self, context):

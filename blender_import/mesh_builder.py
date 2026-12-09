@@ -10,6 +10,7 @@ import mathutils
 import numpy as np
 
 from ..me3_io.asset_resolver import AssetResolver
+from ..me3_io.diagnostics import note_issue
 from ..me3_io.package import ExportEntry, ME3Package
 from ..me3_io.skeletal_mesh import SkeletalMeshData, parse_skeletal_mesh
 from ..me3_io.static_mesh import StaticMeshData, parse_static_mesh
@@ -56,7 +57,16 @@ class MeshBuilder:
     def __init__(self, resolver: Optional[AssetResolver], mat_builder: Optional[MaterialBuilder]) -> None:
         self.resolver = resolver
         self.mat_builder = mat_builder
-        self._static_cache: Dict[Tuple[str, int], bpy.types.Mesh] = {}
+        # Keyed by canonical object path, so a mesh cooked into many sub-levels is built once.
+        self._static_cache: Dict[str, bpy.types.Mesh] = {}
+        self._placeholder_mats: Dict[str, bpy.types.Material] = {}
+
+    def _placeholder_material(self, name: str) -> bpy.types.Material:
+        mat = self._placeholder_mats.get(name)
+        if mat is None:
+            mat = bpy.data.materials.new(name=name)
+            self._placeholder_mats[name] = mat
+        return mat
 
     def _populate_mesh_geometry(
         self,
@@ -101,7 +111,7 @@ class MeshBuilder:
                 if res is not None and res[1] is not None and self.mat_builder is not None:
                     mat = self.mat_builder.get_or_create_material(res[0], res[1])
                 else:
-                    mat = bpy.data.materials.new(name=pkg.resolve_object_name(m_uid))
+                    mat = self._placeholder_material(pkg.resolve_object_name(m_uid))
                 mesh.materials[slot_idx] = mat
                 slot_for_sec_mat[slot_idx] = slot_idx
             start_poly = sec.first_index // 3
@@ -133,8 +143,8 @@ class MeshBuilder:
             loop_vidx = np.empty(len(mesh.loops), dtype=np.int32)
             mesh.loops.foreach_get("vertex_index", loop_vidx)
             mesh.normals_split_custom_set(norms_bl[loop_vidx])
-        except Exception:
-            pass
+        except Exception as ex:
+            note_issue(self.resolver, "custom normals", f"{pkg.name}.{mesh.name}", ex)
 
     def apply_vertex_colors(self, mesh: bpy.types.Mesh, colors: np.ndarray) -> None:
         """Apply per-vertex RGBA colors onto mesh corner color attribute 'Color'."""
@@ -149,7 +159,7 @@ class MeshBuilder:
         col_attr.data.foreach_set("color", loop_cols.ravel())
 
     def get_or_create_static_mesh(self, pkg: ME3Package, exp: ExportEntry) -> bpy.types.Mesh:
-        key = (pkg.name.lower(), exp.uindex)
+        key = pkg.canonical_object_key(exp.uindex)
         cached = self._static_cache.get(key)
         if cached is not None:
             return cached

@@ -15,6 +15,7 @@ from .binary_reader import (
     BinaryReader,
 )
 from .package import ExportEntry, ME3Package
+from .diagnostics import note_issue
 from .properties import PropertyCollection, parse_export_properties
 
 
@@ -355,15 +356,9 @@ def _extract_light_from_component(
     )
 
 
-def parse_level(
-    pkg: ME3Package,
-    resolver: Optional[AssetResolver] = None,
-    include_hidden: bool = False,
-) -> LevelData:
-    """Parse World streaming levels, StaticMesh/Light CollectionActors, Actors, and Lights from a PCC."""
-    level_data = LevelData(package_name=pkg.name)
-
-    # 1. StreamingLevels from BioWorldInfo / WorldInfo
+def parse_streaming_levels(pkg: ME3Package) -> List[StreamingLevelRef]:
+    """Read only the World's StreamingLevels list (package names + offsets)."""
+    refs: List[StreamingLevelRef] = []
     for w_cls in ("BioWorldInfo", "WorldInfo"):
         for w_exp in pkg.find_exports_by_class(w_cls):
             try:
@@ -388,7 +383,20 @@ def parse_level(
                     off = sl_props.get("Offset", (0.0, 0.0, 0.0))
                     if not isinstance(off, tuple) or len(off) != 3:
                         off = (0.0, 0.0, 0.0)
-                    level_data.streaming_levels.append(StreamingLevelRef(package_name=pname_str, offset=off))
+                    refs.append(StreamingLevelRef(package_name=pname_str, offset=off))
+    return refs
+
+
+def parse_level(
+    pkg: ME3Package,
+    resolver: Optional[AssetResolver] = None,
+    include_hidden: bool = False,
+) -> LevelData:
+    """Parse World streaming levels, StaticMesh/Light CollectionActors, Actors, and Lights from a PCC."""
+    level_data = LevelData(package_name=pkg.name)
+
+    # 1. StreamingLevels from BioWorldInfo / WorldInfo
+    level_data.streaming_levels = parse_streaming_levels(pkg)
 
     # 2. Collect actor exports (prefer Level.Actors binary list if present, plus any CollectionActors)
     actor_exps: List[ExportEntry] = []
@@ -439,7 +447,8 @@ def parse_level(
 
         try:
             aprops, ar = parse_export_properties(pkg, a_exp)
-        except Exception:
+        except Exception as ex:
+            note_issue(resolver, "actor", f"{pkg.name}.{a_exp.object_name}", ex)
             continue
 
         if not include_hidden and (
@@ -474,7 +483,8 @@ def parse_level(
                     continue
                 try:
                     cprops, c_rem = parse_export_properties(pkg, c_exp)
-                except Exception:
+                except Exception as ex:
+                    note_issue(resolver, "component", f"{pkg.name}.{c_exp.object_name}", ex)
                     continue
                 hidden = bool(cprops.get("HiddenGame", False))
                 if hidden and not include_hidden:
@@ -527,7 +537,8 @@ def parse_level(
                     continue
                 try:
                     cprops, _ = parse_export_properties(pkg, c_exp)
-                except Exception:
+                except Exception as ex:
+                    note_issue(resolver, "component", f"{pkg.name}.{c_exp.object_name}", ex)
                     continue
                 comp_local = _component_local_matrix(cprops)
                 inst_l2w = mul_ue3_row_matrices(comp_local, l2w) if comp_local is not None else l2w
@@ -596,8 +607,8 @@ def parse_level(
                             override_vertex_colors=vcols,
                         )
                     )
-                except Exception:
-                    pass
+                except Exception as ex:
+                    note_issue(resolver, "static mesh actor", f"{pkg.name}.{a_exp.object_name}", ex)
             elif c_exp.class_name == "SkeletalMeshComponent":
                 try:
                     _cprops, _c_rem, merged = _resolve_component_props_with_archetype(pkg, c_exp, resolver)
@@ -638,8 +649,8 @@ def parse_level(
                             parent_component_uid=pac_uid,
                         )
                     )
-                except Exception:
-                    pass
+                except Exception as ex:
+                    note_issue(resolver, "skeletal mesh actor", f"{pkg.name}.{a_exp.object_name}", ex)
 
         lc_uid = aprops.get("LightComponent", 0)
         if isinstance(lc_uid, int) and lc_uid > 0:
@@ -652,7 +663,7 @@ def parse_level(
                     light = _extract_light_from_component(f"{a_exp.object_name}_{a_exp.uindex}", c_exp.class_name, cprops, l2w)
                     if light is not None:
                         level_data.lights.append(light)
-                except Exception:
-                    pass
+                except Exception as ex:
+                    note_issue(resolver, "light", f"{pkg.name}.{a_exp.object_name}", ex)
 
     return level_data

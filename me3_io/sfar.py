@@ -100,8 +100,9 @@ class SfarArchive:
                 expected_u = min(self._max_block_size, remaining)
                 csize = self._block_sizes[blk_idx]
                 blk_idx += 1
-                if csize == 0 or csize == self._max_block_size:
-                    # Uncompressed block
+                if csize == 0 or csize == self._max_block_size or csize == expected_u:
+                    # Stored raw: a full block (size 0 or max_block_size), or a final partial
+                    # block whose stored size equals its uncompressed size.
                     raw = f.read(expected_u)
                     out.extend(raw)
                 else:

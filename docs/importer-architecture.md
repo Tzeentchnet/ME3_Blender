@@ -8,7 +8,7 @@ This document describes the module organization, data structures, cross-package 
 
 - **[`blender_manifest.toml`](../blender_manifest.toml)**: Declares extension ID `io_scene_me3` (version `1.0.0`, `type = "add-on"`, `blender_version_min = "5.0.0"`, `SPDX:GPL-3.0-or-later`).
 - **[`__init__.py`](../__init__.py)**:
-  - Defines `ME3AddonPreferences` with `me3_root` (`DIR_PATH`, default `r"I:\ARCHIVEPAGE\ME3"`).
+  - Defines `ME3AddonPreferences` with `me3_root` (`DIR_PATH`, default `""`).
   - Registers `_CLASSES` in order: `ME3AddonPreferences`, `ME3LevelListItem`, `ME3SceneProperties`, `ME3_UL_level_list`, `ME3_OT_scan_install`, `ME3_OT_import_selected_level`, `IMPORT_SCENE_OT_me3_level`, `IMPORT_SCENE_OT_me3_models`, `IMPORT_SCENE_OT_me3_animset`, `VIEW3D_PT_me3_importer`.
   - Attaches `bpy.types.Scene.me3_props` (`PointerProperty(type=ME3SceneProperties)`) and appends three entries (`Level`, `Models`, `Animations`) to `bpy.types.TOPBAR_MT_file_import`.
 
@@ -50,9 +50,13 @@ All modules in `me3_io/` depend only on Python standard library and NumPy (`bpy`
    - Maintains an `OrderedDict` capped at `max_cached_packages = 48`, evicting least-recently-used packages.
 3. **Cross-Package Object Resolution (`resolve_object`)**:
    - Positive `uindex` resolves directly in the local `pkg`.
-   - Negative `uindex` caches lookups by `(pkg.name.lower(), uindex)`. It splits `pkg.get_full_object_path(uindex)` to obtain `root_pkg_name` and `sub_path`, then searches candidate packages in order:
-     `[root_pkg_name, *hint_packages, "Startup_INT", "Startup", "SFXGame", "Engine", "BioP_Global"]` (skipping `pkg` itself).
-   - Within each candidate package, matching tries:
+   - Negative `uindex` caches lookups by `(pkg.name.lower(), uindex, hints)`, where `hints` is the explicit `hint_packages` plus any set by an enclosing `hint_scope(...)`. It splits `pkg.get_full_object_path(uindex)` to obtain `root_pkg_name` and `sub_path`, then searches (skipping `pkg` itself):
+     1. The real package `root_pkg_name`, if one exists.
+     2. The hint packages, through a lazy index: hint packages are loaded and indexed one at a time (`object path -> package`, and `(name, class) -> packages`) until the object is found. Exact paths are matched against every package indexed in the session; name-only matches count only within the current hints.
+     3. The shared packages `"Startup_INT", "Startup", "SFXGame", "Engine", "BioP_Global"`.
+   - Level imports wrap everything in `hint_scope([BioP_*, *streaming sub-levels])`. For a single `BioA_*`/`BioD_*` level the `BioP_*` parent is found by name. This is what resolves "virtual" imports such as `BioT_Normandy_Int.Wall01_Diff`, which exist only as exports cooked into the level packages.
+   - `collect_issues()` attaches an `IssueLog` (`me3_io/diagnostics.py`) to the resolver for the duration of an import; parsers and builders record failures there through `note_issue(...)`.
+   - Within each real or shared candidate package, matching tries:
      1. Exact full dot-separated path (`find_export_by_path(full_path)`).
      2. Sub-path without the root package name (`find_export_by_path(sub_path)`).
      3. First export matching both `imp.class_name` and `obj_name`.
@@ -90,7 +94,7 @@ UE3 uses a **left-handed Z-up centimeter** coordinate system; Blender uses a **r
 ### 3.2 `MeshBuilder` ([`blender_import/mesh_builder.py`](../blender_import/mesh_builder.py))
 
 - **Static Meshes (`get_or_create_static_mesh`)**:
-  - Caches `bpy.types.Mesh` datablocks in `_static_cache` keyed by `(pkg.name.lower(), exp.uindex)`.
+  - Caches `bpy.types.Mesh` datablocks in `_static_cache` keyed by `pkg.canonical_object_key(uindex)` (lower-cased object path + class; package-qualified only for objects not nested under a `Package` export). The copies of a shared asset cooked into many sub-levels are therefore built once. `MaterialBuilder` keys its image and material caches the same way.
   - Uses vectorized `foreach_set` for vertices, triangle loops, smooth polygon flags, and `material_index` per section.
   - Creates UV layers `UVMap`, `UVMap_1`, ..., corner `FLOAT_COLOR` attribute `"Color"` if vertex colors are present, runs `mesh.validate()` / `mesh.update()`, and sets custom split normals via `mesh.normals_split_custom_set`.
   - `apply_vertex_colors(mesh, colors)` writes per-instance `OverrideVertexColors` onto the `"Color"` corner attribute.
@@ -162,7 +166,7 @@ UE3 uses a **left-handed Z-up centimeter** coordinate system; Blender uses a **r
 
 ### 4.1 Operators ([`ui/operators.py`](../ui/operators.py))
 
-`get_me3_root` resolves the ME3 directory in order: `context.scene.me3_props.me3_root` -> `ME3AddonPreferences.me3_root` -> `r"I:\ARCHIVEPAGE\ME3"`. Resolved `AssetResolver` instances are cached in `_RESOLVER_CACHE` by normalized path. `TEX_SIZE_ITEMS` provides `"512"`, `"1024"`, `"2048"`, and `"4096"` (Full Resolution).
+`get_me3_root` resolves the ME3 directory in order: `context.scene.me3_props.me3_root` -> `ME3AddonPreferences.me3_root` -> `detect_me3_root()` (standard Steam/Origin/EA App folders) -> `""`. Scan and sidebar import report an error when it is empty. Resolved `AssetResolver` instances are cached in `_RESOLVER_CACHE` by normalized path. `TEX_SIZE_ITEMS` provides `"512"`, `"1024"`, `"2048"`, and `"4096"` (Full Resolution).
 
 | `bl_idname` | Label | Behavior |
 | --- | --- | --- |

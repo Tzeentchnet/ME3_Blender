@@ -8,7 +8,9 @@ from typing import Dict, List, Optional, Tuple
 from .asset_resolver import AssetResolver
 from .binary_reader import BinaryReader
 from .package import ExportEntry, ME3Package
+from .diagnostics import note_issue
 from .properties import PropertyCollection, parse_export_properties
+from .texture import name_suggests_normal_map, name_tokens
 
 
 @dataclass(slots=True)
@@ -64,8 +66,8 @@ def _classify_texture_slot(param_name: str, tex_name: str) -> str:
             )
         ):
             return "mask"
-    for key in (p, t):
-        if any(tok in key for tok in ("norm", "_nrm", "bump")) and "detail_spec" not in key:
+    for raw, key in ((param_name, p), (tex_name, t)):
+        if (name_suggests_normal_map(raw) or "bump" in name_tokens(raw)) and "detail_spec" not in key:
             return "normal"
         if any(tok in key for tok in ("emis", "glow", "illum", "selfillum")):
             return "emissive"
@@ -301,7 +303,8 @@ def _gather_material_recursive(
             epkg, eexp = e_res
             try:
                 eprops, _ = parse_export_properties(epkg, eexp)
-            except Exception:
+            except Exception as ex:
+                note_issue(resolver, "material expression", f"{pkg.name}.{eexp.object_name}", ex)
                 continue
 
             if eexp.class_name == "MaterialExpressionScalarParameter":

@@ -8,12 +8,51 @@ from typing import Dict, Optional, Tuple
 import bpy
 
 from ..me3_io.asset_resolver import AssetResolver
+from ..me3_io.diagnostics import note_issue
 from ..me3_io.material import MaterialData, TextureRef, parse_material
 from ..me3_io.package import ExportEntry, ME3Package
 from ..me3_io.texture import parse_texture2d
 
 
 _SELECTOR_VEC_KEYWORDS = ("chooser", "mixer", "picker")
+# Vector parameters that are never a diffuse tint, even though their names contain "color".
+_NON_DIFFUSE_VEC_KEYWORDS = (
+    "emis", "emmis", "spec", "phong", "fresnel", "rim", "fog", "glow", "refl", "cube", "env",
+    "tmission", "transmission", "subsurface", "sss",
+)
+_GENERIC_TINT_NAMES = ("Diff_tint", "Diffuse_Tint", "Base_Color", "Color1", "Color/Bright", "Color")
+
+
+def _is_near_black(col: Tuple[float, ...]) -> bool:
+    return max(float(col[0]), float(col[1]), float(col[2])) < 0.02
+
+
+def _pick_generic_tint(
+    vectors: Dict[str, Tuple[float, float, float, float]],
+    has_diffuse_texture: bool,
+) -> Optional[Tuple[float, float, float, float]]:
+    """Choose a diffuse tint for the generic material path, or None.
+
+    Explicit tint names win. Otherwise the first vector whose name suggests a diffuse
+    colour, skipping emissive/specular/rim/etc. colours and selector masks. When there
+    is a diffuse texture a (near) black tint is ignored: multiplying by it would only
+    blacken the texture (e.g. Emis_Color = 0 on character heads).
+    """
+    low_map = {k.lower(): v for k, v in vectors.items()}
+
+    def usable(name: str, val) -> bool:
+        if any(tok in name for tok in _SELECTOR_VEC_KEYWORDS + _NON_DIFFUSE_VEC_KEYWORDS):
+            return False
+        return not (has_diffuse_texture and _is_near_black(val))
+
+    for name in _GENERIC_TINT_NAMES:
+        val = low_map.get(name.lower())
+        if val is not None and usable(name.lower(), val):
+            return val
+    for name, val in low_map.items():
+        if any(k in name for k in ("diff", "color", "tint", "albedo")) and usable(name, val):
+            return val
+    return None
 
 
 def _get_tex_ci(mdata: MaterialData, *names: str) -> Optional[TextureRef]:
@@ -151,13 +190,15 @@ class MaterialBuilder:
         self.resolver = resolver
         self.max_texture_size = max_texture_size
         self.import_textures = import_textures
-        self._image_cache: Dict[Tuple[str, int, bool], Optional[bpy.types.Image]] = {}
-        self._mat_cache: Dict[Tuple[str, int], bpy.types.Material] = {}
+        # Keyed by canonical object path (ME3Package.canonical_object_key), so the copies
+        # of a shared asset cooked into many sub-levels are built only once.
+        self._image_cache: Dict[Tuple[str, bool], Optional[bpy.types.Image]] = {}
+        self._mat_cache: Dict[str, bpy.types.Material] = {}
 
     def get_or_create_image(self, tex_ref: TextureRef, force_non_color: bool = False) -> Optional[bpy.types.Image]:
         if not self.import_textures:
             return None
-        key = (tex_ref.pkg.name.lower(), tex_ref.export.uindex, bool(force_non_color))
+        key = (tex_ref.pkg.canonical_object_key(tex_ref.export.uindex), bool(force_non_color))
         if key in self._image_cache:
             return self._image_cache[key]
 
@@ -169,7 +210,8 @@ class MaterialBuilder:
                 max_size=self.max_texture_size,
                 decode=True,
             )
-        except Exception:
+        except Exception as ex:
+            note_issue(self.resolver, "texture", f"{tex_ref.pkg.name}.{tex_ref.export.object_name}", ex)
             self._image_cache[key] = None
             return None
 
@@ -634,16 +676,7 @@ class MaterialBuilder:
         color_sock = diff_node.outputs["Color"] if diff_node is not None else None
         alpha_sock = diff_node.outputs["Alpha"] if diff_node is not None else None
 
-        tint = _get_vec_ci(mdata, "Diff_tint", "Diffuse_Tint", "Base_Color", "Color1", "Color/Bright", "Color")
-        if tint is None:
-            for vname, val in mdata.vectors.items():
-                low = vname.lower()
-                if any(tok in low for tok in _SELECTOR_VEC_KEYWORDS):
-                    continue
-                if any(k in low for k in ("diff", "color", "tint", "albedo")):
-                    tint = val
-                    break
-
+        tint = _pick_generic_tint(mdata.vectors, has_diffuse_texture=color_sock is not None)
         if tint is not None:
             ctint = _clamp_rgb(tint, 2.0)
             if color_sock is not None:
@@ -734,7 +767,7 @@ class MaterialBuilder:
         mat.surface_render_method = "BLENDED"
 
     def get_or_create_material(self, pkg: ME3Package, exp: ExportEntry) -> bpy.types.Material:
-        key = (pkg.name.lower(), exp.uindex)
+        key = pkg.canonical_object_key(exp.uindex)
         cached = self._mat_cache.get(key)
         if cached is not None:
             return cached
@@ -756,7 +789,8 @@ class MaterialBuilder:
 
         try:
             mdata = parse_material(pkg, exp, resolver=self.resolver)
-        except Exception:
+        except Exception as ex:
+            note_issue(self.resolver, "material", f"{pkg.name}.{exp.object_name}", ex)
             self._mat_cache[key] = mat
             return mat
 

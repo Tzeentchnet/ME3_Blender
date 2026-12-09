@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
@@ -17,6 +18,28 @@ from .binary_reader import (
 )
 from .package import ExportEntry, ME3Package
 from .properties import parse_export_properties
+
+
+_NAME_TOKEN_RE = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+")
+_NORMAL_TOKENS = frozenset(("norm", "normal", "normals", "normalmap", "nrm", "nrml"))
+_DIFFUSE_TOKENS = frozenset(("diff", "diffuse", "dif", "albedo", "basecolor"))
+
+
+def name_tokens(name: str) -> List[str]:
+    """Split an asset name into lower-case words on '_', digits and CamelCase."""
+    return [t.lower() for t in _NAME_TOKEN_RE.findall(name)]
+
+
+def name_suggests_normal_map(name: str) -> bool:
+    """True for names like Wall_Norm, Tech_Norm01, HeadNormal, Rock_N.
+
+    Matches whole words only, so Normandy_Door02_Diff is not a normal map. A diffuse
+    word (Diff, Diffuse, Albedo) always wins.
+    """
+    toks = name_tokens(name)
+    if not toks or any(t in _DIFFUSE_TOKENS for t in toks):
+        return False
+    return any(t in _NORMAL_TOKENS for t in toks) or toks[-1] == "n"
 
 
 @dataclass(slots=True)
@@ -276,7 +299,7 @@ def parse_texture2d(
     is_normal = (
         pixel_format in ("PF_NormalMap_HQ", "PF_BC5", "PF_ATI2", "PF_V8U8")
         or "Normalmap" in comp_settings
-        or "norm" in exp.object_name.lower()
+        or name_suggests_normal_map(exp.object_name)
     )
     srgb = bool(props.get("SRGB", True)) and not is_normal
 

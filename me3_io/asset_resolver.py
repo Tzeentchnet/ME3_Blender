@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import os
 from collections import OrderedDict
-from typing import Dict, List, Optional, Tuple
+from contextlib import contextmanager
+from typing import Dict, Iterable, Iterator, List, Optional, Tuple
 
+from .diagnostics import IssueLog
 from .package import ExportEntry, ME3Package
 from .sfar import SfarArchive
 
@@ -14,7 +16,7 @@ class AssetResolver:
     """Indexes ME3 CookedPCConsole + DLC packages/TFCs and resolves cross-package Imports."""
 
     def __init__(self, me3_root: str, max_cached_packages: int = 48) -> None:
-        self.me3_root = os.path.normpath(me3_root)
+        self.me3_root = os.path.normpath(me3_root) if me3_root else ""
         self.max_cached_packages = max_cached_packages
 
         # lowercase stem (no ext) -> ("disk", full_path) | ("sfar", (SfarArchive, internal_path))
@@ -23,7 +25,21 @@ class AssetResolver:
         self._sfars: List[SfarArchive] = []
 
         self._pkg_cache: OrderedDict[str, ME3Package] = OrderedDict()
-        self._resolve_cache: Dict[Tuple[str, int], Optional[Tuple[ME3Package, ExportEntry]]] = {}
+        # (package, uindex, hint key) -> result; misses are cached per hint set only.
+        self._resolve_cache: Dict[Tuple[str, int, Tuple[str, ...]], Optional[Tuple[ME3Package, ExportEntry]]] = {}
+
+        # Packages searched for "virtual" imports (e.g. BioT_* texture packages that only
+        # exist as exports cooked into level packages). Set via hint_scope().
+        self._scope_hints: Tuple[str, ...] = ()
+        # Lazy cross-package index over hint packages. A full object path names the same
+        # cooked asset in every package, so the first package indexed owns it. Bare
+        # (name, class) matches are weaker and only count within the current hint set.
+        self._indexed_pkgs: set = set()
+        self._path_owner: Dict[str, str] = {}
+        self._name_cls_owners: Dict[Tuple[str, str], List[str]] = {}
+
+        # Failures recorded by parsers/builders during an import (see collect_issues()).
+        self.issues: Optional[IssueLog] = None
 
         if os.path.isdir(self.me3_root):
             self._scan_installation()
@@ -67,8 +83,8 @@ class AssetResolver:
                                 for p in sfar.list_files(".tfc"):
                                     base = os.path.splitext(os.path.basename(p))[0].lower()
                                     self.tfc_index.setdefault(base, ("sfar", (sfar, p)))
-                            except Exception:
-                                pass
+                            except Exception as ex:  # skip unreadable DLC, keep scanning
+                                print(f"[ME3] Skipping unreadable DLC archive {full}: {type(ex).__name__}: {ex}")
 
     def _scan_dir(self, directory: str) -> None:
         for fn in os.listdir(directory):
@@ -122,6 +138,108 @@ class AssetResolver:
         self._put_cache(key, pkg)
         return pkg
 
+    @contextmanager
+    def collect_issues(self) -> Iterator[IssueLog]:
+        """Record non-fatal failures from parsers and builders into a fresh IssueLog."""
+        prev = self.issues
+        log = IssueLog()
+        self.issues = log
+        try:
+            yield log
+        finally:
+            self.issues = prev
+
+    @contextmanager
+    def hint_scope(self, package_names: Iterable[str]) -> Iterator[None]:
+        """Search these packages (in order) when resolving imports inside the block.
+
+        Use it around a level import with the persistent BioP_* package and its streaming
+        sub-levels, which hold the cooked copies of BioT_*/BioG_* textures and materials.
+        """
+        prev = self._scope_hints
+        merged: List[str] = list(prev)
+        seen = {h.lower() for h in merged}
+        for name in package_names:
+            low = name.lower()
+            if low not in seen:
+                seen.add(low)
+                merged.append(name)
+        self._scope_hints = tuple(merged)
+        try:
+            yield
+        finally:
+            self._scope_hints = prev
+
+    def _index_package(self, key: str, pkg: ME3Package) -> None:
+        if key in self._indexed_pkgs:
+            return
+        self._indexed_pkgs.add(key)
+        for exp in pkg.exports:
+            if exp.class_name == "Package":
+                continue
+            ename = exp.object_name if exp.object_number == 0 else f"{exp.object_name}_{exp.object_number - 1}"
+            owners = self._name_cls_owners.setdefault((ename.lower(), exp.class_name), [])
+            if not owners or owners[-1] != key:
+                owners.append(key)
+        for path in pkg.export_paths():
+            self._path_owner.setdefault(path, key)
+
+    def _find_in_hints(
+        self,
+        hints: List[str],
+        exclude: str,
+        full_path: str,
+        sub_path: str,
+        obj_name: str,
+        target_cls: str,
+    ) -> Optional[Tuple[ME3Package, ExportEntry]]:
+        """Look an object up across hint packages via the lazy path index.
+
+        Packages are loaded and indexed one at a time, stopping as soon as the object is
+        found, so a hit in the first hint (usually BioP_*) costs one package load.
+        """
+        full_l = full_path.lower()
+        sub_l = sub_path.lower()
+        name_key = (obj_name.lower(), target_cls)
+        hint_keys = [os.path.splitext(os.path.basename(h))[0].lower() for h in hints]
+        allowed = set(hint_keys)
+
+        def _lookup() -> Optional[Tuple[ME3Package, ExportEntry]]:
+            for path in (full_l, sub_l):
+                owner = self._path_owner.get(path) if path else None
+                if owner is not None and owner != exclude:
+                    cand = self.get_package(owner)
+                    exp = cand.find_export_by_path(path) if cand is not None else None
+                    if exp is not None and exp.class_name == target_cls:
+                        return cand, exp
+            owner = next(
+                (k for k in self._name_cls_owners.get(name_key, ()) if k in allowed and k != exclude), None
+            )
+            if owner is not None:
+                cand = self.get_package(owner)
+                if cand is not None:
+                    for e in cand.find_exports_by_class(target_cls):
+                        ename = e.object_name if e.object_number == 0 else f"{e.object_name}_{e.object_number - 1}"
+                        if ename.lower() == name_key[0]:
+                            return cand, e
+            return None
+
+        hit = _lookup()
+        if hit is not None:
+            return hit
+        for h, key in zip(hints, hint_keys):
+            if key in self._indexed_pkgs or key == exclude:
+                continue
+            cand = self.get_package(h)
+            if cand is None:
+                self._indexed_pkgs.add(key)
+                continue
+            self._index_package(key, cand)
+            hit = _lookup()
+            if hit is not None:
+                return hit
+        return None
+
     def _put_cache(self, key: str, pkg: ME3Package) -> None:
         self._pkg_cache[key] = pkg
         self._pkg_cache.move_to_end(key)
@@ -158,7 +276,11 @@ class AssetResolver:
             exp = pkg.get_export(uindex)
             return (pkg, exp) if exp is not None else None
 
-        cache_key = (pkg.name.lower(), uindex)
+        hints: List[str] = list(hint_packages or ())
+        for h in self._scope_hints:
+            if h not in hints:
+                hints.append(h)
+        cache_key = (pkg.name.lower(), uindex, tuple(h.lower() for h in hints))
         if cache_key in self._resolve_cache:
             return self._resolve_cache[cache_key]
 
@@ -174,42 +296,51 @@ class AssetResolver:
         obj_name = imp.object_name if imp.object_number == 0 else f"{imp.object_name}_{imp.object_number - 1}"
         target_cls = imp.class_name
 
-        candidates: List[str] = []
-        if root_pkg_name:
-            candidates.append(root_pkg_name)
-        if hint_packages:
-            for h in hint_packages:
-                if h not in candidates:
-                    candidates.append(h)
-        # Common shared ME3 packages
-        for shared in ("Startup_INT", "Startup", "SFXGame", "Engine", "BioP_Global"):
-            if shared not in candidates:
-                candidates.append(shared)
+        exclude = pkg.name.lower()
+        search = (full_path, sub_path, obj_name, target_cls)
+        # 1. A real package named like the import's root (e.g. SFXGame.pcc).
+        result = self._search_packages([root_pkg_name] if root_pkg_name else [], exclude, *search)
+        # 2. Hint packages (the level's BioP_* and sub-levels), via the lazy path index.
+        if result is None and hints:
+            result = self._find_in_hints(hints, exclude, *search)
+        # 3. Common shared ME3 packages.
+        if result is None:
+            result = self._search_packages(
+                ("Startup_INT", "Startup", "SFXGame", "Engine", "BioP_Global"), exclude, *search
+            )
 
-        result: Optional[Tuple[ME3Package, ExportEntry]] = None
-        for cand_name in candidates:
-            if cand_name.lower() == pkg.name.lower():
+        self._resolve_cache[cache_key] = result
+        return result
+
+    def _search_packages(
+        self,
+        names: Iterable[str],
+        exclude: str,
+        full_path: str,
+        sub_path: str,
+        obj_name: str,
+        target_cls: str,
+    ) -> Optional[Tuple[ME3Package, ExportEntry]]:
+        obj_low = obj_name.lower()
+        for cand_name in names:
+            if cand_name.lower() == exclude:
                 continue
             cand_pkg = self.get_package(cand_name)
             if cand_pkg is None:
                 continue
-
-            # Try exact full path, then subpath (without root Package name), then name+class match
+            # Exact full path, then sub-path (without root package name), then name + class.
             exp = cand_pkg.find_export_by_path(full_path)
             if exp is None and sub_path:
                 exp = cand_pkg.find_export_by_path(sub_path)
             if exp is None:
                 for e in cand_pkg.find_exports_by_class(target_cls):
                     ename = e.object_name if e.object_number == 0 else f"{e.object_name}_{e.object_number - 1}"
-                    if ename.lower() == obj_name.lower():
+                    if ename.lower() == obj_low:
                         exp = e
                         break
             if exp is not None:
-                result = (cand_pkg, exp)
-                break
-
-        self._resolve_cache[cache_key] = result
-        return result
+                return cand_pkg, exp
+        return None
 
     def list_level_packages(self) -> Tuple[List[str], List[str]]:
         """Return (persistent_biop_names, sublevel_bioa_biod_names)."""

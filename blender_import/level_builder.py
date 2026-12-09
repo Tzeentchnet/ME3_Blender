@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import os
+import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set, Tuple
 
 import bpy
 
 from ..me3_io.asset_resolver import AssetResolver
-from ..me3_io.level import LevelData, parse_level
+from ..me3_io.diagnostics import IssueLog, note_issue
+from ..me3_io.level import LevelData, parse_level, parse_streaming_levels
 from ..me3_io.package import ME3Package
 
 from .coords import UE3_TO_BLENDER_SCALE, ue3_matrix_to_blender
@@ -39,6 +41,7 @@ class LevelImportStats:
     skeletal_instances: int = 0
     lights: int = 0
     missing_packages: List[str] = field(default_factory=list)
+    issues: IssueLog = field(default_factory=IssueLog)
 
 
 def _get_or_create_collection(name: str, parent: bpy.types.Collection) -> bpy.types.Collection:
@@ -75,8 +78,8 @@ def _apply_material_overrides(
                 mat = mat_builder.get_or_create_material(mat_ref[0], mat_ref[1])
                 obj.material_slots[slot_idx].link = "OBJECT"
                 obj.material_slots[slot_idx].material = mat
-            except Exception:
-                pass
+            except Exception as ex:
+                note_issue(mat_builder.resolver, "material override", f"{obj.name} slot {slot_idx}", ex)
 
 
 def _import_single_level_data(
@@ -86,16 +89,16 @@ def _import_single_level_data(
     mat_builder: Optional[MaterialBuilder],
     options: LevelImportOptions,
     stats: LevelImportStats,
-    seen_unique_meshes: Set[tuple],
+    seen_unique_meshes: Set[str],
     offset: Tuple[float, float, float] = (0.0, 0.0, 0.0),
 ) -> None:
     if options.import_static_meshes:
         for inst in lvl.static_instances:
-            key = (inst.mesh_pkg.name.lower(), inst.mesh_export.uindex)
-            seen_unique_meshes.add(key)
+            seen_unique_meshes.add(inst.mesh_pkg.canonical_object_key(inst.mesh_export.uindex))
             try:
                 mesh_data = mesh_builder.get_or_create_static_mesh(inst.mesh_pkg, inst.mesh_export)
-            except Exception:
+            except Exception as ex:
+                note_issue(mesh_builder.resolver, "static mesh", f"{inst.mesh_pkg.name}.{inst.mesh_export.object_name}", ex)
                 continue
 
             inst_mesh = mesh_data
@@ -146,8 +149,8 @@ def _import_single_level_data(
                     comp_armatures[s_inst.component_uid] = arm_obj
                 _apply_material_overrides(mesh_obj, s_inst.material_overrides, mat_builder)
                 stats.skeletal_instances += 1
-            except Exception:
-                pass
+            except Exception as ex:
+                note_issue(mesh_builder.resolver, "skeletal mesh", f"{s_inst.mesh_pkg.name}.{s_inst.mesh_export.object_name}", ex)
 
     if options.import_lights and lvl.lights:
         light_col = _get_or_create_collection(f"{lvl.package_name}_Lights", target_col)
@@ -174,6 +177,62 @@ def _import_single_level_data(
                 lobj.hide_render = True
             light_col.objects.link(lobj)
             stats.lights += 1
+
+
+def level_hint_packages(root_pkg: ME3Package, resolver: AssetResolver, streaming_names: List[str]) -> List[str]:
+    """Packages to search for a level's "virtual" imports (BioT_*/BioG_* objects).
+
+    ME3 cooks those objects as exports into the persistent BioP_* package and its
+    sub-levels. For a BioP_* import that is the package and its streaming levels; for a
+    single BioA_*/BioD_* sub-level it is its BioP_* parent (by name) and the parent's
+    streaming levels.
+    """
+    hints: List[str] = []
+    low = root_pkg.name.lower()
+    if low.startswith("biop_"):
+        hints.append(root_pkg.name)
+    else:
+        parts = root_pkg.name.split("_")
+        parent_name = f"BioP_{parts[1]}" if len(parts) > 1 and parts[0].lower() in ("bioa", "biod", "bios") else ""
+        parent = resolver.get_package(parent_name) if parent_name and parent_name.lower() in resolver.pcc_index else None
+        if parent is not None:
+            hints.append(parent.name)
+            try:
+                hints.extend(s.package_name for s in parse_streaming_levels(parent))
+            except Exception as ex:  # hints are best effort
+                print(f"[ME3] Could not read streaming levels of {parent.name}: {ex}")
+    hints.extend(streaming_names)
+    seen = set()
+    out = []
+    for h in hints:
+        hl = h.lower()
+        if hl in seen or "_loc_" in hl:
+            continue
+        seen.add(hl)
+        out.append(h)
+    return out
+
+
+def _import_one_level(
+    lvl: LevelData,
+    col: bpy.types.Collection,
+    mesh_builder: MeshBuilder,
+    mat_builder: Optional[MaterialBuilder],
+    options: LevelImportOptions,
+    stats: LevelImportStats,
+    seen_unique_meshes: Set[str],
+    idx: int,
+    total: int,
+    offset: Tuple[float, float, float] = (0.0, 0.0, 0.0),
+) -> None:
+    t0 = time.perf_counter()
+    before = stats.static_instances
+    _import_single_level_data(lvl, col, mesh_builder, mat_builder, options, stats, seen_unique_meshes, offset=offset)
+    stats.sublevels_loaded += 1
+    print(
+        f"[ME3] ({idx}/{total}) {lvl.package_name}: {stats.static_instances - before} static instances, "
+        f"{time.perf_counter() - t0:.1f}s"
+    )
 
 
 def import_level_package(
@@ -208,45 +267,74 @@ def import_level_package(
     mesh_builder = MeshBuilder(resolver=resolver, mat_builder=mat_builder)
 
     stats = LevelImportStats()
-    seen_unique_meshes: Set[tuple] = set()
 
+    hints = level_hint_packages(root_pkg, resolver, [s.package_name for s in parse_streaming_levels(root_pkg)])
+    t0 = time.perf_counter()
+    with resolver.collect_issues() as issues, resolver.hint_scope(hints):
+        _import_level_tree(root_pkg, root_col, resolver, options, stats, mesh_builder, mat_builder)
+    stats.issues = issues
+    print(
+        f"[ME3] Imported {root_pkg.name}: {stats.sublevels_loaded} level(s), {stats.static_instances} static "
+        f"({stats.unique_static_meshes} unique), {stats.skeletal_instances} skeletal, {stats.lights} lights "
+        f"in {time.perf_counter() - t0:.1f}s"
+    )
+    if stats.missing_packages:
+        print(f"[ME3]   Missing streaming packages: {', '.join(stats.missing_packages)}")
+    issues.print_report(f"{root_pkg.name} import")
+    return stats
+
+
+def _import_level_tree(
+    root_pkg: ME3Package,
+    root_col: bpy.types.Collection,
+    resolver: AssetResolver,
+    options: LevelImportOptions,
+    stats: LevelImportStats,
+    mesh_builder: MeshBuilder,
+    mat_builder: Optional[MaterialBuilder],
+) -> None:
+    seen_unique_meshes: Set[str] = set()
     root_lvl = parse_level(root_pkg, resolver=resolver, include_hidden=options.include_hidden)
-    _import_single_level_data(root_lvl, root_col, mesh_builder, mat_builder, options, stats, seen_unique_meshes)
-    stats.sublevels_loaded += 1
 
+    # Work out the sub-levels first so progress has a known total.
+    todo: list = []
     if options.import_streaming_levels and root_lvl.streaming_levels:
         visited: Set[str] = {root_pkg.name.lower()}
         stream_refs = root_lvl.streaming_levels
         if options.max_streaming_levels > 0:
             stream_refs = stream_refs[: options.max_streaming_levels]
-
         for sref in stream_refs:
-            sname = sref.package_name
-            low = sname.lower()
+            low = sref.package_name.lower()
             if low in visited or "_loc_" in low or low.startswith("bios_"):
                 continue
             if not options.include_design_levels and low.startswith("biod_"):
                 continue
             visited.add(low)
+            todo.append(sref)
 
-            sub_pkg = resolver.get_package(sname)
+    total = 1 + len(todo)
+    wm = getattr(bpy.context, "window_manager", None)
+    if wm is not None:
+        wm.progress_begin(0, total)
+    try:
+        _import_one_level(root_lvl, root_col, mesh_builder, mat_builder, options, stats, seen_unique_meshes, 1, total)
+
+        for idx, sref in enumerate(todo, start=2):
+            if wm is not None:
+                wm.progress_update(idx - 1)
+            sub_pkg = resolver.get_package(sref.package_name)
             if sub_pkg is None:
-                stats.missing_packages.append(sname)
+                stats.missing_packages.append(sref.package_name)
+                print(f"[ME3] ({idx}/{total}) {sref.package_name}: package not found, skipped")
                 continue
-
             sub_col = _get_or_create_collection(sub_pkg.name, root_col)
             sub_lvl = parse_level(sub_pkg, resolver=resolver, include_hidden=options.include_hidden)
-            _import_single_level_data(
-                sub_lvl,
-                sub_col,
-                mesh_builder,
-                mat_builder,
-                options,
-                stats,
-                seen_unique_meshes,
+            _import_one_level(
+                sub_lvl, sub_col, mesh_builder, mat_builder, options, stats, seen_unique_meshes, idx, total,
                 offset=sref.offset,
             )
-            stats.sublevels_loaded += 1
+    finally:
+        if wm is not None:
+            wm.progress_end()
 
     stats.unique_static_meshes = len(seen_unique_meshes)
-    return stats

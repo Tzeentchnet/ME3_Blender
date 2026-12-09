@@ -16,9 +16,9 @@ class ME3LevelListItem(bpy.types.PropertyGroup):
 class ME3SceneProperties(bpy.types.PropertyGroup):
     me3_root: StringProperty(
         name="ME3 Directory",
-        description="Root Mass Effect 3 installation folder containing BIOGame",
+        description="Root Mass Effect 3 installation folder containing BIOGame. Leave empty to use the add-on preference",
         subtype="DIR_PATH",
-        default=r"I:\ARCHIVEPAGE\ME3",
+        default="",
     )
     level_items: CollectionProperty(type=ME3LevelListItem)
     active_level_index: IntProperty(name="Active Level", default=0)

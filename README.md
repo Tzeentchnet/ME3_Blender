@@ -1,0 +1,151 @@
+# Mass Effect 3 Importer for Blender (`io_scene_me3`)
+
+A Blender 5.x extension that reads **Mass Effect 3 (PC, 2012)** game data directly from an installed copy of the game and builds native Blender scenes from it:
+
+- **Static meshes** with UVs, custom split normals, vertex colours and material slots
+- **Skeletal meshes** (characters, creatures, weapons) with armatures and vertex weights. Head, hair and headgear parts are bound to the body armature
+- **Materials and textures**: Principled BSDF node graphs with decoded textures packed into the `.blend` (DXT1/3/5, BC5/3Dc, V8U8, G8, A8R8G8B8, FloatRGBA)
+- **Animations**: AnimSets/AnimSequences converted into Blender 5 layered Actions (one action per sequence)
+- **Levels**: `BioP_*` persistent levels with their `BioA_*`/`BioD_*` streaming sub-levels, mesh instances, collection actors, skeletal actors and lights, organised into collections
+
+Everything is parsed in pure Python and NumPy. You don't need any external tools, converters or ME3Explorer/Legendary Explorer exports.
+
+> **Scope:** This add-on targets the **original Mass Effect 3** PC release (package version 684, licensee 194). Mass Effect Legendary Edition, ME1 and ME2 packages are not supported. It only imports; nothing is ever written back to game files.
+
+---
+
+## Requirements
+
+| | |
+| --- | --- |
+| Blender | 5.0 or newer (developed and tested on **5.2.2 LTS**) |
+| Game data | An installed Mass Effect 3 (PC) with `BIOGame/CookedPCConsole` |
+| Python deps | None beyond Blender's bundled Python and NumPy |
+
+DLC is read straight from each DLC's `Default.sfar` archive, so you don't need to unpack anything first.
+
+## Installation
+
+### From a release zip
+
+1. Get `io_scene_me3-<version>.zip` (see [Building](#building-the-extension-zip) to make one yourself).
+2. In Blender: **Edit → Preferences → Get Extensions → ⌄ (top-right) → Install from Disk…** and pick the zip.
+3. Enable **Mass Effect 3 Importer** if it isn't enabled automatically.
+
+### For development
+
+Clone the repository and link it into your extensions folder so edits take effect after a Blender restart:
+
+```powershell
+# Windows (run from an elevated prompt or with Developer Mode enabled)
+New-Item -ItemType SymbolicLink `
+  -Path "$env:APPDATA\Blender Foundation\Blender\5.2\extensions\user_default\io_scene_me3" `
+  -Target "F:\path\to\ME3_Blender"
+```
+
+## Setup
+
+Point the add-on at your game folder (the one containing `BIOGame`):
+
+- **3D Viewport → Sidebar (N) → ME3 tab → ME3 Directory**, or
+- **Edit → Preferences → Add-ons → Mass Effect 3 Importer → ME3 Installation Path**
+
+> The ME3 tab's per-scene **ME3 Directory** field takes priority over the preference. Leave it empty to use the preference. If neither is set, the add-on looks in the standard Steam, Origin and EA App install folders under `C:\Program Files` and `C:\Program Files (x86)`.
+
+Both `…\Mass Effect 3` and `…\Mass Effect 3\BIOGame` work as the root.
+
+## Usage
+
+### 1. Browse and import levels (ME3 sidebar tab)
+
+1. Open the **ME3** tab in the 3D Viewport sidebar.
+2. Click **Scan ME3 Installation**. This indexes every `.pcc` and `.tfc` in `CookedPCConsole` and in the DLC `.sfar` archives, then lists all `BioP_*` levels followed by `BioA_*`/`BioD_*` sub-levels.
+3. Select a level, choose options, then click **Import Selected Level**.
+
+| Option | Effect |
+| --- | --- |
+| Streaming Sub-Levels | Also import every sub-level listed in the persistent level's `StreamingLevels` |
+| Design Levels (BioD_*) | Include design/gameplay sub-levels (props, characters, set dressing) |
+| Static Meshes / Skeletal Meshes / Lights | Toggle each actor type |
+| Materials & Textures | Build node materials and decode textures (slowest part of an import) |
+| Max Tex Size | Largest mip decoded: 512, 1024, 2048 or 4096 px |
+
+Each level becomes a collection, with one child collection per sub-level and a `<level>_Lights` collection. Identical meshes share one mesh datablock across instances.
+
+### 2. File → Import menu
+
+| Menu entry | Operator | What it imports |
+| --- | --- | --- |
+| Mass Effect 3 Level (.pcc) | `import_scene.me3_level` | Same as the sidebar level import, but for a `.pcc` you pick on disk |
+| Mass Effect 3 Models (.pcc) | `import_scene.me3_models` | Every `StaticMesh` and/or `SkeletalMesh` in the package, into a `<package>_Models` collection |
+| Mass Effect 3 Animations (.pcc) | `import_scene.me3_animset` | Every `AnimSequence` in the package's AnimSets, as Actions on the **active armature** |
+
+**Models options:** *StaticMeshes*, *SkeletalMeshes*, *Link Character Parts to Body Armature* (binds head, hair and headgear to the body rig via `ParentAnimComponent`), *Hide Effect Meshes*, *Materials & Textures*, *Max Texture Size*, *Name Filter* (case-insensitive substring).
+
+> Character packages (`BioH_*`) also hold VFX meshes for powers (shockwaves, biotic spheres and similar) that would sit at the world origin on top of the character. With **Hide Effect Meshes** on (the default), a package's StaticMeshes go into a `<package>_EffectMeshes` collection that is excluded from the view layer whenever the package also contains SkeletalMeshes. Tick the collection's checkbox in the Outliner to show them.
+
+**Animations options:** *Sequence Filter*, *Max Sequences* (0 = all), *FPS* (default 30). Select the armature, or any mesh bound to it, before running the import. Each sequence becomes its own Action; the last one imported is left active. Switch between them in the Action Editor.
+
+### Typical character workflow
+
+1. **File → Import → Mass Effect 3 Models**, pick e.g. `BIOGame\CookedPCConsole\BioH_Liara_00.pcc`.
+2. Select the resulting `*_Armature`.
+3. **File → Import → Mass Effect 3 Animations**, pick the same `.pcc` (or any package with compatible AnimSets).
+
+## Conventions
+
+- **Units and axes:** UE3 is left-handed, Z-up, centimetres. Imports are converted to Blender's right-handed, Z-up metres by mirroring Y and scaling by 0.01.
+- **Normals:** Custom split normals come from the game's packed tangent-space normals. Normal maps are converted from DirectX to OpenGL convention (green channel flipped).
+- **Materials:** A few ME3 master materials have hand-built node graphs (`ME3_OPAQUE_MM`, `Placeable_MM`, `LD_Hardsurfaces_MM`, `MultiPlayer_MASTER_MAT`, `VertexBlend_Surface2Ice_MM`, snow-pile and fog-sheet materials). Everything else falls back to a generic diffuse/normal/specular/emissive Principled BSDF guessed from parameter and texture names. Expect approximations, not exact matches with the game.
+- **Original data:** Armatures store the UE3 reference skeleton in the custom properties `me3_bone_names` and `me3_ref_bones_json`. Animation import uses these for retargeting.
+
+## Limitations
+
+- Only LOD0 is imported for static and skeletal meshes.
+- Lightmaps, collision, kismet/sequence logic, particle systems, landscapes/terrain, decals and post-process volumes are not imported.
+- Morph targets and face morphs (`BioMorphFace`) are not applied.
+- Light intensities are rough conversions; expect to re-balance lighting.
+- **Very large levels are heavy.** Importing a whole hub with all sub-levels (for example `BioP_Nor`: 111 sub-levels, 12k instances) takes about 7½ minutes and 3.4 GB of RAM (progress is shown in the status bar and the console). Switching such a scene to Material Preview or Rendered shading can use all available memory. For big maps, import individual `BioA_*` sub-levels, turn off *Design Levels*, use a 512 px texture cap, and inspect in Solid shading.
+- `RateScale` on animation sequences is ignored, so some animations play slower than in game.
+- Items that fail to import (a mesh, texture, material, actor or animation) are skipped so the rest of the import can finish. The import then shows a warning with the number of failures, and lists each one in the console (**Window → Toggle System Console**). Level imports also print one progress line per sub-level there.
+
+## Testing
+
+The tests run against a real game install and are not self-contained unit tests.
+
+```powershell
+# Parser tests (plain Python 3.11+ with NumPy, no Blender needed)
+python tests\test_me3_parsers.py
+
+# End-to-end import tests inside Blender
+& "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" -b --factory-startup --python tests\test_blender_import.py
+```
+
+Both scripts currently hard-code the game location (`I:\ARCHIVEPAGE\ME3`: `ME3_ROOT` in the parser test, and inline in the Blender test). Edit it to match your install. `test_blender_import.py` also saves a `.blend` at the end to the path in `out_blend`. Point that at a folder that exists on your machine.
+
+## Building the extension zip
+
+```powershell
+& "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" --command extension build --source-dir . --output-dir dist
+```
+
+`blender_manifest.toml` excludes `tests/`, `docs/`, `dist/` and dot-files from the package.
+
+## Project layout
+
+| Path | Purpose |
+| --- | --- |
+| `__init__.py` | Extension entry point: preferences, File → Import menu entries, registration |
+| `me3_io/` | Blender-independent readers: `.pcc` packages, `.sfar` DLC archives, `.tfc` texture caches, UE3 properties, meshes, textures, materials, animations, levels |
+| `blender_import/` | Scene construction: coordinate conversion, mesh/armature, material, animation and level builders |
+| `ui/` | Operators and the ME3 sidebar panel |
+| `tests/` | Parser and Blender integration tests (need a game install) |
+| `docs/` | File-format notes and importer architecture |
+
+More detail: [docs/README.md](docs/README.md) · [File formats](docs/file-formats.md) · [Importer architecture](docs/importer-architecture.md)
+
+## License
+
+GPL-3.0-or-later (see `blender_manifest.toml`).
+
+Mass Effect is a trademark of Electronic Arts Inc. This project is not affiliated with or endorsed by EA or BioWare, and it doesn't include any game assets. You need your own legally obtained copy of the game.

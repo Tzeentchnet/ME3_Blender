@@ -6,7 +6,7 @@ import os
 import struct
 import zlib
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from .binary_reader import BinaryReader, FName
 
@@ -198,6 +198,7 @@ class ME3Package:
         self._buffer: bytes = b""
         self._exports_by_class: Dict[str, List[ExportEntry]] = {}
         self._exports_by_path: Dict[str, ExportEntry] = {}
+        self._canon_keys: Dict[int, str] = {}
 
         self._parse(raw_bytes)
 
@@ -390,6 +391,35 @@ class ME3Package:
 
     def find_export_by_path(self, path: str) -> Optional[ExportEntry]:
         return self._exports_by_path.get(path.lower())
+
+    def canonical_object_key(self, uindex: int) -> str:
+        """Package-independent identity of an export, for de-duplicating built assets.
+
+        ME3 cooks a private copy of each shared asset into every package that uses it,
+        nested under a Package export named after its source (e.g. BioT_LevelMaster.Tex).
+        Those copies share a key ("biot_levelmaster.tex|texture2d"). Objects that belong
+        to this package itself (top-level, not under a Package export) are qualified with
+        the package name so equal names in different packages stay distinct.
+        """
+        cached = self._canon_keys.get(uindex)
+        if cached is not None:
+            return cached
+        exp = self.get_export(uindex)
+        path = self.get_full_object_path(uindex)
+        root = exp
+        guard = 0
+        while root is not None and root.outer_index > 0 and guard < 64:
+            root = self.get_export(root.outer_index)
+            guard += 1
+        if exp is None or root is None or root is exp or root.class_name != "Package":
+            path = f"{self.name}.{path}"
+        key = f"{path}|{exp.class_name if exp is not None else ''}".lower()
+        self._canon_keys[uindex] = key
+        return key
+
+    def export_paths(self) -> Iterable[str]:
+        """Lower-cased full object paths of all exports."""
+        return self._exports_by_path.keys()
 
     def get_export_bytes(self, exp: ExportEntry) -> memoryview:
         start = exp.serial_offset

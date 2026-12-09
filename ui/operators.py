@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import traceback
 from typing import Optional
 
 import bpy
@@ -15,35 +16,82 @@ from ..blender_import.material_builder import MaterialBuilder
 from ..blender_import.mesh_builder import MeshBuilder
 from ..me3_io.animation import parse_anim_set
 from ..me3_io.asset_resolver import AssetResolver
+from ..me3_io.diagnostics import IssueLog, note_issue
 from ..me3_io.skeletal_mesh import resolve_skeletal_mesh_parents
 
 
 _RESOLVER_CACHE: dict[str, AssetResolver] = {}
 
 
+_COMMON_INSTALL_DIRS = (
+    r"C:\Program Files (x86)\Steam\steamapps\common\Mass Effect 3",
+    r"C:\Program Files\Steam\steamapps\common\Mass Effect 3",
+    r"C:\Program Files (x86)\Origin Games\Mass Effect 3",
+    r"C:\Program Files\Origin Games\Mass Effect 3",
+    r"C:\Program Files\EA Games\Mass Effect 3",
+    r"C:\Program Files (x86)\EA Games\Mass Effect 3",
+)
+
+
+def _looks_like_me3_root(path: str) -> bool:
+    return bool(path) and (
+        os.path.isdir(os.path.join(path, "BIOGame", "CookedPCConsole"))
+        or os.path.isdir(os.path.join(path, "CookedPCConsole"))
+    )
+
+
+def detect_me3_root() -> str:
+    """Return the first standard Steam/Origin/EA App install that exists, or ''."""
+    for cand in _COMMON_INSTALL_DIRS:
+        if _looks_like_me3_root(cand):
+            return cand
+    return ""
+
+
 def get_me3_root(context: Optional[bpy.types.Context] = None) -> str:
+    """Resolve the ME3 install folder: scene setting, then add-on preference, then auto-detect.
+
+    Returns '' when nothing is configured or found.
+    """
     ctx = context or bpy.context
     if ctx and hasattr(ctx, "scene") and ctx.scene and hasattr(ctx.scene, "me3_props"):
-        p = ctx.scene.me3_props.me3_root
+        p = ctx.scene.me3_props.me3_root.strip()
         if p:
-            return p
-    prefs = None
+            return bpy.path.abspath(p)
     if ctx and hasattr(ctx, "preferences"):
         addon = ctx.preferences.addons.get(__package__.rsplit(".", 1)[0])
         if addon:
-            prefs = addon.preferences
-    if prefs and getattr(prefs, "me3_root", ""):
-        return prefs.me3_root
-    return r"I:\ARCHIVEPAGE\ME3"
+            p = getattr(addon.preferences, "me3_root", "").strip()
+            if p:
+                return bpy.path.abspath(p)
+    return detect_me3_root()
+
+
+_NO_ROOT_MSG = (
+    "Mass Effect 3 folder not set. Set 'ME3 Directory' in the ME3 sidebar panel "
+    "or 'ME3 Installation Path' in the add-on Preferences."
+)
 
 
 def get_resolver(me3_root: str) -> AssetResolver:
-    norm = os.path.normpath(me3_root)
+    norm = os.path.normpath(me3_root) if me3_root else ""
     res = _RESOLVER_CACHE.get(norm)
     if res is None:
         res = AssetResolver(norm)
         _RESOLVER_CACHE[norm] = res
     return res
+
+
+def _find_layer_collection(
+    layer_col: bpy.types.LayerCollection, col: bpy.types.Collection
+) -> Optional[bpy.types.LayerCollection]:
+    if layer_col.collection == col:
+        return layer_col
+    for child in layer_col.children:
+        found = _find_layer_collection(child, col)
+        if found is not None:
+            return found
+    return None
 
 
 TEX_SIZE_ITEMS = (
@@ -61,6 +109,12 @@ class ME3_OT_scan_install(bpy.types.Operator):
 
     def execute(self, context):
         me3_root = get_me3_root(context)
+        if not me3_root:
+            self.report({"ERROR"}, _NO_ROOT_MSG)
+            return {"CANCELLED"}
+        if not _looks_like_me3_root(me3_root):
+            self.report({"ERROR"}, f"No BIOGame/CookedPCConsole folder found under {me3_root}")
+            return {"CANCELLED"}
         norm = os.path.normpath(me3_root)
         _RESOLVER_CACHE.pop(norm, None)
         res = get_resolver(norm)
@@ -81,6 +135,38 @@ class ME3_OT_scan_install(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def _report_result(op: bpy.types.Operator, message: str, issues: Optional[IssueLog]) -> None:
+    """Report success, or a warning naming how many items failed (details go to the console)."""
+    if issues:
+        op.report({"WARNING"}, f"{message}. {len(issues)} item(s) failed ({issues.summary()}); see System Console")
+    else:
+        op.report({"INFO"}, message)
+
+
+def _run_guarded(op: bpy.types.Operator, what: str, fn) -> set:
+    """Run an import step, turning unexpected errors into a clean operator report."""
+    try:
+        return fn()
+    except FileNotFoundError as ex:
+        op.report({"ERROR"}, str(ex))
+    except Exception as ex:
+        traceback.print_exc()
+        op.report({"ERROR"}, f"{what} failed: {type(ex).__name__}: {ex} (see System Console)")
+    return {"CANCELLED"}
+
+
+def _import_level(op: bpy.types.Operator, name_or_path: str, resolver: AssetResolver, opts: LevelImportOptions) -> set:
+    stats = import_level_package(name_or_path, resolver, options=opts)
+    msg = (
+        f"Imported {os.path.basename(name_or_path)}: {stats.sublevels_loaded} levels, {stats.static_instances} static "
+        f"({stats.unique_static_meshes} unique), {stats.skeletal_instances} skel, {stats.lights} lights"
+    )
+    if stats.missing_packages:
+        msg += f", {len(stats.missing_packages)} sub-level(s) not found"
+    _report_result(op, msg, stats.issues)
+    return {"FINISHED"}
+
+
 class ME3_OT_import_selected_level(bpy.types.Operator):
     bl_idname = "me3.import_selected_level"
     bl_label = "Import Selected Level"
@@ -94,7 +180,11 @@ class ME3_OT_import_selected_level(bpy.types.Operator):
             return {"CANCELLED"}
 
         item = props.level_items[props.active_level_index]
-        resolver = get_resolver(get_me3_root(context))
+        me3_root = get_me3_root(context)
+        if not me3_root:
+            self.report({"ERROR"}, _NO_ROOT_MSG)
+            return {"CANCELLED"}
+        resolver = get_resolver(me3_root)
         opts = LevelImportOptions(
             import_streaming_levels=props.import_streaming_levels,
             include_design_levels=props.include_design_levels,
@@ -105,12 +195,7 @@ class ME3_OT_import_selected_level(bpy.types.Operator):
             import_textures=props.import_materials,
             max_texture_size=int(props.max_texture_size),
         )
-        stats = import_level_package(item.name, resolver, options=opts)
-        self.report(
-            {"INFO"},
-            f"Imported {item.name}: {stats.sublevels_loaded} levels, {stats.static_instances} static ({stats.unique_static_meshes} unique), {stats.skeletal_instances} skel, {stats.lights} lights",
-        )
-        return {"FINISHED"}
+        return _run_guarded(self, f"Importing {item.name}", lambda: _import_level(self, item.name, resolver, opts))
 
 
 class IMPORT_SCENE_OT_me3_level(bpy.types.Operator, ImportHelper):
@@ -142,12 +227,8 @@ class IMPORT_SCENE_OT_me3_level(bpy.types.Operator, ImportHelper):
             import_textures=self.import_materials,
             max_texture_size=int(self.max_texture_size),
         )
-        stats = import_level_package(self.filepath, resolver, options=opts)
-        self.report(
-            {"INFO"},
-            f"Imported {os.path.basename(self.filepath)}: {stats.sublevels_loaded} levels, {stats.static_instances} static ({stats.unique_static_meshes} unique), {stats.skeletal_instances} skel, {stats.lights} lights",
-        )
-        return {"FINISHED"}
+        name = os.path.basename(self.filepath)
+        return _run_guarded(self, f"Importing {name}", lambda: _import_level(self, self.filepath, resolver, opts))
 
 
 class IMPORT_SCENE_OT_me3_models(bpy.types.Operator, ImportHelper):
@@ -166,17 +247,41 @@ class IMPORT_SCENE_OT_me3_models(bpy.types.Operator, ImportHelper):
         description="Attach Head, Hair, and Headgear SkeletalMeshes to their parent body Armature",
         default=True,
     )
+    hide_static_with_skeletal: BoolProperty(
+        name="Hide Effect Meshes",
+        description=(
+            "When the package contains SkeletalMeshes (characters), put its StaticMeshes "
+            "(mostly power/VFX meshes that would enclose the character at the origin) in a "
+            "collection excluded from the view layer"
+        ),
+        default=True,
+    )
     import_materials: BoolProperty(name="Materials & Textures", default=True)
     max_texture_size: EnumProperty(name="Max Texture Size", items=TEX_SIZE_ITEMS, default="2048")
     name_filter: StringProperty(name="Name Filter", default="")
 
     def execute(self, context):
+        return _run_guarded(self, f"Importing {os.path.basename(self.filepath)}", lambda: self._import(context))
+
+    def _import(self, context) -> set:
         resolver = get_resolver(get_me3_root(context))
         resolver.register_extra_dir(os.path.dirname(self.filepath))
         pkg = resolver.get_package(self.filepath)
         if pkg is None:
             self.report({"ERROR"}, f"Failed to open {self.filepath}")
             return {"CANCELLED"}
+
+        filt = self.name_filter.strip().lower()
+        sm_exps = (
+            [e for e in pkg.find_exports_by_class("StaticMesh") if not filt or filt in e.object_name.lower()]
+            if self.import_static
+            else []
+        )
+        sk_exps = (
+            [e for e in pkg.find_exports_by_class("SkeletalMesh") if not filt or filt in e.object_name.lower()]
+            if self.import_skeletal
+            else []
+        )
 
         col = bpy.data.collections.new(f"{pkg.name}_Models")
         context.scene.collection.children.link(col)
@@ -187,68 +292,91 @@ class IMPORT_SCENE_OT_me3_models(bpy.types.Operator, ImportHelper):
             else None
         )
         mesh_builder = MeshBuilder(resolver=resolver, mat_builder=mat_builder)
-        filt = self.name_filter.strip().lower()
 
-        sm_cnt = 0
-        sk_cnt = 0
-        if self.import_static:
-            for exp in pkg.find_exports_by_class("StaticMesh"):
-                if filt and filt not in exp.object_name.lower():
-                    continue
-                try:
-                    m = mesh_builder.get_or_create_static_mesh(pkg, exp)
-                    obj = bpy.data.objects.new(exp.object_name, m)
-                    col.objects.link(obj)
-                    sm_cnt += 1
-                except Exception:
-                    pass
+        wm = context.window_manager
+        wm.progress_begin(0, max(1, len(sm_exps) + len(sk_exps)))
+        try:
+            with resolver.collect_issues() as issues:
+                sm_cnt, static_hidden = self._import_static(context, pkg, col, sm_exps, bool(sk_exps), mesh_builder, wm)
+                sk_cnt = self._import_skeletal(pkg, col, sk_exps, resolver, mesh_builder, wm, len(sm_exps))
+        finally:
+            wm.progress_end()
 
-        if self.import_skeletal:
-            sk_exps = [
-                exp
-                for exp in pkg.find_exports_by_class("SkeletalMesh")
-                if not filt or filt in exp.object_name.lower()
-            ]
-            sk_by_uid = {e.uindex: e for e in sk_exps}
-            parent_map = (
-                resolve_skeletal_mesh_parents(pkg, resolver=resolver)
-                if self.link_attachments and len(sk_exps) > 1
-                else {}
-            )
-
-            ordered_exps = []
-            visited_uids = set()
-
-            def _visit_sk(uid: int) -> None:
-                if uid in visited_uids or uid not in sk_by_uid:
-                    return
-                visited_uids.add(uid)
-                p_uid = parent_map.get(uid)
-                if p_uid is not None and p_uid in sk_by_uid and p_uid not in visited_uids:
-                    _visit_sk(p_uid)
-                ordered_exps.append(sk_by_uid[uid])
-
-            for exp in sk_exps:
-                _visit_sk(exp.uindex)
-
-            built_armatures: dict[int, bpy.types.Object] = {}
-            for exp in ordered_exps:
-                p_uid = parent_map.get(exp.uindex)
-                target_arm = built_armatures.get(p_uid) if p_uid is not None else None
-                try:
-                    arm_obj, _mesh_obj, _sk = mesh_builder.build_skeletal_mesh(
-                        pkg,
-                        exp,
-                        col,
-                        target_armature=target_arm,
-                    )
-                    built_armatures[exp.uindex] = arm_obj
-                    sk_cnt += 1
-                except Exception:
-                    pass
-
-        self.report({"INFO"}, f"Imported {sm_cnt} StaticMeshes and {sk_cnt} SkeletalMeshes from {pkg.name}")
+        issues.print_report(f"{pkg.name} models import")
+        msg = f"Imported {sm_cnt} StaticMeshes and {sk_cnt} SkeletalMeshes from {pkg.name}"
+        if static_hidden:
+            msg += " (StaticMeshes are in the hidden _EffectMeshes collection)"
+        _report_result(self, msg, issues)
         return {"FINISHED"}
+
+    def _import_static(self, context, pkg, col, sm_exps, has_skeletal, mesh_builder, wm):
+        if not sm_exps:
+            return 0, False
+        static_col = col
+        hidden = False
+        if self.hide_static_with_skeletal and has_skeletal:
+            static_col = bpy.data.collections.new(f"{pkg.name}_EffectMeshes")
+            col.children.link(static_col)
+            lc = _find_layer_collection(context.view_layer.layer_collection, static_col)
+            if lc is not None:
+                lc.exclude = True
+                hidden = True
+        count = 0
+        for i, exp in enumerate(sm_exps):
+            wm.progress_update(i)
+            try:
+                m = mesh_builder.get_or_create_static_mesh(pkg, exp)
+                obj = bpy.data.objects.new(exp.object_name, m)
+                static_col.objects.link(obj)
+                count += 1
+            except Exception as ex:
+                note_issue(mesh_builder.resolver, "static mesh", f"{pkg.name}.{exp.object_name}", ex)
+        return count, hidden
+
+    def _import_skeletal(self, pkg, col, sk_exps, resolver, mesh_builder, wm, progress_base) -> int:
+        if not sk_exps:
+            return 0
+        sk_by_uid = {e.uindex: e for e in sk_exps}
+        parent_map = (
+            resolve_skeletal_mesh_parents(pkg, resolver=resolver)
+            if self.link_attachments and len(sk_exps) > 1
+            else {}
+        )
+
+        # Build parents before children so attachments can bind to an existing armature.
+        ordered_exps = []
+        visited_uids = set()
+
+        def _visit_sk(uid: int) -> None:
+            if uid in visited_uids or uid not in sk_by_uid:
+                return
+            visited_uids.add(uid)
+            p_uid = parent_map.get(uid)
+            if p_uid is not None and p_uid in sk_by_uid and p_uid not in visited_uids:
+                _visit_sk(p_uid)
+            ordered_exps.append(sk_by_uid[uid])
+
+        for exp in sk_exps:
+            _visit_sk(exp.uindex)
+
+        count = 0
+        built_armatures: dict[int, bpy.types.Object] = {}
+        for i, exp in enumerate(ordered_exps):
+            wm.progress_update(progress_base + i)
+            p_uid = parent_map.get(exp.uindex)
+            target_arm = built_armatures.get(p_uid) if p_uid is not None else None
+            try:
+                arm_obj, _mesh_obj, _sk = mesh_builder.build_skeletal_mesh(
+                    pkg,
+                    exp,
+                    col,
+                    target_armature=target_arm,
+                )
+                built_armatures[exp.uindex] = arm_obj
+                count += 1
+            except Exception as ex:
+                note_issue(resolver, "skeletal mesh", f"{pkg.name}.{exp.object_name}", ex)
+        return count
 
 
 class IMPORT_SCENE_OT_me3_animset(bpy.types.Operator, ImportHelper):
@@ -265,6 +393,9 @@ class IMPORT_SCENE_OT_me3_animset(bpy.types.Operator, ImportHelper):
     fps: IntProperty(name="FPS", default=30, min=1, max=120)
 
     def execute(self, context):
+        return _run_guarded(self, f"Importing {os.path.basename(self.filepath)}", lambda: self._import(context))
+
+    def _import(self, context) -> set:
         arm_obj = context.active_object
         if arm_obj is not None and arm_obj.type == "MESH":
             arm_obj = arm_obj.find_armature()
@@ -281,26 +412,34 @@ class IMPORT_SCENE_OT_me3_animset(bpy.types.Operator, ImportHelper):
 
         filt = self.name_filter.strip().lower()
         imported = 0
-        for exp in pkg.find_exports_by_class("AnimSet"):
-            try:
-                aset = parse_anim_set(pkg, exp, resolver=resolver)
-            except Exception:
-                continue
-            for seq in aset.sequences:
-                sname = seq.sequence_name or seq.name
-                if filt and filt not in sname.lower():
-                    continue
-                build_action_on_armature(
-                    seq,
-                    arm_obj,
-                    fps=self.fps,
-                    use_translation_bones=aset.use_translation_bones,
-                )
-                imported += 1
-                if self.max_sequences > 0 and imported >= self.max_sequences:
+        limit = self.max_sequences
+        with resolver.collect_issues() as issues:
+            for exp in pkg.find_exports_by_class("AnimSet"):
+                if limit > 0 and imported >= limit:
                     break
-            if self.max_sequences > 0 and imported >= self.max_sequences:
-                break
+                try:
+                    aset = parse_anim_set(pkg, exp, resolver=resolver)
+                except Exception as ex:
+                    note_issue(resolver, "AnimSet", f"{pkg.name}.{exp.object_name}", ex)
+                    continue
+                for seq in aset.sequences:
+                    sname = seq.sequence_name or seq.name
+                    if filt and filt not in sname.lower():
+                        continue
+                    try:
+                        build_action_on_armature(
+                            seq,
+                            arm_obj,
+                            fps=self.fps,
+                            use_translation_bones=aset.use_translation_bones,
+                        )
+                    except Exception as ex:
+                        note_issue(resolver, "animation", f"{exp.object_name}.{sname}", ex)
+                        continue
+                    imported += 1
+                    if limit > 0 and imported >= limit:
+                        break
 
-        self.report({"INFO"}, f"Imported {imported} animation actions onto {arm_obj.name}")
+        issues.print_report(f"{pkg.name} animation import")
+        _report_result(self, f"Imported {imported} animation actions onto {arm_obj.name}", issues)
         return {"FINISHED"}
