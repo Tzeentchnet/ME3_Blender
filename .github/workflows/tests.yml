@@ -14,8 +14,8 @@ jobs:
         # Blender 5.2 bundles Python 3.13; 3.11 is the oldest Python with tomllib
         python: ["3.11", "3.13"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
       - name: Install dependencies
