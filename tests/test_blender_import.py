@@ -123,6 +123,29 @@ def run_blender_tests() -> None:
     assert sample_img.size[0] > 0 and sample_img.size[1] > 0
     print(f"[PASS] Packed TFC/PCC images created: {len(bpy.data.images)} (sample {sample_img.name} {sample_img.size[0]}x{sample_img.size[1]})")
 
+    # 3a. A later import (new builders, as each operator call makes) reuses tagged datablocks;
+    # different texture settings build new ones, and vertex-colour copies are not tagged.
+    counts = lambda: (len(bpy.data.meshes), len(bpy.data.materials), len(bpy.data.images))
+    before = counts()
+    mb2 = MaterialBuilder(resolver=resolver, max_texture_size=512, import_textures=True)
+    again = MeshBuilder(resolver=resolver, mat_builder=mb2).get_or_create_static_mesh(shuttle, sm_exp)
+    assert again == sm_mesh and counts() == before, (before, counts())
+    mb3 = MaterialBuilder(resolver=resolver, max_texture_size=256, import_textures=True)
+    other = MeshBuilder(resolver=resolver, mat_builder=mb3).get_or_create_static_mesh(shuttle, sm_exp)
+    assert other != sm_mesh and len(bpy.data.images) > before[2]
+    assert other.materials[0] != sm_mesh.materials[0]
+    vc_copy = sm_mesh.copy()
+    vc_copy.pop("me3_key", None)
+    assert "me3_key" in sm_mesh and "me3_key" not in vc_copy
+    for m in {*other.materials} - {*sm_mesh.materials}:
+        bpy.data.materials.remove(m)
+    for img in [i for i in bpy.data.images if i.get("me3_key", "").endswith("|256")]:
+        bpy.data.images.remove(img)
+    bpy.data.meshes.remove(other)
+    bpy.data.meshes.remove(vc_copy)
+    assert counts() == before, (before, counts())
+    print(f"[PASS] Cross-import reuse: second import added nothing; a 256 px import built its own copies")
+
     # 3b. Character materials: hair/lash/eye/visor families, skin transmission is not a tint,
     # spec-map emissive masks use one channel, and alpha is a packed channel
     ash = resolver.get_package("BioH_Ashley_00")
@@ -365,6 +388,16 @@ def run_blender_tests() -> None:
     missing = [n for n in kept_actions if n not in bpy.data.actions]
     assert not missing, f"Actions lost on save/reload: {missing}"
     print(f"[PASS] Saved and reloaded .blend ({os.path.getsize(out_blend):,} bytes), {len(bpy.data.actions)} Actions kept: {out_blend}")
+
+    # 9. Re-importing the level into the reloaded file reuses its meshes, materials and images
+    before = (len(bpy.data.meshes), len(bpy.data.materials), len(bpy.data.images))
+    t_stats = import_level_package("BioP_Cat002", resolver, options=LevelImportOptions(
+        import_skeletal_meshes=False, import_lights=False, max_texture_size=512, max_streaming_levels=5))
+    after = (len(bpy.data.meshes), len(bpy.data.materials), len(bpy.data.images))
+    assert t_stats.static_instances > 50
+    # Only per-instance vertex-colour copies may be new.
+    assert after[1:] == before[1:] and after[0] - before[0] <= t_stats.static_instances, (before, after)
+    print(f"[PASS] Re-import after reload: {t_stats.static_instances} instances, +{after[0] - before[0]} meshes (vertex-colour copies), +0 materials, +0 images")
 
 
 if __name__ == "__main__":

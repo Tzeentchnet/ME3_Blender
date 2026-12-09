@@ -24,6 +24,7 @@ from .coords import (
     ue3_vec_to_blender,
 )
 from .material_builder import MaterialBuilder
+from .reuse import DatablockIndex
 
 
 def _compute_bone_tail_and_roll(
@@ -93,11 +94,23 @@ class MeshBuilder:
         self._skeletal_cache: Dict[str, Tuple[bpy.types.Armature, bpy.types.Mesh, SkeletalMeshData, dict]] = {}
         self._cached_armatures: set = set()  # as_pointer() of armature data in _skeletal_cache
         self._placeholder_mats: Dict[str, bpy.types.Material] = {}
+        # Datablocks from earlier imports into this file (see reuse.py).
+        self._existing_meshes = DatablockIndex("meshes")
+        self._existing_mats = DatablockIndex("materials")
+
+    @property
+    def build_tag(self) -> str:
+        """Meshes carry their materials, so reuse depends on the material settings."""
+        return self.mat_builder.build_tag if self.mat_builder is not None else "nomat"
 
     def _placeholder_material(self, name: str) -> bpy.types.Material:
         mat = self._placeholder_mats.get(name)
         if mat is None:
-            mat = bpy.data.materials.new(name=name)
+            reuse_key = f"placeholder|{name.lower()}"
+            mat = self._existing_mats.get(reuse_key)
+            if mat is None:
+                mat = bpy.data.materials.new(name=name)
+                self._existing_mats.add(reuse_key, mat)
             self._placeholder_mats[name] = mat
         return mat
 
@@ -201,6 +214,11 @@ class MeshBuilder:
         cached = self._static_cache.get(key)
         if cached is not None:
             return cached
+        reuse_key = f"{key}|{self.build_tag}"
+        existing = self._existing_meshes.get(reuse_key)
+        if existing is not None:
+            self._static_cache[key] = existing
+            return existing
 
         sm = parse_static_mesh(pkg, exp)
         mesh = bpy.data.meshes.new(name=sm.name)
@@ -214,6 +232,7 @@ class MeshBuilder:
             sections=sm.sections,
             pkg=pkg,
         )
+        self._existing_meshes.add(reuse_key, mesh)
         self._static_cache[key] = mesh
         return mesh
 

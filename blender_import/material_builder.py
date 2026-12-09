@@ -22,6 +22,8 @@ from ..me3_io.package import ExportEntry, ME3Package
 from ..me3_io.properties import parse_export_properties
 from ..me3_io.texture import parse_texture2d
 
+from .reuse import DatablockIndex
+
 
 # Skin transmission (subsurface) colours on character head masters
 _TRANSMISSION_VEC_NAMES = ("TMIS_COLOR", "HED_TClr_Vector", "Tmission_Color")
@@ -177,6 +179,14 @@ class MaterialBuilder:
         # of a shared asset cooked into many sub-levels are built only once.
         self._image_cache: Dict[Tuple[str, bool], Optional[bpy.types.Image]] = {}
         self._mat_cache: Dict[str, bpy.types.Material] = {}
+        # Datablocks from earlier imports into this file (see reuse.py).
+        self._existing_images = DatablockIndex("images")
+        self._existing_mats = DatablockIndex("materials")
+
+    @property
+    def build_tag(self) -> str:
+        """The settings that change what this builder makes, for reuse keys."""
+        return f"tex{self.max_texture_size}" if self.import_textures else "notex"
 
     def get_or_create_image(self, tex_ref: TextureRef, force_non_color: bool = False) -> Optional[bpy.types.Image]:
         if not self.import_textures:
@@ -184,6 +194,11 @@ class MaterialBuilder:
         key = (tex_ref.pkg.canonical_object_key(tex_ref.export.uindex), bool(force_non_color))
         if key in self._image_cache:
             return self._image_cache[key]
+        reuse_key = f"{key[0]}|{'nc' if key[1] else 'auto'}|{self.max_texture_size}"
+        existing = self._existing_images.get(reuse_key)
+        if existing is not None:
+            self._image_cache[key] = existing
+            return existing
 
         name = tex_ref.export.object_name
         try:
@@ -215,6 +230,7 @@ class MaterialBuilder:
         # ME3 packs unrelated data (spec, emissive and opacity masks) into alpha. Without this,
         # Blender treats alpha as coverage and blackens colour where alpha is 0.
         img.alpha_mode = "CHANNEL_PACKED"
+        self._existing_images.add(reuse_key, img)
         self._image_cache[key] = img
         return img
 
@@ -907,8 +923,15 @@ class MaterialBuilder:
         cached = self._mat_cache.get(key)
         if cached is not None:
             return cached
+        reuse_key = f"{key}|{self.build_tag}"
+        existing = self._existing_mats.get(reuse_key)
+        if existing is not None:
+            self._mat_cache[key] = existing
+            return existing
 
         mat = bpy.data.materials.new(name=exp.object_name)
+        # Tagged now: a material whose parse fails stays a plain placeholder either way.
+        self._existing_mats.add(reuse_key, mat)
         if mat.node_tree is None:
             mat.use_nodes = True
 

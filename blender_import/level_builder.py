@@ -18,6 +18,7 @@ from ..me3_io.package import ME3Package
 from .coords import UE3_TO_BLENDER_SCALE, ue3_matrix_to_blender
 from .material_builder import MaterialBuilder
 from .mesh_builder import EmptyMeshError, MeshBuilder
+from .reuse import ME3_KEY
 
 
 @dataclass(slots=True)
@@ -110,6 +111,7 @@ def _import_single_level_data(
             inst_mesh = mesh_data
             if inst.override_vertex_colors is not None and len(inst.override_vertex_colors) == len(mesh_data.vertices):
                 inst_mesh = mesh_data.copy()
+                inst_mesh.pop(ME3_KEY, None)  # a one-off copy, not the shared mesh
                 mesh_builder.apply_vertex_colors(inst_mesh, inst.override_vertex_colors)
 
             obj = bpy.data.objects.new(name=inst.name, object_data=inst_mesh)

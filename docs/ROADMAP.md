@@ -51,11 +51,13 @@ Actions are named after `SequenceName` only. The run above produced `CB_CoverNeu
 
 **Fix (S):** name Actions `<AnimSet>.<SequenceName>` (or store the AnimSet in a custom property and in the action's slot name).
 
-### N3 [Medium] Materials and textures are rebuilt on every import in the same session
+### N3 [Medium] Materials and textures are rebuilt on every import in the same session ✅ Fixed
 
 `MaterialBuilder` and `MeshBuilder` are created per operator call, so their caches start empty every time. Importing two characters, or a level and then a sub-level, decodes and packs every shared texture again (`Image.001`, `Material.001`, …).
 
 **Fix (M):** store the canonical object key (`ME3Package.canonical_object_key`) as a custom property on every Image, Material and Mesh, and look it up in `bpy.data` before building. That also makes re-imports into an existing `.blend` reuse assets.
+
+**Outcome:** Done for Images, Materials (including placeholders) and static Meshes (`blender_import/reuse.py`). The `me3_key` property adds the settings that change the result: the texture cap for images, and textures on/off plus the cap for materials and meshes. Per-instance vertex-colour copies are left untagged. Re-importing `BioP_Cat002` with 5 sub-levels (948 instances) into the saved and reopened test file adds no meshes, materials or images. Skeletal meshes are still built per import: their armature sharing has its own rules, and a character is rarely imported twice.
 
 ### N4 [Medium] Light colours are not linearised, and attenuation is ignored ✅ Fixed (light colour, archetypes, cutoff distance)
 
@@ -132,7 +134,7 @@ The character workflow (model, then animations) is the most common use and has t
 | --- | --- | --- |
 | ~~N4 light colour, cutoff distance~~ | S-M | Done. SkyLight dropped: almost unused in ME3 (see N4) |
 | ~~N5 streaming sub-level checklist~~ | M | Done |
-| N3 cross-import asset reuse via custom properties | M | Also lets users import more sub-levels into the same scene later without duplicates |
+| ~~N3 cross-import asset reuse via custom properties~~ | M | Done (images, materials, static meshes) |
 | ~~3.7 Block-level SFAR reads with a small LRU of decompressed blocks~~ | M | Done: 2.6 ms per DLC texture read, was ~1.4 s |
 | **Baked lighting mode** (lightmaps) | L | Levels ship with `LightMap2D` textures, and the lightmap UV channel is already imported as `UVMap_1`. `level.py` already walks past the lightmap data in `StaticMeshComponent` LODData. Importing it and multiplying it into the material (behind an option) would give the in-game look without re-lighting. This is the largest single quality win for levels. |
 | Expose `include_hidden` (3.11 h) | S | |
@@ -179,6 +181,6 @@ These are bigger bets. Each needs a short spike before it's scheduled.
 2. ~~N4 (lights).~~ Done.
 3. ~~Character materials and the AnimSet picker (1.1).~~ Done.
 4. ~~Game-free tests and CI (1.4)~~ Done, apart from the release zip.
-5. Cross-import asset reuse (N3). ~~The sub-level checklist (N5) and SFAR block reads (3.7)~~ are done.
+5. ~~Cross-import asset reuse (N3), the sub-level checklist (N5) and SFAR block reads (3.7).~~ Done.
 6. Baked lighting mode.
 7. ~~A spike on material graph translation.~~ Done: not feasible, cooked materials keep only parameter nodes (see §4).

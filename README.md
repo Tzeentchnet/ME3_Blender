@@ -75,6 +75,8 @@ Selecting a `BioP_*` level lists its streaming sub-levels under the level list, 
 
 Each level becomes a collection, with one child collection per sub-level and a `<level>_Lights` collection. Identical meshes share one mesh datablock across instances (skeletal props share their armature too).
 
+Later imports into the same `.blend`, including after saving and reopening it, reuse the textures, materials and static meshes earlier imports built, so importing more sub-levels or a second character doesn't add `.001` copies. Each one carries an `me3_key` custom property that records the asset and the texture settings it was built with; importing with a different **Max Tex Size**, or with materials off, builds separate copies.
+
 ### 2. File → Import menu
 
 | Menu entry | Operator | What it imports |
