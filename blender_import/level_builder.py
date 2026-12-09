@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import time
 from dataclasses import dataclass, field
@@ -165,17 +166,25 @@ def _import_single_level_data(
             bl_type = "SUN" if li.light_type == "DIRECTIONAL" else li.light_type
             ldata = bpy.data.lights.new(name=li.name, type=bl_type)
             ldata.color = li.color
+            # Rough intensity mapping; the UE3 values are kept as custom properties for re-balancing.
+            # Sun: UE3 shades with albedo * Brightness, Blender with albedo / pi * strength.
             if bl_type == "SUN":
-                ldata.energy = max(0.5, li.brightness * 3.0)
+                ldata.energy = li.brightness * math.pi
             else:
-                ldata.energy = max(10.0, li.brightness * 100.0)
+                ldata.energy = li.brightness * 100.0
             if bl_type == "SPOT":
-                import math
-                ldata.spot_size = math.radians(max(5.0, min(175.0, li.outer_cone_deg * 2.0)))
+                ldata.spot_size = math.radians(max(1.0, min(180.0, li.outer_cone_deg * 2.0)))
                 if li.outer_cone_deg > 0:
                     ldata.spot_blend = max(0.0, min(1.0, 1.0 - (li.inner_cone_deg / li.outer_cone_deg)))
-            if hasattr(ldata, "shadow_soft_size"):
-                ldata.shadow_soft_size = max(0.05, li.radius * UE3_TO_BLENDER_SCALE * 0.05)
+            if bl_type != "SUN":
+                radius_m = li.radius * UE3_TO_BLENDER_SCALE
+                ldata.shadow_soft_size = max(0.05, radius_m * 0.05)
+                # UE3 lights end at Radius; EEVEE honours this, Cycles ignores it.
+                ldata.use_custom_distance = True
+                ldata.cutoff_distance = max(0.01, radius_m)
+            ldata["me3_brightness"] = li.brightness
+            ldata["me3_radius"] = li.radius
+            ldata["me3_falloff_exponent"] = li.falloff_exponent
 
             lobj = bpy.data.objects.new(name=li.name, object_data=ldata)
             lobj.matrix_world = ue3_matrix_to_blender(_offset_ue3_matrix(li.local_to_world, offset))

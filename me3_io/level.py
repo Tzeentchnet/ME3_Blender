@@ -101,11 +101,12 @@ class LightInstance:
     name: str
     light_type: str  # "POINT" | "SPOT" | "DIRECTIONAL"
     local_to_world: Tuple[float, ...]
-    color: Tuple[float, float, float]  # linear RGB [0..1]
+    color: Tuple[float, float, float]  # linear RGB [0..1] (LightColor through a 2.2 power curve)
     brightness: float = 1.0
-    radius: float = 500.0
-    inner_cone_deg: float = 20.0
-    outer_cone_deg: float = 45.0
+    radius: float = 1024.0  # UE3 units (cm); light has no effect beyond it
+    falloff_exponent: float = 2.0  # UE3 attenuation: (1 - (d / radius)^2) ^ falloff_exponent
+    inner_cone_deg: float = 0.0
+    outer_cone_deg: float = 44.0
     enabled: bool = True
 
 
@@ -286,22 +287,71 @@ def _resolve_material_overrides(
     return out
 
 
+# Native class defaults (Engine.pcc Default__*LightComponent) for keys a component and its
+# archetypes leave unset.
+_LIGHT_DEFAULTS: Dict[str, object] = {
+    "LightColor": (255, 255, 255, 255),
+    "Brightness": 1.0,
+    "bEnabled": True,
+    "Radius": 1024.0,
+    "FalloffExponent": 2.0,
+    "InnerConeAngle": 0.0,
+    "OuterConeAngle": 44.0,
+}
+
+
+def _srgb_byte_to_linear(c: int) -> float:
+    """UE3 converts FColor to FLinearColor with a 2.2 power curve."""
+    return (max(0, min(255, int(c))) / 255.0) ** 2.2
+
+
+def _light_props_with_archetype(
+    pkg: ME3Package,
+    c_exp: ExportEntry,
+    cprops: PropertyCollection,
+    resolver: Optional[AssetResolver],
+) -> Dict[str, object]:
+    """Light settings from the component, then its archetype chain, then the class defaults.
+
+    Lights placed from a template (e.g. a light actor archetype in the same package) only
+    store the values that differ from that template.
+    """
+    out: Dict[str, object] = {k: cprops.get(k) for k in _LIGHT_DEFAULTS if cprops.get(k) is not None}
+    cur_pkg, cur_exp = pkg, c_exp
+    for _ in range(4):
+        if len(out) == len(_LIGHT_DEFAULTS) or cur_exp.archetype_index == 0:
+            break
+        arch_uid = cur_exp.archetype_index
+        ares = (
+            resolver.resolve_object(cur_pkg, arch_uid)
+            if resolver
+            else ((cur_pkg, cur_pkg.get_export(arch_uid)) if arch_uid > 0 else None)
+        )
+        if ares is None or ares[1] is None:
+            break
+        cur_pkg, cur_exp = ares
+        try:
+            aprops, _ = parse_export_properties(cur_pkg, cur_exp)
+        except Exception as ex:
+            note_issue(resolver, "light archetype", f"{cur_pkg.name}.{cur_exp.object_name}", ex)
+            break
+        for k in _LIGHT_DEFAULTS:
+            if k not in out and aprops.get(k) is not None:
+                out[k] = aprops.get(k)
+    for k, v in _LIGHT_DEFAULTS.items():
+        out.setdefault(k, v)
+    return out
+
+
 def _extract_light_from_component(
     name: str,
-    comp_cls: str,
+    pkg: ME3Package,
+    c_exp: ExportEntry,
     cprops: PropertyCollection,
     l2w: Tuple[float, ...],
+    resolver: Optional[AssetResolver] = None,
 ) -> Optional[LightInstance]:
-    enabled = bool(cprops.get("bEnabled", True))
-    col_raw = cprops.get("LightColor", (255, 255, 255, 255))
-    if isinstance(col_raw, tuple) and len(col_raw) >= 3:
-        color = (col_raw[0] / 255.0, col_raw[1] / 255.0, col_raw[2] / 255.0)
-    else:
-        color = (1.0, 1.0, 1.0)
-    brightness = float(cprops.get("Brightness", 1.0) or 1.0)
-    radius = float(cprops.get("Radius", 500.0) or 500.0)
-
-    low = comp_cls.lower()
+    low = c_exp.class_name.lower()
     if "spot" in low:
         ltype = "SPOT"
     elif "directional" in low:
@@ -311,16 +361,28 @@ def _extract_light_from_component(
     else:
         return None
 
+    lp = _light_props_with_archetype(pkg, c_exp, cprops, resolver)
+    col_raw = lp["LightColor"]
+    if isinstance(col_raw, tuple) and len(col_raw) >= 3:
+        color = tuple(_srgb_byte_to_linear(c) for c in col_raw[:3])
+    else:
+        color = (1.0, 1.0, 1.0)
+
+    def _num(key: str) -> float:
+        v = lp[key]
+        return float(v) if isinstance(v, (int, float)) else float(_LIGHT_DEFAULTS[key])
+
     return LightInstance(
         name=name,
         light_type=ltype,
         local_to_world=l2w,
         color=color,
-        brightness=brightness,
-        radius=radius,
-        inner_cone_deg=float(cprops.get("InnerConeAngle", 20.0) or 20.0),
-        outer_cone_deg=float(cprops.get("OuterConeAngle", 45.0) or 45.0),
-        enabled=enabled,
+        brightness=_num("Brightness"),
+        radius=_num("Radius"),
+        falloff_exponent=_num("FalloffExponent"),
+        inner_cone_deg=_num("InnerConeAngle"),
+        outer_cone_deg=_num("OuterConeAngle"),
+        enabled=bool(lp["bEnabled"]),
     )
 
 
@@ -546,7 +608,9 @@ def parse_level(
                     continue
                 comp_local = _component_local_matrix(cprops)
                 inst_l2w = mul_ue3_row_matrices(comp_local, l2w) if comp_local is not None else l2w
-                light = _extract_light_from_component(f"{c_exp.object_name}_{c_exp.uindex}", c_exp.class_name, cprops, inst_l2w)
+                light = _extract_light_from_component(
+                    f"{c_exp.object_name}_{c_exp.uindex}", pkg, c_exp, cprops, inst_l2w, resolver
+                )
                 if light is not None:
                     level_data.lights.append(light)
             continue
@@ -693,7 +757,9 @@ def parse_level(
                     cprops, _ = parse_export_properties(pkg, c_exp)
                     comp_local = _component_local_matrix(cprops)
                     l2w = mul_ue3_row_matrices(comp_local, actor_mat) if comp_local is not None else actor_mat
-                    light = _extract_light_from_component(f"{a_exp.object_name}_{a_exp.uindex}", c_exp.class_name, cprops, l2w)
+                    light = _extract_light_from_component(
+                        f"{a_exp.object_name}_{a_exp.uindex}", pkg, c_exp, cprops, l2w, resolver
+                    )
                     if light is not None:
                         level_data.lights.append(light)
                 except Exception as ex:

@@ -114,6 +114,14 @@ def run_all() -> None:
     assert len(lvl_a.static_instances) > 0 and len(lvl_a.lights) > 0
     print(f"[PASS] Level: BioP_Cat002 streaming={len(lvl_p.streaming_levels)}, BioA_Cat002_050Shuttle static={len(lvl_a.static_instances)} lights={len(lvl_a.lights)}")
 
+    # Lights placed from a template inherit its settings; unset keys use Engine class defaults
+    light_keys = {(li.light_type, round(li.radius, 1), li.falloff_exponent) for li in lvl_a.lights}
+    assert ("POINT", 425.7, 6.0) in light_keys, light_keys  # BioA_Cat002_050Shuttle.PointLightComponent0
+    assert ("SPOT", 240.0, 4.0) in light_keys, light_keys  # BioA_Cat002_050Shuttle.SpotLightComponent0
+    assert all(0.0 <= c <= 1.0 for li in lvl_a.lights for c in li.color)
+    assert any(li.brightness == 0.0 for li in lvl_a.lights), "Brightness 0.0 must not fall back to 1.0"
+    print("[PASS] Light archetype inheritance and class defaults")
+
     # Regression checks: outward Blender winding (Y-flipped without index swap)
     def _mean_bl_normal_dot(positions: np.ndarray, normals: np.ndarray, indices: np.ndarray) -> float:
         tris = indices.reshape(-1, 3)

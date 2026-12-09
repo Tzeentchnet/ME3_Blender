@@ -56,13 +56,20 @@ Actions are named after `SequenceName` only. The run above produced `CB_CoverNeu
 
 **Fix (M):** store the canonical object key (`ME3Package.canonical_object_key`) as a custom property on every Image, Material and Mesh, and look it up in `bpy.data` before building. That also makes re-imports into an existing `.blend` reuse assets.
 
-### N4 [Medium] Light colours are not linearised, and attenuation is ignored
+### N4 [Medium] Light colours are not linearised, and attenuation is ignored ✅ Fixed (light colour, archetypes, cutoff distance)
 
 - `level.py: _extract_light_from_component` divides `LightColor` (an 8-bit sRGB `FColor`) by 255 and uses it as linear RGB. UE3 converts it with the sRGB curve. Saturated light colours come out washed out.
 - `Radius` only drives `shadow_soft_size`. It should set the light's cutoff distance (`use_custom_distance` / `cutoff_distance`) so lights stop where they stop in game. `FalloffExponent` is ignored.
 - `SkyLightComponent` returns `None` and is dropped, so levels have no ambient term. That's one reason interiors look darker than in game.
 
 **Fix (S-M):** sRGB→linear on `LightColor`; map `Radius` to the cutoff distance; turn `SkyLight` (`LightColor`, `Brightness`, `LowerColor`) into a World background colour.
+
+**Outcome:** Fixed, with two corrections from a survey of 60 level packages:
+
+- **SkyLight is not the cause of dark interiors.** There are only 4 `SkyLightComponent`s, and the sampled ones are disabled (`bEnabled = False`). Ambient light most likely comes from the baked lightmaps (most lights carry `bHasLightEverBeenBuiltIntoLightMap`), so the baked-lighting mode (1.2) is the likely fix. SkyLight import was dropped.
+- **A larger bug turned up:** light settings were read from the component only. Components store just the values that differ from their archetype, so lights placed from a template lost colour, brightness and radius (20 of 20 lights in `BioA_Cat002_050Shuttle` use templates). In addition, the fallbacks did not match the engine (radius 500 instead of 1024, inner cone 20° instead of 0°), and `Brightness = 0` was read as 1.0. Settings now come from the component, then its archetype chain, then the `Engine.pcc` class defaults.
+
+`LightColor` uses UE3's 2.2 curve. `Radius` sets the EEVEE cutoff distance. The 10 W minimum on point and spot lights is gone. Each light keeps its UE3 brightness, radius and falloff exponent as custom properties. `FalloffExponent` still has no Blender equivalent.
 
 ### N5 [Medium] All streaming sub-levels are imported at once
 
@@ -120,7 +127,7 @@ The character workflow (model, then animations) is the most common use and has t
 
 | Item | Effort | Notes |
 | --- | --- | --- |
-| N4 light colour, cutoff distance, SkyLight → World | S-M | Cheapest visible improvement for levels |
+| ~~N4 light colour, cutoff distance~~ | S-M | Done. SkyLight dropped: almost unused in ME3 (see N4) |
 | N5 streaming sub-level checklist | M | |
 | N3 cross-import asset reuse via custom properties | M | Also lets users import more sub-levels into the same scene later without duplicates |
 | 3.7 Block-level SFAR reads with a small LRU of decompressed blocks | M | DLC texture reads currently take ~1.4 s each for a 73 MB TFC |
@@ -166,7 +173,7 @@ These are bigger bets. Each needs a short spike before it's scheduled.
 ## 5. Suggested order
 
 1. ~~1.0.1 in full.~~ Done.
-2. N4 (lights): a small change with visible results.
+2. ~~N4 (lights).~~ Done.
 3. Character materials and the AnimSet picker (1.1).
 4. Game-free tests and CI (1.4), before the larger refactors below.
 5. Cross-import asset reuse (N3), the sub-level checklist (N5) and SFAR block reads (3.7).

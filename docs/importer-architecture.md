@@ -165,7 +165,7 @@ UE3 uses a **left-handed Z-up centimeter** coordinate system; Blender uses a **r
   3. Places each sub-level in its own child Collection and shifts world matrices by `StreamingLevelRef.offset` prior to `ue3_matrix_to_blender`.
   4. **Static Mesh Instancing**: Shares `bpy.types.Mesh` datablocks across instances; copies the mesh only when `override_vertex_colors` matches vertex count. Applies `material_overrides` with `slot.link = "OBJECT"`.
   5. **Skeletal Mesh Instancing**: Topologically orders instances by `parent_component_uid` -> `component_uid` so parent body armatures are built first and child attachments share the parent `Armature` (skipping redundant `matrix_world` assignment on child armatures).
-  6. **Lights**: Creates `<pkg>_Lights` child collections; maps `DIRECTIONAL` -> `SUN` (`energy = max(0.5, brightness * 3.0)`), `POINT` / `SPOT` (`energy = max(10.0, brightness * 100.0)`), converts `outer_cone_deg * 2` to `spot_size` and `(1 - inner/outer)` to `spot_blend`, scales `shadow_soft_size` from `radius * 0.01 * 0.05`, and hides disabled lights in viewport/render.
+  6. **Lights**: Creates `<pkg>_Lights` child collections; maps `DIRECTIONAL` -> `SUN` (`energy = brightness * pi`, since Blender shades with `albedo / pi * strength` where UE3 uses `albedo * brightness`), `POINT` / `SPOT` (`energy = brightness * 100`), converts `outer_cone_deg * 2` to `spot_size` and `(1 - inner/outer)` to `spot_blend`, sets `use_custom_distance` / `cutoff_distance = radius * 0.01` (EEVEE only) and `shadow_soft_size` from `radius * 0.01 * 0.05`, stores `me3_brightness`, `me3_radius`, `me3_falloff_exponent` custom properties, and hides disabled lights in viewport/render.
 
 ---
 

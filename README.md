@@ -107,7 +107,7 @@ Each level becomes a collection, with one child collection per sub-level and a `
 - Only LOD0 is imported for static and skeletal meshes.
 - Lightmaps, collision, kismet/sequence logic, particle systems, landscapes/terrain, decals and post-process volumes are not imported.
 - Morph targets and face morphs (`BioMorphFace`) are not applied.
-- Light intensities are rough conversions; expect to re-balance lighting.
+- Light intensities are rough conversions; expect to re-balance lighting. Each light keeps its UE3 `me3_brightness`, `me3_radius` and `me3_falloff_exponent` as custom properties. Lights end at their UE3 radius in EEVEE (*Custom Distance*). Cycles ignores that setting. Much of a level's in-game look likely comes from baked lightmaps, which are not imported yet.
 - **Large levels are big scenes.** A whole hub with all sub-levels (for example `BioP_Nor`: 111 sub-levels, 12k instances, ~600 materials) imports in about 8 seconds and 1.6 GB of RAM with default options, or 15 seconds and 2.3 GB with characters (Blender 5.2, 1024 px textures). Progress is shown in the status bar and the console. Textures are decoded only when first displayed, so switching to Material Preview or Rendered shading is where the remaining cost lands: Blender then compiles every material and uploads every texture. For big maps, inspect in Solid shading first, or import individual `BioA_*` sub-levels.
 - Items that fail to import (a mesh, texture, material, actor or animation) are skipped so the rest of the import can finish. The import then shows a warning with the number of failures, and lists each one in the console (**Window → Toggle System Console**). Level imports also print one progress line per sub-level there.
 

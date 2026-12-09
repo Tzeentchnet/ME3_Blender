@@ -268,6 +268,8 @@ def run_blender_tests() -> None:
     assert stats.static_instances > 200
     assert stats.unique_static_meshes > 10
     assert stats.lights > 10
+    spot = next(l for l in bpy.data.lights if l.type == "SPOT" and "me3_radius" in l)
+    assert spot.use_custom_distance and abs(spot.cutoff_distance - spot["me3_radius"] * 0.01) < 1e-4
     print(f"[PASS] Level assembly BioP_Cat002 (5 streaming): sublevels={stats.sublevels_loaded}, static={stats.static_instances} ({stats.unique_static_meshes} unique), skel={stats.skeletal_instances}, lights={stats.lights}")
 
     # 8. Save and reload the .blend: packed data serializes and no imported Action is dropped
