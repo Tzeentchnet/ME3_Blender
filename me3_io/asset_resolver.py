@@ -286,10 +286,7 @@ class AssetResolver:
                 f.seek(offset)
                 return f.read(size)
         sfar, internal_path = payload  # type: ignore[misc]
-        raw = sfar.read_file(internal_path)
-        if raw is None:
-            return None
-        return raw[offset:offset + size]
+        return sfar.read_file_range(internal_path, offset, size)
 
     def resolve_object(
         self,

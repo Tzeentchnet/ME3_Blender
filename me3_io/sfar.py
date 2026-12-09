@@ -6,8 +6,9 @@ import hashlib
 import lzma
 import os
 import struct
+from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 
 SFAR_MAGIC = 0x53464152
@@ -47,6 +48,12 @@ class SfarArchive:
         self._block_sizes: List[int] = []
         self._max_block_size: int = 65536
         self._comp_type: int = 0
+        # Per-entry file offsets of each block, built on first ranged read.
+        self._block_offsets: Dict[bytes, List[int]] = {}
+        # (entry md5, block number) -> decompressed block. TFC reads ask for one texture
+        # mip at a time, often from neighbouring offsets, so a few blocks go a long way.
+        self._block_cache: "OrderedDict[Tuple[bytes, int], bytes]" = OrderedDict()
+        self.block_cache_size = 64  # blocks; 64 x 64 KiB = 4 MiB
         self._read_header()
 
     def _read_header(self) -> None:
@@ -97,39 +104,91 @@ class SfarArchive:
                     base = norm.rsplit("/", 1)[-1]
                     self.entries_by_name[base] = entry
 
+    def _block_is_stored(self, csize: int, expected_u: int) -> bool:
+        # Stored raw: a full block (size 0 or max_block_size), or a final partial block
+        # whose stored size equals its uncompressed size.
+        return csize == 0 or csize == self._max_block_size or csize == expected_u
+
+    def _entry_block_offsets(self, entry: SfarEntry) -> List[int]:
+        """File offset of every block of a block-compressed entry, plus the end offset."""
+        offs = self._block_offsets.get(entry.md5)
+        if offs is None:
+            offs = [entry.data_offset]
+            remaining = entry.uncompressed_size
+            blk_idx = entry.block_size_idx
+            pos = entry.data_offset
+            while remaining > 0:
+                expected_u = min(self._max_block_size, remaining)
+                csize = self._block_sizes[blk_idx]
+                pos += expected_u if self._block_is_stored(csize, expected_u) else csize
+                offs.append(pos)
+                blk_idx += 1
+                remaining -= expected_u
+            self._block_offsets[entry.md5] = offs
+        return offs
+
+    def _decode_block(self, f, entry: SfarEntry, n: int, offs: List[int]) -> bytes:
+        expected_u = min(self._max_block_size, entry.uncompressed_size - n * self._max_block_size)
+        csize = self._block_sizes[entry.block_size_idx + n]
+        f.seek(offs[n])
+        if self._block_is_stored(csize, expected_u):
+            return f.read(expected_u)
+        return _decompress_lzma_block(f.read(csize), expected_u)
+
     def _read_entry_bytes(self, entry: SfarEntry) -> bytes:
         usize = entry.uncompressed_size
         if usize == 0:
             return b""
         with open(self.path, "rb") as f:
-            f.seek(entry.data_offset)
             if entry.block_size_idx < 0:
+                f.seek(entry.data_offset)
                 return f.read(usize)
+            offs = self._entry_block_offsets(entry)
+            return b"".join(self._decode_block(f, entry, n, offs) for n in range(len(offs) - 1))
 
-            out = bytearray()
-            blk_idx = entry.block_size_idx
-            remaining = usize
-            while remaining > 0:
-                expected_u = min(self._max_block_size, remaining)
-                csize = self._block_sizes[blk_idx]
-                blk_idx += 1
-                if csize == 0 or csize == self._max_block_size or csize == expected_u:
-                    # Stored raw: a full block (size 0 or max_block_size), or a final partial
-                    # block whose stored size equals its uncompressed size.
-                    raw = f.read(expected_u)
-                    out.extend(raw)
+    def _read_entry_range(self, entry: SfarEntry, offset: int, size: int) -> bytes:
+        usize = entry.uncompressed_size
+        if offset < 0 or size <= 0 or offset >= usize:
+            return b""
+        end = min(usize, offset + size)
+        with open(self.path, "rb") as f:
+            if entry.block_size_idx < 0:
+                f.seek(entry.data_offset + offset)
+                return f.read(end - offset)
+            offs = self._entry_block_offsets(entry)
+            bs = self._max_block_size
+            parts: List[bytes] = []
+            for n in range(offset // bs, (end - 1) // bs + 1):
+                key = (entry.md5, n)
+                block = self._block_cache.get(key)
+                if block is None:
+                    block = self._decode_block(f, entry, n, offs)
+                    self._block_cache[key] = block
+                    while len(self._block_cache) > self.block_cache_size:
+                        self._block_cache.popitem(last=False)
                 else:
-                    raw = f.read(csize)
-                    out.extend(_decompress_lzma_block(raw, expected_u))
-                remaining -= expected_u
-            return bytes(out)
+                    self._block_cache.move_to_end(key)
+                lo = max(offset - n * bs, 0)
+                hi = min(end - n * bs, len(block))
+                parts.append(block[lo:hi])
+            return b"".join(parts)
+
+    def _lookup(self, filename_or_path: str) -> Optional[SfarEntry]:
+        key = filename_or_path.replace("\\", "/").lower()
+        return self.entries_by_path.get(key) or self.entries_by_name.get(key.rsplit("/", 1)[-1])
 
     def read_file(self, filename_or_path: str) -> Optional[bytes]:
-        key = filename_or_path.replace("\\", "/").lower()
-        entry = self.entries_by_path.get(key) or self.entries_by_name.get(key.rsplit("/", 1)[-1])
+        entry = self._lookup(filename_or_path)
         if entry is None:
             return None
         return self._read_entry_bytes(entry)
+
+    def read_file_range(self, filename_or_path: str, offset: int, size: int) -> Optional[bytes]:
+        """Read `size` bytes at `offset` of a file, decompressing only the blocks it spans."""
+        entry = self._lookup(filename_or_path)
+        if entry is None:
+            return None
+        return self._read_entry_range(entry, offset, size)
 
     def list_files(self, suffix: str = "") -> List[str]:
         suf = suffix.lower()

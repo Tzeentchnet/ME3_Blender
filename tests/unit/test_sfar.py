@@ -42,6 +42,28 @@ def test_lookup_by_name_and_listing(archive):
     assert len(sfar.list_files()) == len(files)
 
 
+@pytest.mark.parametrize("name", ["BioD_Test.pcc", "Textures_DLC_CON_Test.tfc", "Raw.bin", "Empty.bin"])
+def test_ranged_reads_match_whole_file(archive, name):
+    sfar, files = archive
+    data = next(d for p, (d, _m) in files.items() if p.endswith(name))
+    n = len(data)
+    ranges = [(0, 10), (MAX_BLOCK - 5, 10), (MAX_BLOCK, MAX_BLOCK), (1, 2 * MAX_BLOCK + 7),
+              (n - 3, 100), (0, n), (n, 5), (n + 10, 5), (7, 0)]
+    for off, size in ranges:
+        assert sfar.read_file_range(name, off, size) == data[off:off + size], (off, size)
+    # Repeat reads come from the block cache and must match too.
+    assert sfar.read_file_range(name, 1, 2 * MAX_BLOCK + 7) == data[1:2 * MAX_BLOCK + 8]
+
+
+def test_block_cache_is_bounded(archive):
+    sfar, _files = archive
+    sfar.block_cache_size = 2
+    for off in range(0, 3 * MAX_BLOCK, MAX_BLOCK // 2):
+        sfar.read_file_range("Textures_DLC_CON_Test.tfc", off, 16)
+    assert len(sfar._block_cache) <= 2
+    assert sfar.read_file_range("missing.tfc", 0, 4) is None
+
+
 def test_bad_magic(tmp_path):
     p = tmp_path / "bad.sfar"
     p.write_bytes(b"\0" * 64)

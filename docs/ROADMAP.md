@@ -16,7 +16,7 @@ This roadmap has three parts. It checks which [audit](AUDIT.md) findings are sti
 | 3.4 SFAR uncompressed tail block | ✅ Fixed | |
 | 3.5 Hard-coded install path | ✅ Fixed | Lookup order: scene → preference → auto-detect |
 | 3.6 "Norm" in diffuse names | ✅ Fixed | Whole-word token matching |
-| 3.7 DLC TFC reads decompress the whole TFC | ❌ Open | `AssetResolver.read_tfc_slice` still calls `sfar.read_file()` and slices the result |
+| 3.7 DLC TFC reads decompress the whole TFC | ✅ Fixed | `SfarArchive.read_file_range` decodes only the blocks a read spans, with a 64-block LRU. Largest DLC TFC (`Textures_DLC_HEN_PR`, 69 MiB): 2.6 ms per texture read, was 1.37 s |
 | 3.8 Silent errors | ✅ Fixed | The last three silent blocks (Level actor list, `FMaterialResource` tail, override vertex colours) now go to the issue log. None fire on `BioP_Nor`'s 112 levels or 633 sampled materials. The remaining `except` blocks are format probes that fall back to another layout |
 | 3.9 Animation timing | ✅ Fixed in 1.0.1 | Keys are resampled onto whole scene frames from the 30 fps source and sped up by `RateScale`. Each Action has its own frame range, and the scene frame rate is left alone |
 | 3.10 Duplicate assets, memory | ✅ Fixed | `BioP_Nor`: ~8 s / 1.6 GB (was 494 s / 6 GB). Sub-item 4 (clear `_RESOLVER_CACHE` on unregister) fixed in 1.0.1 |
@@ -131,7 +131,7 @@ The character workflow (model, then animations) is the most common use and has t
 | ~~N4 light colour, cutoff distance~~ | S-M | Done. SkyLight dropped: almost unused in ME3 (see N4) |
 | N5 streaming sub-level checklist | M | |
 | N3 cross-import asset reuse via custom properties | M | Also lets users import more sub-levels into the same scene later without duplicates |
-| 3.7 Block-level SFAR reads with a small LRU of decompressed blocks | M | DLC texture reads currently take ~1.4 s each for a 73 MB TFC |
+| ~~3.7 Block-level SFAR reads with a small LRU of decompressed blocks~~ | M | Done: 2.6 ms per DLC texture read, was ~1.4 s |
 | **Baked lighting mode** (lightmaps) | L | Levels ship with `LightMap2D` textures, and the lightmap UV channel is already imported as `UVMap_1`. `level.py` already walks past the lightmap data in `StaticMeshComponent` LODData. Importing it and multiplying it into the material (behind an option) would give the in-game look without re-lighting. This is the largest single quality win for levels. |
 | Expose `include_hidden` (3.11 h) | S | |
 | Decals (`DecalActor` / `DecalComponent`) | M | Projected geometry or shrink-wrapped planes |
@@ -177,6 +177,6 @@ These are bigger bets. Each needs a short spike before it's scheduled.
 2. ~~N4 (lights).~~ Done.
 3. ~~Character materials and the AnimSet picker (1.1).~~ Done.
 4. ~~Game-free tests and CI (1.4)~~ Done, apart from the release zip.
-5. Cross-import asset reuse (N3), the sub-level checklist (N5) and SFAR block reads (3.7).
+5. Cross-import asset reuse (N3), the sub-level checklist (N5) and ~~SFAR block reads (3.7)~~ (done).
 6. Baked lighting mode.
 7. ~~A spike on material graph translation.~~ Done: not feasible, cooked materials keep only parameter nodes (see §4).
