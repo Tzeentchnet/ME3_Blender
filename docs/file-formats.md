@@ -361,7 +361,9 @@ Blender's decode of these files matches `decode_texture_pixels` to within 1/255 
 
 #### Track Keyframe Codecs
 
-Keys for track `t_idx` are read from `CompressedByteStream` at `trans_offset` / `rot_offset`. When `"VariableKeyLerp"` is in `KeyEncodingFormat` and `num_keys > 1`, the cursor aligns up to a 4-byte boundary (`(pos + 3) & ~3`) after the key values and reads `num_keys` frame indices (`uint16` if `num_frames > 255`, else `uint8`).
+Keys for track `t_idx` are read from `CompressedByteStream` at `trans_offset` / `rot_offset`. When `"VariableKeyLerp"` is in `KeyEncodingFormat` and `num_keys > 1`, the cursor aligns up to a 4-byte boundary (`(pos + 3) & ~3`) after the key values and reads `num_keys` frame indices (`uint16` if `num_frames > 255`, else `uint8`). Otherwise keys are evenly spaced over the whole sequence: key `k` sits at source frame `k * (num_frames - 1) / (num_keys - 1)`.
+
+Source frames are `1/30 s` apart: every sampled sequence has `SequenceLength == NumFrames / 30`. `RateScale` (1.0-1.7 across four sampled character and level packages, where 101 of 237 sequences are not 1.0) multiplies playback speed.
 
 **Translation Codecs (`_decode_trans_track`)**:
 

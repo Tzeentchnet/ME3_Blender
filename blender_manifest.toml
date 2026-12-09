@@ -1,14 +1,19 @@
 schema_version = "1.0.0"
 
 id = "io_scene_me3"
-version = "1.0.0"
+version = "1.0.1"
 name = "Mass Effect 3 Importer"
 tagline = "Import ME3 meshes, materials, animations and streaming levels"
 maintainer = "ME3_Blender"
 type = "add-on"
+website = "https://github.com/Tzeentchnet/ME3_Blender"
+tags = ["Import-Export"]
 
 blender_version_min = "5.0.0"
 license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+files = "Read Mass Effect 3 packages, DLC archives and texture caches"
 
 [build]
 paths_exclude_pattern = [

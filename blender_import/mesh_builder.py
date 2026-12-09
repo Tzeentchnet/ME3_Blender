@@ -77,6 +77,10 @@ def _armature_edit_mode(arm_obj: bpy.types.Object) -> Iterator[bpy.types.Armatur
         bpy.data.scenes.remove(scene)
 
 
+class EmptyMeshError(ValueError):
+    """Raised for meshes with no geometry (camera/cinematic helpers); callers skip them."""
+
+
 class MeshBuilder:
     """Builds and caches Blender Mesh datablocks for StaticMeshes and SkeletalMeshes."""
 
@@ -322,6 +326,8 @@ class MeshBuilder:
                 return self._instance_skeletal_mesh(cached, collection, name_override or cached[2].name)
 
         sk = parse_skeletal_mesh(pkg, exp)
+        if len(sk.positions) == 0 and target_armature is None:
+            raise EmptyMeshError(f"{sk.name} has no vertices")
         base_name = name_override or sk.name
 
         # 1. Create or reuse Armature

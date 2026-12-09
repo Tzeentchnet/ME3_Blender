@@ -1,7 +1,13 @@
-"""Headless Blender 5.2 integration test for Mass Effect 3 Importer extension."""
+"""Headless Blender 5.2 integration test for Mass Effect 3 Importer extension.
+
+Needs a Mass Effect 3 install. Set ME3_ROOT to its folder (the one containing BIOGame);
+the test is skipped when it is unset. The test saves and reloads a .blend in ME3_TEST_OUT
+(default: the system temp folder).
+"""
 
 import os
 import sys
+import tempfile
 
 import bpy
 
@@ -16,6 +22,14 @@ import importlib
 
 ext = importlib.import_module(PKG_NAME)
 
+ME3_ROOT = os.environ.get("ME3_ROOT", "")
+OUT_DIR = os.environ.get("ME3_TEST_OUT") or tempfile.gettempdir()
+COOKED = os.path.join(ME3_ROOT, "BIOGame", "CookedPCConsole")
+
+
+def _sub(module: str):
+    return importlib.import_module(f"{PKG_NAME}.{module}")
+
 
 def run_blender_tests() -> None:
     # 1. Register / unregister / re-register cleanly
@@ -27,19 +41,32 @@ def run_blender_tests() -> None:
     # Clear default scene
     bpy.ops.wm.read_factory_settings(use_empty=True)
     # Re-register after factory reset clears scene props? read_factory_settings keeps registered classes & Scene props
-    from ME3_Blender.blender_import.anim_builder import build_action_on_armature
-    from ME3_Blender.blender_import.level_builder import LevelImportOptions, import_level_package
-    from ME3_Blender.blender_import.material_builder import MaterialBuilder
-    from ME3_Blender.blender_import.mesh_builder import MeshBuilder
-    from ME3_Blender.me3_io.animation import parse_anim_set
-    from ME3_Blender.me3_io.asset_resolver import AssetResolver
+    anim_builder = _sub("blender_import.anim_builder")
+    build_action_on_armature = anim_builder.build_action_on_armature
+    level_builder = _sub("blender_import.level_builder")
+    LevelImportOptions = level_builder.LevelImportOptions
+    import_level_package = level_builder.import_level_package
+    MaterialBuilder = _sub("blender_import.material_builder").MaterialBuilder
+    MeshBuilder = _sub("blender_import.mesh_builder").MeshBuilder
+    animation = _sub("me3_io.animation")
+    parse_anim_set = animation.parse_anim_set
+    AssetResolver = _sub("me3_io.asset_resolver").AssetResolver
 
-    resolver = AssetResolver(r"I:\ARCHIVEPAGE\ME3")
+    # 1b. Sequence timing (no game data): 60 frames at 30 fps, RateScale 1.25
+    seq_t = animation.AnimSequenceData(name="t", sequence_name="t", length=2.0, num_frames=60, rate_scale=1.25, tracks=[])
+    src, dur = anim_builder.sequence_timing(seq_t, 30.0)
+    assert abs(dur - 59 / 1.25) < 1e-6 and len(src) == 49 and src[-1] == 59.0 and abs(src[1] - 1.25) < 1e-9, (dur, len(src), src[:2])
+    src, dur = anim_builder.sequence_timing(seq_t, 24.0, apply_rate_scale=False)
+    assert abs(dur - 59 * 24 / 30) < 1e-6 and abs(src[1] - 1.25) < 1e-9, (dur, src[:2])
+    assert animation._uniform_key_times(3, 61) == [0.0, 30.0, 60.0]
+    print("[PASS] Sequence timing: RateScale and scene fps")
+
+    resolver = AssetResolver(ME3_ROOT)
     mat_builder = MaterialBuilder(resolver=resolver, max_texture_size=512, import_textures=True)
     mesh_builder = MeshBuilder(resolver=resolver, mat_builder=mat_builder)
 
     # 2. Test scan_install operator
-    bpy.context.scene.me3_props.me3_root = r"I:\ARCHIVEPAGE\ME3"
+    bpy.context.scene.me3_props.me3_root = ME3_ROOT
     res = bpy.ops.me3.scan_install()
     assert res == {"FINISHED"}
     assert len(bpy.context.scene.me3_props.level_items) > 100
@@ -76,7 +103,7 @@ def run_blender_tests() -> None:
     aset_exp = asari.find_exports_by_class("AnimSet")[0]
     aset = parse_anim_set(asari, aset_exp, resolver=resolver)
     seq = aset.sequences[0]
-    action = build_action_on_armature(seq, arm_obj, ref_bones=sk_data.bones, fps=30)
+    action = build_action_on_armature(seq, arm_obj, ref_bones=sk_data.bones, fps=30, apply_rate_scale=False)
     assert len(action.slots) == 1
     assert len(action.layers) == 1
     assert len(action.layers[0].strips) == 1
@@ -96,9 +123,24 @@ def run_blender_tests() -> None:
     assert diff > 1e-4, f"Expected pose bone animation across frames, got diff={diff}"
     print(f"[PASS] SkeletalMesh + Blender 5.2 Layered Action: {sk_exp.object_name} ({len(sk_data.bones)} bones), action='{action.name}' fcurves={len(bag.fcurves)} pose_delta={diff:.4f}")
 
+    # 4b. RateScale shortens the Action: (NumFrames - 1) source frames at 30 fps, sped up by RateScale
+    fast_seq = next(
+        sq
+        for e in asari.find_exports_by_class("AnimSet")
+        for sq in parse_anim_set(asari, e, resolver=resolver).sequences
+        if sq.rate_scale > 1.05
+    )
+    fast = build_action_on_armature(fast_seq, arm_obj, ref_bones=sk_data.bones, fps=30)
+    want = (fast_seq.num_frames - 1) / fast_seq.rate_scale
+    got = fast.frame_range[1] - fast.frame_range[0]
+    assert abs(got - want) < 1e-3, (fast.name, got, want)
+    kp = action.layers[0].strips[0].channelbag(action.slots[0]).fcurves[0].keyframe_points
+    assert all(k.interpolation == "LINEAR" for k in kp)
+    print(f"[PASS] RateScale {fast_seq.rate_scale:.2f}: '{fast.name}' spans {got:.2f} frames (raw {fast_seq.num_frames - 1})")
+
     # 5. Test Garrus multi-part attachment + animation evaluation (Head & Headgear stay linked to body)
     res_gar = bpy.ops.import_scene.me3_models(
-        filepath=r"I:\ARCHIVEPAGE\ME3\BIOGame\CookedPCConsole\BioH_Garrus_00.pcc",
+        filepath=os.path.join(COOKED, "BioH_Garrus_00.pcc"),
         import_static=False,
         import_materials=False,
     )
@@ -139,9 +181,11 @@ def run_blender_tests() -> None:
 
     # Select head mesh (not armature) to also verify Armature resolution in me3_animset
     bpy.context.view_layer.objects.active = gar_meshes["TUR_HED_PROGarrus_MDL"]
+    bpy.context.scene.render.fps = 30
     res_anim = bpy.ops.import_scene.me3_animset(
-        filepath=r"I:\ARCHIVEPAGE\ME3\BIOGame\CookedPCConsole\BioH_Garrus_00.pcc",
+        filepath=os.path.join(COOKED, "BioH_Garrus_00.pcc"),
         max_sequences=1,
+        apply_rate_scale=False,
     )
     assert res_anim == {"FINISHED"}
 
@@ -161,6 +205,25 @@ def run_blender_tests() -> None:
     assert max_disp_head > 0.05, f"Expected Garrus head mesh to animate, max_disp={max_disp_head:.4f}"
     assert max_disp_gear > 0.05, f"Expected Garrus headgear mesh to animate, max_disp={max_disp_gear:.4f}"
     print(f"[PASS] Garrus unified rig & animated head/headgear: head_disp={max_disp_head:.3f}m, gear_disp={max_disp_gear:.3f}m")
+
+    # 5b. Several sequences: every Action keeps a fake user, is named <AnimSet>.<Sequence>,
+    # has its own frame range, and the scene frame rate is left alone.
+    bpy.context.scene.render.fps = 24
+    before = set(bpy.data.actions.keys())
+    # BioH_Liara_00's first two AnimSets both hold CB_CoverNeutral and CB_CoverNeutral_Nav.
+    res_multi = bpy.ops.import_scene.me3_animset(filepath=os.path.join(COOKED, "BioH_Liara_00.pcc"), max_sequences=4)
+    assert res_multi == {"FINISHED"}
+    new_actions = [a for a in bpy.data.actions if a.name not in before]
+    assert len(new_actions) == 4, [a.name for a in new_actions]
+    assert len({a["me3_sequence"] for a in new_actions}) == 2, "expected the CB_CoverNeutral name collision"
+    for a in new_actions:
+        assert a.use_fake_user, a.name
+        assert a.use_frame_range and a.frame_range[1] > a.frame_range[0], (a.name, tuple(a.frame_range))
+        assert a.name == f"{a['me3_anim_set']}.{a['me3_sequence']}", a.name
+    assert bpy.context.scene.render.fps == 24
+    assert bpy.context.scene.frame_end == int(-(-new_actions[-1].frame_range[1] // 1))
+    kept_actions = sorted(a.name for a in new_actions)
+    print(f"[PASS] Multi-sequence import: {kept_actions}")
 
     # 6a. By default, level imports leave characters out (Garrus, his head, his bed sheets stay)
     skip_stats = import_level_package(
@@ -207,16 +270,19 @@ def run_blender_tests() -> None:
     assert stats.lights > 10
     print(f"[PASS] Level assembly BioP_Cat002 (5 streaming): sublevels={stats.sublevels_loaded}, static={stats.static_instances} ({stats.unique_static_meshes} unique), skel={stats.skeletal_instances}, lights={stats.lights}")
 
-    # 8. Save .blend to scratch to verify all packed data serializes cleanly
-    out_blend = os.path.join(
-        r"C:\Users\KENP\.gemini\antigravity\brain\d05f5bcb-18a6-4c2c-9bd7-935108af1ea0\scratch",
-        "me3_test_scene.blend",
-    )
-    os.makedirs(os.path.dirname(out_blend), exist_ok=True)
+    # 8. Save and reload the .blend: packed data serializes and no imported Action is dropped
+    out_blend = os.path.join(OUT_DIR, "me3_test_scene.blend")
+    os.makedirs(OUT_DIR, exist_ok=True)
     bpy.ops.wm.save_as_mainfile(filepath=out_blend)
     assert os.path.isfile(out_blend) and os.path.getsize(out_blend) > 100_000
-    print(f"[PASS] Saved .blend ({os.path.getsize(out_blend):,} bytes): {out_blend}")
+    bpy.ops.wm.open_mainfile(filepath=out_blend)
+    missing = [n for n in kept_actions if n not in bpy.data.actions]
+    assert not missing, f"Actions lost on save/reload: {missing}"
+    print(f"[PASS] Saved and reloaded .blend ({os.path.getsize(out_blend):,} bytes), {len(bpy.data.actions)} Actions kept: {out_blend}")
 
 
 if __name__ == "__main__":
-    run_blender_tests()
+    if not ME3_ROOT or not os.path.isdir(COOKED):
+        print("[SKIP] Set ME3_ROOT to a Mass Effect 3 install (the folder containing BIOGame) to run these tests.")
+    else:
+        run_blender_tests()

@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-09 · **Commit reviewed:** `6a65f01` (branch `audit-fixes`) · **Builds on:** [AUDIT.md](AUDIT.md)
 
-This roadmap has three parts. It checks which [audit](AUDIT.md) findings are still open after the two fix commits. It records new gaps found in this review. Then it orders all of the work into releases. Effort: **S** = under a day, **M** = a few days, **L** = a week or more.
+This roadmap has three parts. It checks which [audit](AUDIT.md) findings are still open after the two fix commits. It records new gaps found in this review. Then it orders all of the work into releases. ✅ marks items fixed since. Effort: **S** = under a day, **M** = a few days, **L** = a week or more.
 
 ---
 
@@ -18,17 +18,18 @@ This roadmap has three parts. It checks which [audit](AUDIT.md) findings are sti
 | 3.6 "Norm" in diffuse names | ✅ Fixed | Whole-word token matching |
 | 3.7 DLC TFC reads decompress the whole TFC | ❌ Open | `AssetResolver.read_tfc_slice` still calls `sfar.read_file()` and slices the result |
 | 3.8 Silent errors | ✅ Mostly | `IssueLog` and operator guards exist. A few `except Exception: pass` blocks remain (`level.py` Level actor list, `material.py` FMaterialResource, override vertex colours) |
-| 3.9 Animation timing | ❌ Open | `RateScale` is unused; scene fps and frame range are overwritten by every action. See also N1 and N2 below |
-| 3.10 Duplicate assets, memory | ✅ Fixed | `BioP_Nor`: ~8 s / 1.6 GB (was 494 s / 6 GB). Sub-item 4 is still open: `_RESOLVER_CACHE` is never cleared on unregister |
-| 3.11 a, b, c, d, f, g, h, j, k | ❌ Open | Dead `unpack_packed_normal`, rambling comments in `coords.py`, duplicate helpers in `level.py`, untested LZO, empty skeletal meshes not skipped, "Full Resolution" label, `include_hidden` not in the UI, weights not renormalised, per-instance mesh copies for vertex colours |
+| 3.9 Animation timing | ✅ Fixed in 1.0.1 | Keys are resampled onto whole scene frames from the 30 fps source and sped up by `RateScale`. Each Action has its own frame range, and the scene frame rate is left alone |
+| 3.10 Duplicate assets, memory | ✅ Fixed | `BioP_Nor`: ~8 s / 1.6 GB (was 494 s / 6 GB). Sub-item 4 (clear `_RESOLVER_CACHE` on unregister) fixed in 1.0.1 |
+| 3.11 d, h, j, k | ❌ Open | Untested LZO, `include_hidden` not in the UI, weights not renormalised, per-instance mesh copies for vertex colours |
+| 3.11 a, b, c, f, g | ✅ Fixed in 1.0.1 | Dead code and comments removed, `level.py` helpers merged, empty skeletal meshes skipped, the 4096 px option is labelled as a cap |
 | 3.11 e, i | ✅ Fixed | |
-| 3.12 Portable tests | ❌ Open | Both test files still hard-code `I:\ARCHIVEPAGE\ME3`; the Blender test still saves into a leftover `.gemini` scratch folder |
+| 3.12 Portable tests | ✅ Mostly (1.0.1) | Tests read `ME3_ROOT` / `ME3_TEST_OUT` and skip without game data. The game-free pytest suite is still open (1.4) |
 
 ---
 
 ## 2. New findings from this review
 
-### N1 [High] Imported animations are lost when the file is saved (verified)
+### N1 [High] Imported animations are lost when the file is saved (verified) ✅ Fixed in 1.0.1
 
 `blender_import/anim_builder.py` assigns each new Action to the armature, which unassigns the previous one. Nothing gives the earlier Actions a user, so Blender drops them on save.
 
@@ -43,7 +44,7 @@ Only 1 of 3 Actions survives. A user who imports a full AnimSet and saves keeps 
 
 **Fix (S):** set `action.use_fake_user = True` on every imported Action. Optionally also push each Action to an NLA track (muted) so they can be browsed and blended.
 
-### N2 [Medium] Action names collide and lose their AnimSet
+### N2 [Medium] Action names collide and lose their AnimSet ✅ Fixed in 1.0.1
 
 Actions are named after `SequenceName` only. The run above produced `CB_CoverNeutral` and `CB_CoverNeutral.001` from different AnimSets, and the user can't tell which is which.
 
@@ -73,10 +74,10 @@ A `BioP_*` import takes every streaming sub-level (minus `_LOC_` and `BioS_*`), 
 
 | # | Location | Issue |
 | --- | --- | --- |
-| a | `anim_builder.py: _interp_*_at_frame` | Linear scan of all keys for every frame (O(frames × keys)) in pure Python. Use `bisect`, or vectorise with NumPy. |
-| b | `anim_builder.py` | Per-frame samples are inserted with the default Bézier interpolation. Set `LINEAR` so curves match the sampled data exactly. |
+| a ✅ | `anim_builder.py: _interp_*_at_frame` | Linear scan of all keys for every frame (O(frames × keys)) in pure Python. Use `bisect`, or vectorise with NumPy. |
+| b ✅ | `anim_builder.py` | Per-frame samples are inserted with the default Bézier interpolation. Set `LINEAR` so curves match the sampled data exactly. |
 | c | `static_mesh.py`, `skeletal_mesh.py` | Tangents are parsed and then discarded, along with the bitangent sign in `TangentZ.w`. Blender recomputes MikkTSpace tangents, which can show seams on mirrored UVs. Low priority, but worth a visual check on a mirrored character. |
-| d | `blender_manifest.toml` | No `[permissions]` (the add-on reads the game folder directly, so it needs `files = "…"`), no `tags`, no `website`. Required or recommended before publishing on extensions.blender.org. |
+| d ✅ | `blender_manifest.toml` | No `[permissions]` (the add-on reads the game folder directly, so it needs `files = "…"`), no `tags`, no `website`. Required or recommended before publishing on extensions.blender.org. |
 | e | `ui/panels.py` | The level list shows lower-cased index keys (`biop_nor`) instead of the real file names. |
 | f | `tests/test_blender_import.py` | Only one Action is ever built, which is why N1 went unnoticed. |
 
@@ -84,9 +85,9 @@ A `BioP_*` import takes every streaming sub-level (minus `_LOC_` and `BioS_*`), 
 
 ## 3. Releases
 
-### 1.0.1: Data safety and hygiene (≈ 2-3 days)
+### 1.0.1: Data safety and hygiene ✅ Done
 
-Fixes that are small, local and protect user work.
+Fixes that are small, local and protect user work. All items below shipped, plus N6 a and b and the sequence-timing item from 1.1. Verified with both test scripts against the game data on Blender 5.2.2: the Blender test builds 7 Actions from three packages, saves, reloads, and all 7 are still there.
 
 | Item | Effort | Done when |
 | --- | --- | --- |
@@ -106,8 +107,8 @@ The character workflow (model, then animations) is the most common use and has t
 
 | Item | Effort | Notes |
 | --- | --- | --- |
-| Correct sequence timing | S | Place source frame `i` at `i × SequenceLength / (NumFrames − 1) / RateScale` seconds, converted to scene frames, rather than one key per source frame at a fixed FPS |
-| N6 a, b: faster sampling, linear interpolation | S | |
+| ~~Correct sequence timing~~ | S | Done in 1.0.1. Every sampled sequence has `SequenceLength == NumFrames / 30`, so source frames are 1/30 s apart (not `SequenceLength / (NumFrames − 1)`). Keys are resampled onto whole scene frames |
+| ~~N6 a, b: faster sampling, linear interpolation~~ | S | Done in 1.0.1 (`bisect`, `LINEAR` keys) |
 | AnimSet picker | M | Operator lists AnimSets/sequences in the package (with frame counts) and lets the user tick which to import, instead of a substring filter |
 | Push imported Actions to NLA (optional) | S | Makes a batch import browsable and blendable |
 | Dedicated character master material builder(s) | M | All 82 character MICs sampled in the audit go through the generic path. Cover skin, hair (alpha-tested, two-sided), eyes and armour tint masks |
@@ -164,8 +165,8 @@ These are bigger bets. Each needs a short spike before it's scheduled.
 
 ## 5. Suggested order
 
-1. 1.0.1 in full. N1 is data loss and should ship first.
-2. N4 (lights) and correct animation timing: small changes with visible results.
+1. ~~1.0.1 in full.~~ Done.
+2. N4 (lights): a small change with visible results.
 3. Character materials and the AnimSet picker (1.1).
 4. Game-free tests and CI (1.4), before the larger refactors below.
 5. Cross-import asset reuse (N3), the sub-level checklist (N5) and SFAR block reads (3.7).

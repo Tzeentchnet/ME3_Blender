@@ -160,21 +160,7 @@ def _actor_matrix(props: PropertyCollection) -> Tuple[float, ...]:
     return base_mat
 
 
-def _component_local_matrix(props: PropertyCollection) -> Optional[Tuple[float, ...]]:
-    trans = props.get("Translation")
-    rot = props.get("Rotation")
-    sc = props.get("Scale")
-    sc3 = props.get("Scale3D")
-    if trans is None and rot is None and sc is None and sc3 is None:
-        return None
-    t = trans if isinstance(trans, tuple) and len(trans) == 3 else (0.0, 0.0, 0.0)
-    r = rot if isinstance(rot, tuple) and len(rot) == 3 else (0, 0, 0)
-    s = float(sc) if isinstance(sc, (int, float)) else 1.0
-    s3 = sc3 if isinstance(sc3, tuple) and len(sc3) == 3 else (1.0, 1.0, 1.0)
-    return compose_ue3_matrix(t, r, s, s3)
-
-
-def _component_local_matrix_from_dict(props: Dict[str, object]) -> Optional[Tuple[float, ...]]:
+def _component_local_matrix(props: "PropertyCollection | Dict[str, object]") -> Optional[Tuple[float, ...]]:
     trans = props.get("Translation")
     rot = props.get("Rotation")
     sc = props.get("Scale")
@@ -280,32 +266,11 @@ def _resolve_component_props_with_archetype(
     return cprops, c_rem, merged
 
 
-def _resolve_material_overrides_scoped(
+def _resolve_material_overrides(
     pkg: ME3Package,
     mats: object,
     resolver: Optional[AssetResolver],
 ) -> List[Optional[Tuple[ME3Package, ExportEntry]]]:
-    if not isinstance(mats, list) or not mats:
-        return []
-    out: List[Optional[Tuple[ME3Package, ExportEntry]]] = []
-    for uid in mats:
-        if not isinstance(uid, int) or uid == 0:
-            out.append(None)
-            continue
-        res = resolver.resolve_object(pkg, uid) if resolver else ((pkg, pkg.get_export(uid)) if uid > 0 else None)
-        if res is not None and res[1] is not None:
-            out.append((res[0], res[1]))
-        else:
-            out.append(None)
-    return out
-
-
-def _resolve_material_overrides(
-    pkg: ME3Package,
-    cprops: PropertyCollection,
-    resolver: Optional[AssetResolver],
-) -> List[Optional[Tuple[ME3Package, ExportEntry]]]:
-    mats = cprops.get("Materials", [])
     if not isinstance(mats, list) or not mats:
         return []
     out: List[Optional[Tuple[ME3Package, ExportEntry]]] = []
@@ -536,7 +501,7 @@ def parse_level(
                     continue
                 comp_local = _component_local_matrix(cprops)
                 inst_l2w = mul_ue3_row_matrices(comp_local, l2w) if comp_local is not None else l2w
-                overrides = _resolve_material_overrides(pkg, cprops, resolver)
+                overrides = _resolve_material_overrides(pkg, cprops.get("Materials", []), resolver)
                 vcols = _parse_smc_override_vertex_colors(c_rem)
                 level_data.static_instances.append(
                     StaticMeshInstance(
@@ -660,11 +625,11 @@ def parse_level(
                     if m_res is None or m_res[1] is None or m_res[1].class_name != "StaticMesh":
                         continue
                     local_dict = {k: merged[k][1] for k in ("Translation", "Rotation", "Scale", "Scale3D") if k in merged}
-                    comp_local = _component_local_matrix_from_dict(local_dict)
+                    comp_local = _component_local_matrix(local_dict)
                     l2w = mul_ue3_row_matrices(comp_local, actor_mat) if comp_local is not None else actor_mat
                     mat_entry = merged.get("Materials")
                     overrides = (
-                        _resolve_material_overrides_scoped(mat_entry[0], mat_entry[1], resolver)
+                        _resolve_material_overrides(mat_entry[0], mat_entry[1], resolver)
                         if mat_entry is not None
                         else []
                     )
@@ -693,11 +658,11 @@ def parse_level(
                     if m_res is None:
                         continue
                     local_dict = {k: merged[k][1] for k in ("Translation", "Rotation", "Scale", "Scale3D") if k in merged}
-                    comp_local = _component_local_matrix_from_dict(local_dict)
+                    comp_local = _component_local_matrix(local_dict)
                     l2w = mul_ue3_row_matrices(comp_local, actor_mat) if comp_local is not None else actor_mat
                     mat_entry = merged.get("Materials")
                     overrides = (
-                        _resolve_material_overrides_scoped(mat_entry[0], mat_entry[1], resolver)
+                        _resolve_material_overrides(mat_entry[0], mat_entry[1], resolver)
                         if mat_entry is not None
                         else []
                     )

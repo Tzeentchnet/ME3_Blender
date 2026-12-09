@@ -11,6 +11,7 @@ from .ui.operators import (
     IMPORT_SCENE_OT_me3_models,
     ME3_OT_import_selected_level,
     ME3_OT_scan_install,
+    clear_resolver_cache,
 )
 from .ui.panels import (
     ME3LevelListItem,
@@ -67,3 +68,4 @@ def unregister():
         del bpy.types.Scene.me3_props
     for cls in reversed(_CLASSES):
         bpy.utils.unregister_class(cls)
+    clear_resolver_cache()

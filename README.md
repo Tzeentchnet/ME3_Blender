@@ -85,7 +85,9 @@ Each level becomes a collection, with one child collection per sub-level and a `
 
 > Character packages (`BioH_*`) also hold VFX meshes for powers (shockwaves, biotic spheres and similar) that would sit at the world origin on top of the character. With **Hide Effect Meshes** on (the default), a package's StaticMeshes go into a `<package>_EffectMeshes` collection that is excluded from the view layer whenever the package also contains SkeletalMeshes. Tick the collection's checkbox in the Outliner to show them.
 
-**Animations options:** *Sequence Filter*, *Max Sequences* (0 = all), *FPS* (default 30). Select the armature, or any mesh bound to it, before running the import. Each sequence becomes its own Action; the last one imported is left active. Switch between them in the Action Editor.
+**Animations options:** *Sequence Filter*, *Max Sequences* (0 = all), *Apply Rate Scale* (play each sequence at its in-game speed), *Fit Scene Frame Range*. Select the armature, or any mesh bound to it, before running the import. Each sequence becomes its own Action named `<AnimSet>.<Sequence>`, with its own frame range and a fake user so it is kept when you save. The last one imported is left active. Switch between them in the Action Editor.
+
+> ME3 animations are sampled at 30 fps. They are resampled to the scene's frame rate, which the import never changes. Set the scene to 30 fps first if you want one key per game frame.
 
 ### Typical character workflow
 
@@ -107,7 +109,6 @@ Each level becomes a collection, with one child collection per sub-level and a `
 - Morph targets and face morphs (`BioMorphFace`) are not applied.
 - Light intensities are rough conversions; expect to re-balance lighting.
 - **Large levels are big scenes.** A whole hub with all sub-levels (for example `BioP_Nor`: 111 sub-levels, 12k instances, ~600 materials) imports in about 8 seconds and 1.6 GB of RAM with default options, or 15 seconds and 2.3 GB with characters (Blender 5.2, 1024 px textures). Progress is shown in the status bar and the console. Textures are decoded only when first displayed, so switching to Material Preview or Rendered shading is where the remaining cost lands: Blender then compiles every material and uploads every texture. For big maps, inspect in Solid shading first, or import individual `BioA_*` sub-levels.
-- `RateScale` on animation sequences is ignored, so some animations play slower than in game.
 - Items that fail to import (a mesh, texture, material, actor or animation) are skipped so the rest of the import can finish. The import then shows a warning with the number of failures, and lists each one in the console (**Window → Toggle System Console**). Level imports also print one progress line per sub-level there.
 
 ## Testing
@@ -122,7 +123,11 @@ python tests\test_me3_parsers.py
 & "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" -b --factory-startup --python tests\test_blender_import.py
 ```
 
-Both scripts currently hard-code the game location (`I:\ARCHIVEPAGE\ME3`: `ME3_ROOT` in the parser test, and inline in the Blender test). Edit it to match your install. `test_blender_import.py` also saves a `.blend` at the end to the path in `out_blend`. Point that at a folder that exists on your machine.
+Both scripts read the game location from the `ME3_ROOT` environment variable (the folder that contains `BIOGame`) and skip when it is unset. `test_blender_import.py` saves and reloads a `.blend` in `ME3_TEST_OUT`, or in the system temp folder when that is unset.
+
+```powershell
+$env:ME3_ROOT = "D:\Games\Mass Effect 3"
+```
 
 ## Building the extension zip
 

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import bisect
 import json
+import math
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import bpy
@@ -14,60 +16,118 @@ from ..me3_io.skeletal_mesh import RefBone
 from .coords import ue3_quat_to_blender, ue3_vec_to_blender
 
 
-def _interp_pos_at_frame(pos_keys: List[Tuple[int, Tuple[float, float, float]]], frame: int) -> Tuple[float, float, float]:
-    if not pos_keys:
-        return (0.0, 0.0, 0.0)
-    if len(pos_keys) == 1 or frame <= pos_keys[0][0]:
-        return pos_keys[0][1]
-    if frame >= pos_keys[-1][0]:
-        return pos_keys[-1][1]
-    for i in range(len(pos_keys) - 1):
-        f0, v0 = pos_keys[i]
-        f1, v1 = pos_keys[i + 1]
-        if f0 <= frame <= f1:
-            if f1 == f0:
-                return v0
-            t = (frame - f0) / (f1 - f0)
-            return (
-                v0[0] + (v1[0] - v0[0]) * t,
-                v0[1] + (v1[1] - v0[1]) * t,
-                v0[2] + (v1[2] - v0[2]) * t,
-            )
-    return pos_keys[-1][1]
+# ME3 samples animations at 30 fps: SequenceLength == NumFrames / 30 for every sequence.
+SOURCE_FPS = 30.0
+
+_LINEAR = 1  # FCurve keyframe interpolation enum value for 'LINEAR'
 
 
-def _interp_rot_at_frame(rot_keys: List[Tuple[int, Tuple[float, float, float, float]]], frame: int) -> Tuple[float, float, float, float]:
-    if not rot_keys:
-        return (0.0, 0.0, 0.0, 1.0)
-    if len(rot_keys) == 1 or frame <= rot_keys[0][0]:
-        return rot_keys[0][1]
-    if frame >= rot_keys[-1][0]:
-        return rot_keys[-1][1]
-    for i in range(len(rot_keys) - 1):
-        f0, q0 = rot_keys[i]
-        f1, q1 = rot_keys[i + 1]
-        if f0 <= frame <= f1:
-            if f1 == f0:
-                return q0
-            t = (frame - f0) / (f1 - f0)
-            mq0 = mathutils.Quaternion((q0[3], q0[0], q0[1], q0[2]))
-            mq1 = mathutils.Quaternion((q1[3], q1[0], q1[1], q1[2]))
-            if mq0.dot(mq1) < 0.0:
-                mq1 = -mq1
-            mq = mq0.slerp(mq1, t)
-            return (mq.x, mq.y, mq.z, mq.w)
-    return rot_keys[-1][1]
+def _bracket(times: List[float], t: float) -> Tuple[int, int, float]:
+    """Return (i0, i1, alpha) so the value at source frame t lerps keys i0 -> i1 by alpha."""
+    last = len(times) - 1
+    if last == 0 or t <= times[0]:
+        return 0, 0, 0.0
+    if t >= times[last]:
+        return last, last, 0.0
+    i = bisect.bisect_right(times, t) - 1
+    t0, t1 = times[i], times[i + 1]
+    return i, i + 1, ((t - t0) / (t1 - t0)) if t1 > t0 else 0.0
+
+
+def _sample_positions(
+    keys: List[Tuple[float, Tuple[float, float, float]]], src_frames: Sequence[float]
+) -> List[Tuple[float, float, float]]:
+    times = [k[0] for k in keys]
+    out = []
+    for t in src_frames:
+        i0, i1, a = _bracket(times, t)
+        v0 = keys[i0][1]
+        if i0 == i1:
+            out.append(v0)
+            continue
+        v1 = keys[i1][1]
+        out.append((v0[0] + (v1[0] - v0[0]) * a, v0[1] + (v1[1] - v0[1]) * a, v0[2] + (v1[2] - v0[2]) * a))
+    return out
+
+
+def _sample_rotations(
+    keys: List[Tuple[float, Tuple[float, float, float, float]]], src_frames: Sequence[float]
+) -> List[Tuple[float, float, float, float]]:
+    """Slerp UE3 (x, y, z, w) rotation keys at each source frame position."""
+    times = [k[0] for k in keys]
+    quats = [mathutils.Quaternion((q[3], q[0], q[1], q[2])) for _t, q in keys]
+    out = []
+    for t in src_frames:
+        i0, i1, a = _bracket(times, t)
+        if i0 == i1:
+            out.append(keys[i0][1])
+            continue
+        q0, q1 = quats[i0], quats[i1]
+        if q0.dot(q1) < 0.0:
+            q1 = -q1
+        mq = q0.slerp(q1, a)
+        out.append((mq.x, mq.y, mq.z, mq.w))
+    return out
+
+
+def sequence_timing(
+    seq: AnimSequenceData, scene_fps: float, apply_rate_scale: bool = True
+) -> Tuple[List[float], float]:
+    """Map scene frames to source frames for `seq`.
+
+    Returns (src_frames, duration) where src_frames[k] is the source-frame position shown at
+    scene frame k, and duration is the length in scene frames from the first to the last key,
+    after RateScale.
+    """
+    last_src = max(0, seq.num_frames - 1)
+    src_fps = (seq.num_frames / seq.length) if seq.length > 1e-6 and seq.num_frames > 0 else SOURCE_FPS
+    rate = seq.rate_scale if apply_rate_scale and seq.rate_scale > 1e-6 else 1.0
+    # source frames advanced per scene frame
+    step = src_fps * rate / scene_fps
+    duration = last_src / step if step > 0 else 0.0
+    count = int(math.ceil(duration - 1e-4)) + 1
+    return [min(k * step, float(last_src)) for k in range(count)], duration
+
+
+def action_name(seq: AnimSequenceData, anim_set_name: str = "") -> str:
+    sname = seq.sequence_name or seq.name
+    return f"{anim_set_name}.{sname}" if anim_set_name else sname
 
 
 def build_action_on_armature(
     seq: AnimSequenceData,
     arm_obj: bpy.types.Object,
     ref_bones: Optional[List[RefBone]] = None,
-    fps: int = 30,
+    fps: Optional[float] = None,
     use_translation_bones: Optional[Sequence[str]] = None,
+    anim_set_name: str = "",
+    apply_rate_scale: bool = True,
+    frame_start: float = 0.0,
+    set_scene_range: bool = False,
 ) -> bpy.types.Action:
-    """Create a Blender 5.2 Layered Action on `arm_obj` from an ME3 AnimSequence."""
-    action = bpy.data.actions.new(name=seq.sequence_name or seq.name)
+    """Create a Blender 5.2 Layered Action on `arm_obj` from an ME3 AnimSequence.
+
+    Keys are placed on whole scene frames starting at `frame_start`, resampled from the
+    30 fps source at `fps` (default: the scene frame rate) and sped up by the sequence's
+    RateScale unless `apply_rate_scale` is off. The Action gets a fake user so it survives
+    saving after another Action is assigned, and its own frame range. With `set_scene_range`
+    the scene's frame range is set to the Action's; the scene frame rate is never changed.
+    """
+    scene = bpy.context.scene
+    if fps is None:
+        fps = (scene.render.fps / scene.render.fps_base) if scene else SOURCE_FPS
+    src_frames, duration = sequence_timing(seq, float(fps), apply_rate_scale)
+    num_keys = len(src_frames)
+
+    action = bpy.data.actions.new(name=action_name(seq, anim_set_name))
+    action.use_fake_user = True
+    action.use_frame_range = True
+    action.frame_start = frame_start
+    action.frame_end = frame_start + max(1.0, duration)
+    action["me3_anim_set"] = anim_set_name
+    action["me3_sequence"] = seq.sequence_name or seq.name
+    action["me3_rate_scale"] = float(seq.rate_scale)
+    action["me3_sequence_length"] = float(seq.length)
     slot = action.slots.new("OBJECT", arm_obj.name)
     layer = action.layers.new("Base")
     strip = layer.strips.new(type="KEYFRAME")
@@ -127,8 +187,7 @@ def build_action_on_armature(
 
     use_trans_set = set(use_translation_bones) if use_translation_bones is not None else None
 
-    num_frames = max(1, seq.num_frames)
-    frames = list(range(num_frames))
+    key_frames = [frame_start + k for k in range(num_keys)]
 
     pose_bones = arm_obj.pose.bones
     for tr_idx, tr in enumerate(seq.tracks):
@@ -147,26 +206,25 @@ def build_action_on_armature(
         is_root = bone_index_map.get(tr.bone_name, tr_idx) == 0
         allow_trans = bool(tr.pos_keys) and (use_trans_set is None or is_root or tr.bone_name in use_trans_set)
 
-        # Sample every frame and convert UE3 local bone transform into Blender PoseBone delta
+        # Sample at each scene frame and convert UE3 local bone transform into a PoseBone delta
+        pos_samples = _sample_positions(tr.pos_keys, src_frames) if allow_trans else None
+        rot_samples_ue = _sample_rotations(tr.rot_keys, src_frames) if tr.rot_keys else None
+        rest_p = ue_rest_mat.to_translation()
+        rest_q = ue_rest_mat.to_quaternion()
+
         loc_samples: List[Tuple[float, float, float]] = []
         rot_samples: List[Tuple[float, float, float, float]] = []
-
         prev_q: Optional[mathutils.Quaternion] = None
-        for f in frames:
-            if allow_trans:
-                p_ue = _interp_pos_at_frame(tr.pos_keys, f)
-                p_bl = ue3_vec_to_blender(p_ue)
-            else:
-                p_bl = ue_rest_mat.to_translation()
-
-            if tr.rot_keys:
-                q_raw = _interp_rot_at_frame(tr.rot_keys, f)
+        for k in range(num_keys):
+            p_bl = ue3_vec_to_blender(pos_samples[k]) if pos_samples is not None else rest_p
+            if rot_samples_ue is not None:
+                q_raw = rot_samples_ue[k]
                 # ME3 AnimSequence stores non-root rotations conjugated relative to RefSkeleton
                 if not is_root:
                     q_raw = (-q_raw[0], -q_raw[1], -q_raw[2], q_raw[3])
                 q_bl = ue3_quat_to_blender(q_raw)
             else:
-                q_bl = ue_rest_mat.to_quaternion()
+                q_bl = rest_q
 
             anim_local = mathutils.Matrix.Translation(p_bl) @ q_bl.to_matrix().to_4x4()
             pose_mat = d_inv @ ue_rest_inv @ anim_local @ d_mat
@@ -182,34 +240,25 @@ def build_action_on_armature(
             rot_samples.append((pq.w, pq.x, pq.y, pq.z))
 
         base_path = f'pose.bones["{pb.name}"]'
-        for axis in range(3):
-            fc = bag.fcurves.new(data_path=f"{base_path}.location", index=axis)
-            fc.keyframe_points.add(num_frames)
-            co_flat: List[float] = []
-            for f_i, val in enumerate(loc_samples):
-                co_flat.append(float(f_i))
-                co_flat.append(val[axis])
-            fc.keyframe_points.foreach_set("co", co_flat)
-            fc.update()
-
-        for axis in range(4):
-            fc = bag.fcurves.new(data_path=f"{base_path}.rotation_quaternion", index=axis)
-            fc.keyframe_points.add(num_frames)
-            co_flat = []
-            for f_i, val in enumerate(rot_samples):
-                co_flat.append(float(f_i))
-                co_flat.append(val[axis])
-            fc.keyframe_points.foreach_set("co", co_flat)
-            fc.update()
+        for prop, samples, width in (("location", loc_samples, 3), ("rotation_quaternion", rot_samples, 4)):
+            for axis in range(width):
+                fc = bag.fcurves.new(data_path=f"{base_path}.{prop}", index=axis)
+                fc.keyframe_points.add(num_keys)
+                co_flat: List[float] = []
+                for f_val, val in zip(key_frames, samples):
+                    co_flat.append(float(f_val))
+                    co_flat.append(val[axis])
+                fc.keyframe_points.foreach_set("co", co_flat)
+                fc.keyframe_points.foreach_set("interpolation", [_LINEAR] * num_keys)
+                fc.update()
 
     if arm_obj.animation_data is None:
         arm_obj.animation_data_create()
     arm_obj.animation_data.action = action
     arm_obj.animation_data.action_slot = slot
 
-    if bpy.context.scene:
-        bpy.context.scene.render.fps = fps
-        bpy.context.scene.frame_start = 0
-        bpy.context.scene.frame_end = max(0, num_frames - 1)
+    if set_scene_range and scene:
+        scene.frame_start = int(action.frame_start)
+        scene.frame_end = int(math.ceil(action.frame_end))
 
     return action

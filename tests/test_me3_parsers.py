@@ -1,4 +1,8 @@
-"""Standalone verification tests for ME3 parsers against I:\\ARCHIVEPAGE\\ME3."""
+"""Standalone verification tests for the ME3 parsers against a real game install.
+
+Set ME3_ROOT to the Mass Effect 3 folder (the one containing BIOGame); the tests are
+skipped when it is unset.
+"""
 
 import math
 import os
@@ -21,7 +25,7 @@ from me3_io.skeletal_mesh import parse_skeletal_mesh, resolve_skeletal_mesh_pare
 from me3_io.static_mesh import parse_static_mesh
 from me3_io.texture import parse_texture2d
 
-ME3_ROOT = r"I:\ARCHIVEPAGE\ME3"
+ME3_ROOT = os.environ.get("ME3_ROOT", "")
 
 
 def run_all() -> None:
@@ -226,4 +230,7 @@ def run_all() -> None:
 
 
 if __name__ == "__main__":
-    run_all()
+    if not ME3_ROOT or not os.path.isdir(ME3_ROOT):
+        print("[SKIP] Set ME3_ROOT to a Mass Effect 3 install (the folder containing BIOGame) to run these tests.")
+    else:
+        run_all()

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import struct
 from dataclasses import dataclass
 from typing import Optional, Tuple
@@ -201,19 +200,3 @@ def decompress_ue3_blocks(raw: bytes) -> bytes:
         out[pos:pos + bu] = dec
         pos += bu
     return bytes(out)
-
-
-def unpack_packed_normal(val: int) -> Tuple[float, float, float]:
-    """Decode UE3 FPackedNormal (uint32 XYZW signed byte [-128..127] -> [-1..1])."""
-    x = ((val & 0xFF) ^ 0x80) - 128 if (val & 0x80) else (val & 0xFF)
-    y = (((val >> 8) & 0xFF) ^ 0x80) - 128 if ((val >> 8) & 0x80) else ((val >> 8) & 0xFF)
-    z = (((val >> 16) & 0xFF) ^ 0x80) - 128 if ((val >> 16) & 0x80) else ((val >> 16) & 0xFF)
-    # Wait: in UE3 FPackedNormal stores (byte)(val * 127.5 + 127.5) or signed?
-    # Let's provide exact UE3 mapping: UE3 uses Bias 127.5: (b / 127.5) - 1.0!
-    bx = (val & 0xFF) / 127.5 - 1.0
-    by = ((val >> 8) & 0xFF) / 127.5 - 1.0
-    bz = ((val >> 16) & 0xFF) / 127.5 - 1.0
-    length = math.sqrt(bx * bx + by * by + bz * bz)
-    if length > 1e-6:
-        return (bx / length, by / length, bz / length)
-    return (0.0, 0.0, 1.0)

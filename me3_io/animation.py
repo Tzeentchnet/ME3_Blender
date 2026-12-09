@@ -16,9 +16,9 @@ from .properties import parse_export_properties
 @dataclass(slots=True)
 class BoneTrack:
     bone_name: str
-    # Each key is (frame_idx, (x, y, z)) or (frame_idx, (x, y, z, w))
-    pos_keys: List[Tuple[int, Tuple[float, float, float]]]
-    rot_keys: List[Tuple[int, Tuple[float, float, float, float]]]
+    # Each key is (source_frame, (x, y, z)) or (source_frame, (x, y, z, w)); source frames are 1/30 s apart
+    pos_keys: List[Tuple[float, Tuple[float, float, float]]]
+    rot_keys: List[Tuple[float, Tuple[float, float, float, float]]]
 
 
 @dataclass(slots=True)
@@ -49,6 +49,16 @@ def _read_key_times(bs: bytes, pos: int, num_keys: int, num_frames: int) -> List
     if num_frames > 255:
         return list(struct.unpack_from(f"<{num_keys}H", bs, pos))
     return list(bs[pos:pos + num_keys])
+
+
+def _uniform_key_times(num_keys: int, num_frames: int) -> List[float]:
+    """Evenly spaced keys span the whole sequence: key k sits at source frame k * (F-1) / (K-1)."""
+    if num_keys <= 1:
+        return [0.0] * num_keys
+    if num_keys == num_frames or num_frames <= 1:
+        return [float(k) for k in range(num_keys)]
+    step = (num_frames - 1) / (num_keys - 1)
+    return [k * step for k in range(num_keys)]
 
 
 def _finish_quat_now(x: float, y: float, z: float) -> Tuple[float, float, float, float]:
@@ -115,7 +125,7 @@ def _decode_trans_track(
     num_frames: int,
     fmt: str,
     var_times: bool,
-) -> List[Tuple[int, Tuple[float, float, float]]]:
+) -> List[Tuple[float, Tuple[float, float, float]]]:
     if num_keys <= 0 or off < 0 or off >= len(bs):
         return []
     pos = off
@@ -143,10 +153,8 @@ def _decode_trans_track(
     if var_times and num_keys > 1:
         pos = _align4(pos)
         times = _read_key_times(bs, pos, num_keys, num_frames)
-    elif num_keys == 1:
-        times = [0]
     else:
-        times = list(range(num_keys))
+        times = _uniform_key_times(num_keys, num_frames)
 
     return list(zip(times, vals))
 
@@ -158,7 +166,7 @@ def _decode_rot_track(
     num_frames: int,
     fmt: str,
     var_times: bool,
-) -> List[Tuple[int, Tuple[float, float, float, float]]]:
+) -> List[Tuple[float, Tuple[float, float, float, float]]]:
     if num_keys <= 0 or off < 0 or off >= len(bs):
         return []
     pos = off
@@ -217,10 +225,8 @@ def _decode_rot_track(
     if var_times and num_keys > 1:
         pos = _align4(pos)
         times = _read_key_times(bs, pos, num_keys, num_frames)
-    elif num_keys == 1:
-        times = [0]
     else:
-        times = list(range(num_keys))
+        times = _uniform_key_times(num_keys, num_frames)
 
     return list(zip(times, vals))
 

@@ -42,33 +42,19 @@ def ue3_vec_to_blender(v: Tuple[float, float, float]) -> mathutils.Vector:
 
 
 def ue3_quat_to_blender(q: Tuple[float, float, float, float]) -> mathutils.Quaternion:
-    """Convert UE3 quaternion (x, y, z, w) under Y-flip reflection S = diag(1, -1, 1)."""
-    # Reflecting across Y negates X and Z rotation axes (since handedness flips too, wait:
-    # reflection by diag(1,-1,1): M' = S M S preserves det=+1 for proper rotation!
-    # Under S = diag(1,-1,1), rotation axis (ax, ay, az) and angle theta:
-    # (S R S) reverses handedness of cross product, so axis becomes (-ax, ay, -az) for angle,
-    # Wait: let's check explicitly via matrix conjugation S * R(q) * S!
-    # R(q) column-vector: for q=(x,y,z,w), M = [[1-2(y^2+z^2), 2(xy-zw), 2(xz+yw)], ...]
-    # Conjugating by diag(1,-1,1) negates entries (0,1), (1,0), (1,2), (2,1),
-    # which corresponds to negating x and z in (x, y, z, w) -> (-x, y, -z, w) OR (x, -y, z, -w)!
-    # Let's check: negating (x, z) negates xy, xz? No: xy->(-x)y=-xy, zw->(-z)w=-zw -> (0,1) negated!
-    # xz->(-x)(-z)=+xz, yw->+yw -> (0,2) UNCHANGED!
-    # yz->y(-z)=-yz, xw->(-x)w=-xw -> (1,2) negated!
-    # EXACTLY (-x, y, -z, w)!)
+    """Convert a UE3 quaternion (x, y, z, w) to Blender under the Y-flip S = diag(1, -1, 1).
+
+    S @ R(q) @ S negates the matrix entries (0,1), (1,0), (1,2) and (2,1), which is the
+    rotation of (-x, y, -z, w).
+    """
     x, y, z, w = q
     return mathutils.Quaternion((w, -x, y, -z)).normalized()
 
 
 def ue3_matrix_to_blender(m_row: Sequence[float]) -> mathutils.Matrix:
     """Convert 16-float UE3 row-major matrix (cm, LH) to Blender 4x4 column-vector Matrix (m, RH)."""
-    # UE3 row-major M_row: column-vector form is M_col = M_row.T
-    # Conjugated by S = diag(1, -1, 1, 1): S @ M_col @ S
-    # Row/Col signs for S @ M_col @ S:
-    #   [ +  -  +  + ]
-    #   [ -  +  -  - ]
-    #   [ +  -  +  + ]
-    #   [ +  -  +  + ]
-    # Plus scale translation column (m_row[12..14]) by 0.01.
+    # Transpose the row-major UE3 matrix to column-vector form, conjugate by
+    # S = diag(1, -1, 1, 1) (the sign pattern below), and scale translation cm -> m.
     return mathutils.Matrix((
         ( m_row[0], -m_row[4],  m_row[8],  m_row[12] * UE3_TO_BLENDER_SCALE),
         (-m_row[1],  m_row[5], -m_row[9], -m_row[13] * UE3_TO_BLENDER_SCALE),

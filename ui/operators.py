@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import traceback
 from typing import Optional
@@ -13,7 +14,7 @@ from bpy_extras.io_utils import ImportHelper
 from ..blender_import.anim_builder import build_action_on_armature
 from ..blender_import.level_builder import LevelImportOptions, import_level_package
 from ..blender_import.material_builder import MaterialBuilder
-from ..blender_import.mesh_builder import MeshBuilder
+from ..blender_import.mesh_builder import EmptyMeshError, MeshBuilder
 from ..me3_io.animation import parse_anim_set
 from ..me3_io.asset_resolver import AssetResolver
 from ..me3_io.diagnostics import IssueLog, note_issue
@@ -82,6 +83,11 @@ def get_resolver(me3_root: str) -> AssetResolver:
     return res
 
 
+def clear_resolver_cache() -> None:
+    """Drop cached resolvers and the packages they hold (called on unregister)."""
+    _RESOLVER_CACHE.clear()
+
+
 def _find_layer_collection(
     layer_col: bpy.types.LayerCollection, col: bpy.types.Collection
 ) -> Optional[bpy.types.LayerCollection]:
@@ -103,7 +109,7 @@ TEX_SIZE_ITEMS = (
     ("512", "512 px (Fast)", "Cap imported textures at 512 px"),
     ("1024", "1024 px (Balanced)", "Cap imported textures at 1024 px"),
     ("2048", "2048 px (High)", "Cap imported textures at 2048 px"),
-    ("4096", "Full Resolution", "Import the highest available mip"),
+    ("4096", "4096 px (Max)", "Cap imported textures at 4096 px"),
 )
 
 
@@ -388,6 +394,8 @@ class IMPORT_SCENE_OT_me3_models(bpy.types.Operator, ImportHelper):
                 )
                 built_armatures[exp.uindex] = arm_obj
                 count += 1
+            except EmptyMeshError:
+                continue
             except Exception as ex:
                 note_issue(resolver, "skeletal mesh", f"{pkg.name}.{exp.object_name}", ex)
         return count
@@ -404,7 +412,16 @@ class IMPORT_SCENE_OT_me3_animset(bpy.types.Operator, ImportHelper):
 
     name_filter: StringProperty(name="Sequence Filter", default="")
     max_sequences: IntProperty(name="Max Sequences (0=all)", default=0, min=0)
-    fps: IntProperty(name="FPS", default=30, min=1, max=120)
+    apply_rate_scale: BoolProperty(
+        name="Apply Rate Scale",
+        description="Play each sequence at its in-game speed (RateScale). Off keeps the raw 30 fps timing",
+        default=True,
+    )
+    fit_scene_range: BoolProperty(
+        name="Fit Scene Frame Range",
+        description="Set the scene's frame range to the last imported Action. The scene frame rate is never changed",
+        default=True,
+    )
 
     def execute(self, context):
         return _run_guarded(self, f"Importing {os.path.basename(self.filepath)}", lambda: self._import(context))
@@ -426,6 +443,7 @@ class IMPORT_SCENE_OT_me3_animset(bpy.types.Operator, ImportHelper):
 
         filt = self.name_filter.strip().lower()
         imported = 0
+        last_action = None
         limit = self.max_sequences
         with resolver.collect_issues() as issues:
             for exp in pkg.find_exports_by_class("AnimSet"):
@@ -441,11 +459,12 @@ class IMPORT_SCENE_OT_me3_animset(bpy.types.Operator, ImportHelper):
                     if filt and filt not in sname.lower():
                         continue
                     try:
-                        build_action_on_armature(
+                        last_action = build_action_on_armature(
                             seq,
                             arm_obj,
-                            fps=self.fps,
                             use_translation_bones=aset.use_translation_bones,
+                            anim_set_name=aset.name,
+                            apply_rate_scale=self.apply_rate_scale,
                         )
                     except Exception as ex:
                         note_issue(resolver, "animation", f"{exp.object_name}.{sname}", ex)
@@ -453,6 +472,10 @@ class IMPORT_SCENE_OT_me3_animset(bpy.types.Operator, ImportHelper):
                     imported += 1
                     if limit > 0 and imported >= limit:
                         break
+
+        if last_action is not None and self.fit_scene_range:
+            context.scene.frame_start = int(last_action.frame_range[0])
+            context.scene.frame_end = int(math.ceil(last_action.frame_range[1]))
 
         issues.print_report(f"{pkg.name} animation import")
         _report_result(self, f"Imported {imported} animation actions onto {arm_obj.name}", issues)

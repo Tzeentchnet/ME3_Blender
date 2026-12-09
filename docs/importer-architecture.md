@@ -143,14 +143,16 @@ UE3 uses a **left-handed Z-up centimeter** coordinate system; Blender uses a **r
 
 1. Reconstructs UE3 rest-pose local (`ue_rest_mat`) and world (`ue_world_mats`) transforms in Blender space from `ref_bones` or `arm_obj["me3_ref_bones_json"]`.
 2. Computes the per-bone EditBone-to-UE3 coordinate conversion matrix $D = M_{\text{UE world}}^{-1} \, M_{\text{bone local}}$.
-3. For each `BoneTrack` matching a `PoseBone` (switching `rotation_mode = "QUATERNION"`):
-   - Interpolates translation (linear) and rotation (shortest-path slerp) at every integer frame `0..num_frames - 1`.
+3. Maps scene frames to source frames with `sequence_timing`: ME3 sequences are sampled at 30 fps (`SequenceLength == NumFrames / 30`), so scene frame `k` shows source frame `k * 30 * RateScale / scene_fps`, clamped to the last key. `apply_rate_scale=False` ignores `RateScale`; `fps` defaults to the scene frame rate.
+4. For each `BoneTrack` matching a `PoseBone` (switching `rotation_mode = "QUATERNION"`):
+   - Interpolates translation (linear) and rotation (shortest-path slerp) at each of those source positions, finding the bracketing keys with `bisect`.
    - Applies translation keys only when `use_translation_bones` is `None`, the bone is root (`index == 0`), or the bone is listed in `use_translation_bones`.
    - Conjugates non-root raw UE3 quaternions `(-x, -y, -z, w)` before `ue3_quat_to_blender` (matching ME3's conjugated `AnimSequence` storage relative to `RefSkeleton`).
    - Converts the animated local transform into a Blender `PoseBone` delta:
      $$M_{\text{pose}} = D^{-1} \, M_{\text{UE rest}}^{-1} \, M_{\text{anim local}} \, D$$
-   - Enforces frame-to-frame quaternion hemisphere continuity (`pq.dot(prev_q) < 0 -> -pq`) and writes `.location` (3 F-Curves) and `.rotation_quaternion` (4 F-Curves) via `keyframe_points.foreach_set("co", ...)`.
-4. Assigns `arm_obj.animation_data.action` and `action_slot`, and sets scene FPS and `[0, num_frames - 1]` frame range.
+   - Enforces frame-to-frame quaternion hemisphere continuity (`pq.dot(prev_q) < 0 -> -pq`) and writes `.location` (3 F-Curves) and `.rotation_quaternion` (4 F-Curves) on whole scene frames via `keyframe_points.foreach_set("co", ...)`, with `LINEAR` interpolation.
+5. Names the Action `<AnimSet>.<SequenceName>` (`action_name`), sets `use_fake_user` so Actions that are not assigned survive saving, sets its own frame range (`use_frame_range`), and stores `me3_anim_set`, `me3_sequence`, `me3_rate_scale` and `me3_sequence_length` custom properties.
+6. Assigns `arm_obj.animation_data.action` and `action_slot`. The scene frame rate is never changed; `set_scene_range=True` sets the scene frame range to the Action's.
 
 ### 3.5 `level_builder` ([`blender_import/level_builder.py`](../blender_import/level_builder.py))
 
@@ -171,7 +173,7 @@ UE3 uses a **left-handed Z-up centimeter** coordinate system; Blender uses a **r
 
 ### 4.1 Operators ([`ui/operators.py`](../ui/operators.py))
 
-`get_me3_root` resolves the ME3 directory in order: `context.scene.me3_props.me3_root` -> `ME3AddonPreferences.me3_root` -> `detect_me3_root()` (standard Steam/Origin/EA App folders) -> `""`. Scan and sidebar import report an error when it is empty. Resolved `AssetResolver` instances are cached in `_RESOLVER_CACHE` by normalized path. `TEX_SIZE_ITEMS` provides `"512"`, `"1024"`, `"2048"`, and `"4096"` (Full Resolution).
+`get_me3_root` resolves the ME3 directory in order: `context.scene.me3_props.me3_root` -> `ME3AddonPreferences.me3_root` -> `detect_me3_root()` (standard Steam/Origin/EA App folders) -> `""`. Scan and sidebar import report an error when it is empty. Resolved `AssetResolver` instances are cached in `_RESOLVER_CACHE` by normalized path; `clear_resolver_cache()` empties it on unregister. `TEX_SIZE_ITEMS` provides `"512"`, `"1024"`, `"2048"`, and `"4096"`.
 
 | `bl_idname` | Label | Behavior |
 | --- | --- | --- |
@@ -179,7 +181,7 @@ UE3 uses a **left-handed Z-up centimeter** coordinate system; Blender uses a **r
 | `me3.import_selected_level` | Import Selected Level | Imports the active item from `level_items` using `scene.me3_props` toggles via `import_level_package`. |
 | `import_scene.me3_level` | Import Mass Effect 3 Level (.pcc) | File-browser importer (`ImportHelper`) calling `import_level_package` on a chosen `.pcc`. |
 | `import_scene.me3_models` | Import Mass Effect 3 Models (.pcc) | Imports `StaticMesh` and `SkeletalMesh` exports into `<pkg>_Models` (with `name_filter` and `link_attachments` topological parent-armature linking via `resolve_skeletal_mesh_parents`). |
-| `import_scene.me3_animset` | Import Mass Effect 3 Animations (.pcc) | Imports `AnimSet` sequences onto the active `ARMATURE` (or the parent armature found via `active_object.find_armature()` if a `MESH` is active), supporting `name_filter`, `max_sequences`, and `fps`. |
+| `import_scene.me3_animset` | Import Mass Effect 3 Animations (.pcc) | Imports `AnimSet` sequences onto the active `ARMATURE` (or the parent armature found via `active_object.find_armature()` if a `MESH` is active), supporting `name_filter`, `max_sequences`, `apply_rate_scale`, and `fit_scene_range` (sets the scene frame range to the last imported Action). |
 
 ### 4.2 View3D Panel & Scene Properties ([`ui/panels.py`](../ui/panels.py))
 

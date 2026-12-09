@@ -16,7 +16,7 @@ from ..me3_io.package import ME3Package
 
 from .coords import UE3_TO_BLENDER_SCALE, ue3_matrix_to_blender
 from .material_builder import MaterialBuilder
-from .mesh_builder import MeshBuilder
+from .mesh_builder import EmptyMeshError, MeshBuilder
 
 
 @dataclass(slots=True)
@@ -154,6 +154,8 @@ def _import_single_level_data(
                     comp_armatures[s_inst.component_uid] = arm_obj
                 _apply_material_overrides(mesh_obj, s_inst.material_overrides, mat_builder)
                 stats.skeletal_instances += 1
+            except EmptyMeshError:
+                continue
             except Exception as ex:
                 note_issue(mesh_builder.resolver, "skeletal mesh", f"{s_inst.mesh_pkg.name}.{s_inst.mesh_export.object_name}", ex)
 
