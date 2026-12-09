@@ -72,6 +72,38 @@ def run_blender_tests() -> None:
     assert len(bpy.context.scene.me3_props.level_items) > 100
     print(f"[PASS] Operator me3.scan_install populated {len(bpy.context.scene.me3_props.level_items)} levels")
 
+    # 2b. Selecting a BioP level lists its streaming sub-levels; only ticked ones are imported
+    props = bpy.context.scene.me3_props
+    names = [it.name for it in props.level_items]
+    assert "BioP_Cat002" in names, "level list should show file names, not lower-cased keys"
+    props.active_level_index = names.index("BioP_Cat002")
+    subs = props.sublevel_items
+    assert props.sublevel_parent == "biop_cat002" and len(subs) > 5, (props.sublevel_parent, len(subs))
+    assert all("_LOC_" not in s.name.upper() and not s.name.lower().startswith("bios_") for s in subs)
+    assert any(s.name.startswith("BioD_") for s in subs) and all(s.selected == s.found for s in subs)
+    props.include_design_levels = False
+    bpy.ops.me3.list_sublevels()
+    assert not any(s.selected for s in subs if s.name.lower().startswith("biod_"))
+    bpy.ops.me3.select_sublevels(action="NONE")
+    assert not any(s.selected for s in subs)
+    picked = [s.name for s in subs if s.found and s.name.startswith("BioA_")][:2]
+    for s in subs:
+        s.selected = s.name in picked
+    props.import_materials = False
+    props.import_skeletal_meshes = False
+    props.import_lights = False
+    assert bpy.ops.me3.import_selected_level() == {"FINISHED"}
+    root_col = bpy.data.collections["BioP_Cat002"]
+    assert sorted(c.name for c in root_col.children) == sorted(picked), [c.name for c in root_col.children]
+    for col in [root_col, *root_col.children_recursive]:
+        for obj in list(col.objects):
+            bpy.data.objects.remove(obj)
+    for col in [*root_col.children_recursive, root_col]:
+        bpy.data.collections.remove(col)
+    props.include_design_levels = True
+    props.import_materials = props.import_skeletal_meshes = props.import_lights = True
+    print(f"[PASS] Sub-level checklist: {len(subs)} listed for BioP_Cat002, imported only {picked}")
+
     # 3. Test StaticMesh + Material + TFC Texture import
     shuttle = resolver.get_package("BioA_Cat002_050Shuttle")
     sm_exp = shuttle.find_exports_by_class("StaticMesh")[0]

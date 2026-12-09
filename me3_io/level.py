@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+from typing import Collection, Dict, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
 
@@ -423,6 +423,37 @@ def parse_streaming_levels(pkg: ME3Package) -> List[StreamingLevelRef]:
                         off = (0.0, 0.0, 0.0)
                     refs.append(StreamingLevelRef(package_name=pname_str, offset=off))
     return refs
+
+
+def select_streaming_levels(
+    refs: Sequence[StreamingLevelRef],
+    root_name: str,
+    include_design_levels: bool = True,
+    only: Optional[Collection[str]] = None,
+    max_levels: int = 0,
+) -> List[StreamingLevelRef]:
+    """The streaming levels a level import loads, in World order.
+
+    Leaves out the root itself, repeats, localisation (`_LOC_`) and BioS_* levels. `only`
+    (lower-case package names) keeps just the ticked levels; without it, BioD_* levels
+    follow `include_design_levels`. `max_levels` caps the list before filtering (0 = all).
+    """
+    if max_levels > 0:
+        refs = refs[:max_levels]
+    visited = {root_name.lower()}
+    out: List[StreamingLevelRef] = []
+    for sref in refs:
+        low = sref.package_name.lower()
+        if low in visited or "_loc_" in low or low.startswith("bios_"):
+            continue
+        visited.add(low)
+        if only is not None:
+            if low not in only:
+                continue
+        elif not include_design_levels and low.startswith("biod_"):
+            continue
+        out.append(sref)
+    return out
 
 
 def _is_character_mesh(

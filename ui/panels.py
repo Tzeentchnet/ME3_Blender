@@ -5,7 +5,7 @@ from __future__ import annotations
 import bpy
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
-from .operators import IGNORE_CHARACTERS_DESC, PUSH_TO_NLA_DESC, TEX_SIZE_ITEMS
+from .operators import IGNORE_CHARACTERS_DESC, PUSH_TO_NLA_DESC, TEX_SIZE_ITEMS, refresh_sublevel_list
 
 
 def anim_item_shown(item, text: str) -> bool:
@@ -16,6 +16,17 @@ def anim_item_shown(item, text: str) -> bool:
 class ME3LevelListItem(bpy.types.PropertyGroup):
     name: StringProperty(name="Package")
     kind: StringProperty(name="Type")
+
+
+class ME3SubLevelItem(bpy.types.PropertyGroup):
+    name: StringProperty(name="Package")
+    kind: StringProperty(name="Type")
+    found: BoolProperty(name="In Install", default=True)
+    selected: BoolProperty(name="Import", default=True)
+
+
+def _on_active_level_changed(self, context):
+    refresh_sublevel_list(context)
 
 
 class ME3AnimSequenceItem(bpy.types.PropertyGroup):
@@ -37,10 +48,25 @@ class ME3SceneProperties(bpy.types.PropertyGroup):
         default="",
     )
     level_items: CollectionProperty(type=ME3LevelListItem)
-    active_level_index: IntProperty(name="Active Level", default=0)
+    active_level_index: IntProperty(name="Active Level", default=0, update=_on_active_level_changed)
+    sublevel_items: CollectionProperty(type=ME3SubLevelItem)
+    sublevel_parent: StringProperty(name="Listed Level", default="")  # lower-case BioP name
+    active_sublevel_index: IntProperty(name="Active Sub-Level", default=0)
+    sublevel_filter: StringProperty(
+        name="Filter",
+        description="Show only sub-levels whose name contains this text (case ignored). "
+        "All / None / Invert act on the shown sub-levels only",
+        default="",
+        options={"TEXTEDIT_UPDATE"},
+    )
 
     import_streaming_levels: BoolProperty(name="Streaming Sub-Levels", default=True)
-    include_design_levels: BoolProperty(name="Design Levels (BioD_*)", default=True)
+    include_design_levels: BoolProperty(
+        name="Design Levels (BioD_*)",
+        description="Import BioD_* design sub-levels. With a BioP level selected, this sets which "
+        "sub-levels start ticked",
+        default=True,
+    )
     import_static_meshes: BoolProperty(name="Static Meshes", default=True)
     import_skeletal_meshes: BoolProperty(name="Skeletal Meshes", default=True)
     import_lights: BoolProperty(name="Lights", default=True)
@@ -88,6 +114,27 @@ class ME3_UL_level_list(bpy.types.UIList):
             layout.label(text=item.name)
 
 
+class ME3_UL_sublevel_list(bpy.types.UIList):
+    """Streaming sub-levels of the selected BioP level, with a tick box each."""
+
+    def filter_items(self, context, data, propname):
+        items = getattr(data, propname)
+        flags = [self.bitflag_filter_item if anim_item_shown(it, data.sublevel_filter) else 0 for it in items]
+        return flags, []
+
+    def draw_filter(self, context, layout):
+        pass  # filtering is driven by the sublevel_filter field above the list
+
+    def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
+        row = layout.row(align=True)
+        row.active = item.found
+        row.prop(item, "selected", text="")
+        row.label(text=item.name)
+        sub = row.row()
+        sub.alignment = "RIGHT"
+        sub.label(text=item.kind if item.found else "not found", icon="NONE" if item.found else "ERROR")
+
+
 class ME3_UL_anim_list(bpy.types.UIList):
     """Sequences with a tick box each, filtered by the scene's anim_filter text."""
 
@@ -128,6 +175,11 @@ class VIEW3D_PT_me3_importer(bpy.types.Panel):
             box.template_list("ME3_UL_level_list", "", props, "level_items", props, "active_level_index", rows=6)
             col = box.column(align=True)
             col.prop(props, "import_streaming_levels")
+            item = props.level_items[props.active_level_index] if 0 <= props.active_level_index < len(props.level_items) else None
+            listed = item is not None and item.kind == "BioP" and props.sublevel_parent == item.name.lower()
+            if listed and props.import_streaming_levels:
+                self._draw_sublevels(box, props)
+                col = box.column(align=True)
             col.prop(props, "include_design_levels")
             col.prop(props, "import_static_meshes")
             col.prop(props, "import_skeletal_meshes")
@@ -145,6 +197,22 @@ class VIEW3D_PT_me3_importer(bpy.types.Panel):
         col2.operator("import_scene.me3_level", text="Import Level (.pcc)", icon="WORLD")
         col2.operator("import_scene.me3_models", text="Import Models (.pcc)", icon="MESH_DATA")
         col2.operator("import_scene.me3_animset", text="Import Animations (.pcc)", icon="ACTION")
+
+    @staticmethod
+    def _draw_sublevels(box, props):
+        items = props.sublevel_items
+        ticked = sum(1 for s in items if s.selected)
+        header = box.row(align=True)
+        header.label(text=f"Sub-Levels: {ticked} of {len(items)} ticked", icon="OUTLINER_COLLECTION")
+        header.operator("me3.list_sublevels", text="", icon="FILE_REFRESH")
+        if not items:
+            box.label(text="This level streams no sub-levels")
+            return
+        box.prop(props, "sublevel_filter", text="", icon="VIEWZOOM")
+        box.template_list("ME3_UL_sublevel_list", "", props, "sublevel_items", props, "active_sublevel_index", rows=6)
+        row = box.row(align=True)
+        for action, text in (("ALL", "All"), ("NONE", "None"), ("INVERT", "Invert")):
+            row.operator("me3.select_sublevels", text=text).action = action
 
 
 class VIEW3D_PT_me3_animations(bpy.types.Panel):

@@ -6,13 +6,13 @@ import math
 import os
 import time
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, FrozenSet, List, Optional, Set, Tuple
 
 import bpy
 
 from ..me3_io.asset_resolver import AssetResolver
 from ..me3_io.diagnostics import IssueLog, note_issue
-from ..me3_io.level import LevelData, parse_level, parse_streaming_levels
+from ..me3_io.level import LevelData, parse_level, parse_streaming_levels, select_streaming_levels
 from ..me3_io.package import ME3Package
 
 from .coords import UE3_TO_BLENDER_SCALE, ue3_matrix_to_blender
@@ -33,6 +33,9 @@ class LevelImportOptions:
     import_textures: bool = True
     max_texture_size: int = 1024
     max_streaming_levels: int = 0  # 0 = all
+    # Lower-case names of the streaming levels to import (the sidebar checklist). None: all,
+    # with BioD_* levels following include_design_levels.
+    streaming_level_filter: Optional[FrozenSet[str]] = None
 
 
 @dataclass(slots=True)
@@ -328,18 +331,13 @@ def _import_level_tree(
     # Work out the sub-levels first so progress has a known total.
     todo: list = []
     if options.import_streaming_levels and root_lvl.streaming_levels:
-        visited: Set[str] = {root_pkg.name.lower()}
-        stream_refs = root_lvl.streaming_levels
-        if options.max_streaming_levels > 0:
-            stream_refs = stream_refs[: options.max_streaming_levels]
-        for sref in stream_refs:
-            low = sref.package_name.lower()
-            if low in visited or "_loc_" in low or low.startswith("bios_"):
-                continue
-            if not options.include_design_levels and low.startswith("biod_"):
-                continue
-            visited.add(low)
-            todo.append(sref)
+        todo = select_streaming_levels(
+            root_lvl.streaming_levels,
+            root_pkg.name,
+            include_design_levels=options.include_design_levels,
+            only=options.streaming_level_filter,
+            max_levels=options.max_streaming_levels,
+        )
 
     total = 1 + len(todo)
     wm = getattr(bpy.context, "window_manager", None)

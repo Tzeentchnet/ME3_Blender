@@ -62,10 +62,12 @@ Both `…\Mass Effect 3` and `…\Mass Effect 3\BIOGame` work as the root.
 2. Click **Scan ME3 Installation**. This indexes every `.pcc` and `.tfc` in `CookedPCConsole` and in the DLC `.sfar` archives, then lists all `BioP_*` levels followed by `BioA_*`/`BioD_*` sub-levels.
 3. Select a level, choose options, then click **Import Selected Level**.
 
+Selecting a `BioP_*` level lists its streaming sub-levels under the level list, each with a tick box. Only ticked sub-levels are imported. ME3 hubs stream some sub-levels in and out by plot state, so several can be alternative versions of the same space; untick the ones you don't want. Type in the filter field to narrow the list (for example `biod`), then use **All**, **None** or **Invert** on the shown entries. Sub-levels missing from the install are greyed out.
+
 | Option | Effect |
 | --- | --- |
-| Streaming Sub-Levels | Also import every sub-level listed in the persistent level's `StreamingLevels` |
-| Design Levels (BioD_*) | Include design/gameplay sub-levels (props, characters, set dressing) |
+| Streaming Sub-Levels | Also import the persistent level's streaming sub-levels (the ticked ones, when the checklist is shown) |
+| Design Levels (BioD_*) | Include design/gameplay sub-levels (props, characters, set dressing). With the checklist, this sets whether `BioD_*` entries start ticked |
 | Static Meshes / Skeletal Meshes / Lights | Toggle each actor type |
 | Ignore Characters | On by default. Leaves out characters (pawns, and cinematic stunt actors with a character rig) along with their heads, hair, headgear and held props. Skeletal props such as doors, bed sheets and vehicles are still imported. Turn it off to get the characters placed in their cutscene positions |
 | Materials & Textures | Build node materials and pack textures |

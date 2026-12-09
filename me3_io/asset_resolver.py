@@ -22,6 +22,7 @@ class AssetResolver:
         # lowercase stem (no ext) -> ("disk", full_path) | ("sfar", (SfarArchive, internal_path))
         self.pcc_index: Dict[str, Tuple[str, object]] = {}
         self.tfc_index: Dict[str, Tuple[str, object]] = {}
+        self._pcc_names: Dict[str, str] = {}  # lowercase stem -> stem as spelled on disk
         self._sfars: List[SfarArchive] = []
 
         self._pkg_cache: OrderedDict[str, ME3Package] = OrderedDict()
@@ -71,6 +72,7 @@ class AssetResolver:
                         if low.endswith(".pcc"):
                             stem = low[:-4]
                             self.pcc_index[stem] = ("disk", full)
+                            self._pcc_names[stem] = fn[:-4]
                         elif low.endswith(".tfc"):
                             stem = low[:-4]
                             self.tfc_index[stem] = ("disk", full)
@@ -79,8 +81,9 @@ class AssetResolver:
                                 sfar = SfarArchive(full)
                                 self._sfars.append(sfar)
                                 for p in sfar.list_files(".pcc"):
-                                    base = os.path.splitext(os.path.basename(p))[0].lower()
-                                    self.pcc_index.setdefault(base, ("sfar", (sfar, p)))
+                                    stem = os.path.splitext(os.path.basename(p))[0]
+                                    if self.pcc_index.setdefault(stem.lower(), ("sfar", (sfar, p)))[0] == "sfar":
+                                        self._pcc_names.setdefault(stem.lower(), stem)
                                 for p in sfar.list_files(".tfc"):
                                     base = os.path.splitext(os.path.basename(p))[0].lower()
                                     self.tfc_index.setdefault(base, ("sfar", (sfar, p)))
@@ -93,8 +96,13 @@ class AssetResolver:
             full = os.path.join(directory, fn)
             if low.endswith(".pcc"):
                 self.pcc_index[low[:-4]] = ("disk", full)
+                self._pcc_names[low[:-4]] = fn[:-4]
             elif low.endswith(".tfc"):
                 self.tfc_index[low[:-4]] = ("disk", full)
+
+    def display_name(self, stem: str) -> str:
+        """A package name as its file is spelled (BioP_Nor), from any casing of it."""
+        return self._pcc_names.get(stem.lower(), stem)
 
     def register_extra_dir(self, directory: str) -> None:
         """Register an additional folder (e.g. directory of user-selected .pcc)."""

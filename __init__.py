@@ -12,16 +12,20 @@ from .ui.operators import (
     ME3_OT_import_anim_sequences,
     ME3_OT_import_selected_level,
     ME3_OT_list_anim_sequences,
+    ME3_OT_list_sublevels,
     ME3_OT_scan_install,
     ME3_OT_select_anim_sequences,
+    ME3_OT_select_sublevels,
     clear_resolver_cache,
 )
 from .ui.panels import (
     ME3AnimSequenceItem,
     ME3LevelListItem,
     ME3SceneProperties,
+    ME3SubLevelItem,
     ME3_UL_anim_list,
     ME3_UL_level_list,
+    ME3_UL_sublevel_list,
     VIEW3D_PT_me3_animations,
     VIEW3D_PT_me3_importer,
 )
@@ -50,9 +54,11 @@ def _menu_func_import(self, context):
 _CLASSES = (
     ME3AddonPreferences,
     ME3LevelListItem,
+    ME3SubLevelItem,
     ME3AnimSequenceItem,
     ME3SceneProperties,
     ME3_UL_level_list,
+    ME3_UL_sublevel_list,
     ME3_UL_anim_list,
     ME3_OT_scan_install,
     ME3_OT_import_selected_level,
@@ -62,6 +68,8 @@ _CLASSES = (
     ME3_OT_list_anim_sequences,
     ME3_OT_select_anim_sequences,
     ME3_OT_import_anim_sequences,
+    ME3_OT_select_sublevels,
+    ME3_OT_list_sublevels,
     VIEW3D_PT_me3_importer,
     VIEW3D_PT_me3_animations,
 )

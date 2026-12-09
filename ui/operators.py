@@ -18,6 +18,7 @@ from ..blender_import.mesh_builder import EmptyMeshError, MeshBuilder
 from ..me3_io.animation import list_anim_sets, parse_anim_set
 from ..me3_io.asset_resolver import AssetResolver
 from ..me3_io.diagnostics import IssueLog, note_issue
+from ..me3_io.level import parse_streaming_levels, select_streaming_levels
 from ..me3_io.skeletal_mesh import resolve_skeletal_mesh_parents
 
 
@@ -133,15 +134,18 @@ class ME3_OT_scan_install(bpy.types.Operator):
 
         props = context.scene.me3_props
         props.level_items.clear()
+        props.sublevel_items.clear()
+        props.sublevel_parent = ""
         for name in biop:
             it = props.level_items.add()
-            it.name = name
+            it.name = res.display_name(name)
             it.kind = "BioP"
         for name in subs:
             it = props.level_items.add()
-            it.name = name
+            it.name = res.display_name(name)
             it.kind = "BioA" if name.startswith("bioa_") else "BioD"
         props.active_level_index = 0
+        refresh_sublevel_list(context)
         self.report({"INFO"}, f"Indexed {len(res.pcc_index)} PCCs, {len(biop)} BioP levels, {len(subs)} sub-levels")
         return {"FINISHED"}
 
@@ -180,6 +184,53 @@ def _import_level(op: bpy.types.Operator, name_or_path: str, resolver: AssetReso
     return {"FINISHED"}
 
 
+def _active_level_item(props):
+    idx = props.active_level_index
+    return props.level_items[idx] if 0 <= idx < len(props.level_items) else None
+
+
+def refresh_sublevel_list(context, force: bool = False) -> None:
+    """Fill the sub-level checklist with the active BioP level's streaming levels.
+
+    Runs when the active level changes. The list is kept when it already belongs to the
+    active level, so ticks survive re-selecting it. BioD_* levels start ticked only when
+    'Design Levels' is on; levels missing from the install start unticked.
+    """
+    props = context.scene.me3_props
+    item = _active_level_item(props)
+    if item is None or item.kind != "BioP":
+        return
+    if props.sublevel_parent == item.name.lower() and not force:
+        return
+    props.sublevel_items.clear()
+    props.active_sublevel_index = 0
+    props.sublevel_parent = item.name.lower()
+    me3_root = get_me3_root(context)
+    if not me3_root:
+        return
+    try:
+        resolver = get_resolver(me3_root)
+        pkg = resolver.get_package(item.name)
+        refs = select_streaming_levels(parse_streaming_levels(pkg), pkg.name) if pkg is not None else []
+    except Exception as ex:
+        print(f"[ME3] Could not list streaming levels of {item.name}: {type(ex).__name__}: {ex}")
+        return
+    for ref in refs:
+        low = ref.package_name.lower()
+        sub = props.sublevel_items.add()
+        sub.name = resolver.display_name(ref.package_name)
+        sub.kind = ref.package_name.split("_", 1)[0] if "_" in ref.package_name else ""
+        sub.found = low in resolver.pcc_index
+        sub.selected = sub.found and (props.include_design_levels or not low.startswith("biod_"))
+
+
+def sublevel_filter_for(props, item) -> Optional[frozenset]:
+    """Ticked sub-levels for an import of `item`, or None when the checklist doesn't apply."""
+    if item.kind != "BioP" or props.sublevel_parent != item.name.lower() or not props.sublevel_items:
+        return None
+    return frozenset(s.name.lower() for s in props.sublevel_items if s.selected)
+
+
 class ME3_OT_import_selected_level(bpy.types.Operator):
     bl_idname = "me3.import_selected_level"
     bl_label = "Import Selected Level"
@@ -188,11 +239,10 @@ class ME3_OT_import_selected_level(bpy.types.Operator):
 
     def execute(self, context):
         props = context.scene.me3_props
-        if not props.level_items or props.active_level_index < 0 or props.active_level_index >= len(props.level_items):
+        item = _active_level_item(props)
+        if item is None:
             self.report({"ERROR"}, "No level selected; click Scan ME3 Installation first.")
             return {"CANCELLED"}
-
-        item = props.level_items[props.active_level_index]
         me3_root = get_me3_root(context)
         if not me3_root:
             self.report({"ERROR"}, _NO_ROOT_MSG)
@@ -208,6 +258,7 @@ class ME3_OT_import_selected_level(bpy.types.Operator):
             import_materials=props.import_materials,
             import_textures=props.import_materials,
             max_texture_size=int(props.max_texture_size),
+            streaming_level_filter=sublevel_filter_for(props, item),
         )
         return _run_guarded(self, f"Importing {item.name}", lambda: _import_level(self, item.name, resolver, opts))
 
@@ -572,28 +623,57 @@ class ME3_OT_list_anim_sequences(bpy.types.Operator):
         return {"FINISHED"}
 
 
+_SELECT_ITEMS = (
+    ("ALL", "All", "Tick every shown item"),
+    ("NONE", "None", "Untick every shown item"),
+    ("INVERT", "Invert", "Flip the tick of every shown item"),
+)
+
+
+def _tick_shown(items, filter_text: str, action: str) -> None:
+    text = filter_text.strip().lower()
+    for it in items:
+        if text and text not in it.name.lower():
+            continue
+        it.selected = True if action == "ALL" else False if action == "NONE" else not it.selected
+
+
 class ME3_OT_select_anim_sequences(bpy.types.Operator):
     bl_idname = "me3.select_anim_sequences"
     bl_label = "Select Sequences"
     bl_description = "Tick or untick the sequences shown by the filter"
     bl_options = {"INTERNAL", "UNDO"}
 
-    action: EnumProperty(
-        items=(
-            ("ALL", "All", "Tick every sequence"),
-            ("NONE", "None", "Untick every sequence"),
-            ("INVERT", "Invert", "Flip every tick"),
-        ),
-        default="ALL",
-    )
+    action: EnumProperty(items=_SELECT_ITEMS, default="ALL")
 
     def execute(self, context):
         props = context.scene.me3_props
-        text = props.anim_filter.strip().lower()
-        for it in props.anim_items:
-            if text and text not in it.name.lower():
-                continue
-            it.selected = True if self.action == "ALL" else False if self.action == "NONE" else not it.selected
+        _tick_shown(props.anim_items, props.anim_filter, self.action)
+        return {"FINISHED"}
+
+
+class ME3_OT_select_sublevels(bpy.types.Operator):
+    bl_idname = "me3.select_sublevels"
+    bl_label = "Select Sub-Levels"
+    bl_description = "Tick or untick the streaming sub-levels shown by the filter"
+    bl_options = {"INTERNAL", "UNDO"}
+
+    action: EnumProperty(items=_SELECT_ITEMS, default="ALL")
+
+    def execute(self, context):
+        props = context.scene.me3_props
+        _tick_shown(props.sublevel_items, props.sublevel_filter, self.action)
+        return {"FINISHED"}
+
+
+class ME3_OT_list_sublevels(bpy.types.Operator):
+    bl_idname = "me3.list_sublevels"
+    bl_label = "Reload Sub-Levels"
+    bl_description = "Re-read the selected BioP level's streaming sub-levels and reset the ticks"
+    bl_options = {"INTERNAL"}
+
+    def execute(self, context):
+        refresh_sublevel_list(context, force=True)
         return {"FINISHED"}
 
 

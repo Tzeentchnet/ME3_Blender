@@ -72,11 +72,13 @@ Actions are named after `SequenceName` only. The run above produced `CB_CoverNeu
 
 `LightColor` uses UE3's 2.2 curve. `Radius` sets the EEVEE cutoff distance. The 10 W minimum on point and spot lights is gone. Each light keeps its UE3 brightness, radius and falloff exponent as custom properties. `FalloffExponent` still has no Blender equivalent.
 
-### N5 [Medium] All streaming sub-levels are imported at once
+### N5 [Medium] All streaming sub-levels are imported at once ✅ Fixed
 
 A `BioP_*` import takes every streaming sub-level (minus `_LOC_` and `BioS_*`), with only a BioD on/off switch. ME3 hubs stream sub-levels in and out by plot state, so some sub-levels are alternative versions of the same space and probably overlap when all are loaded. There's no way to pick a subset without importing BioA levels one by one.
 
 **Fix (M):** after selecting a `BioP_*` level, list its streaming levels as a checklist in the sidebar, with their names and kinds, so users can pick them.
+
+**Outcome:** Done. Selecting a `BioP_*` level fills a checklist of its streaming sub-levels (same exclusions as before: `_LOC_`, `BioS_*`, repeats), with a filter field and All / None / Invert. `BioD_*` entries start ticked according to *Design Levels*; packages missing from the install are greyed out and unticked. The selection logic is `level.select_streaming_levels`, shared by the importer and the list, and unit-tested.
 
 ### N6 [Low] Smaller gaps
 
@@ -86,7 +88,7 @@ A `BioP_*` import takes every streaming sub-level (minus `_LOC_` and `BioS_*`), 
 | b ✅ | `anim_builder.py` | Per-frame samples are inserted with the default Bézier interpolation. Set `LINEAR` so curves match the sampled data exactly. |
 | c | `static_mesh.py`, `skeletal_mesh.py` | Tangents are parsed and then discarded, along with the bitangent sign in `TangentZ.w`. Blender recomputes MikkTSpace tangents, which can show seams on mirrored UVs. Low priority, but worth a visual check on a mirrored character. |
 | d ✅ | `blender_manifest.toml` | No `[permissions]` (the add-on reads the game folder directly, so it needs `files = "…"`), no `tags`, no `website`. Required or recommended before publishing on extensions.blender.org. |
-| e | `ui/panels.py` | The level list shows lower-cased index keys (`biop_nor`) instead of the real file names. |
+| e ✅ | `ui/panels.py` | The level list shows lower-cased index keys (`biop_nor`) instead of the real file names. |
 | f | `tests/test_blender_import.py` | Only one Action is ever built, which is why N1 went unnoticed. |
 
 ---
@@ -129,7 +131,7 @@ The character workflow (model, then animations) is the most common use and has t
 | Item | Effort | Notes |
 | --- | --- | --- |
 | ~~N4 light colour, cutoff distance~~ | S-M | Done. SkyLight dropped: almost unused in ME3 (see N4) |
-| N5 streaming sub-level checklist | M | |
+| ~~N5 streaming sub-level checklist~~ | M | Done |
 | N3 cross-import asset reuse via custom properties | M | Also lets users import more sub-levels into the same scene later without duplicates |
 | ~~3.7 Block-level SFAR reads with a small LRU of decompressed blocks~~ | M | Done: 2.6 ms per DLC texture read, was ~1.4 s |
 | **Baked lighting mode** (lightmaps) | L | Levels ship with `LightMap2D` textures, and the lightmap UV channel is already imported as `UVMap_1`. `level.py` already walks past the lightmap data in `StaticMeshComponent` LODData. Importing it and multiplying it into the material (behind an option) would give the in-game look without re-lighting. This is the largest single quality win for levels. |
@@ -177,6 +179,6 @@ These are bigger bets. Each needs a short spike before it's scheduled.
 2. ~~N4 (lights).~~ Done.
 3. ~~Character materials and the AnimSet picker (1.1).~~ Done.
 4. ~~Game-free tests and CI (1.4)~~ Done, apart from the release zip.
-5. Cross-import asset reuse (N3), the sub-level checklist (N5) and ~~SFAR block reads (3.7)~~ (done).
+5. Cross-import asset reuse (N3). ~~The sub-level checklist (N5) and SFAR block reads (3.7)~~ are done.
 6. Baked lighting mode.
 7. ~~A spike on material graph translation.~~ Done: not feasible, cooked materials keep only parameter nodes (see §4).
