@@ -176,55 +176,63 @@ def _component_local_matrix(props: "PropertyCollection | Dict[str, object]") -> 
 
 
 def _parse_smc_override_vertex_colors(r: BinaryReader) -> Optional[np.ndarray]:
-    """Parse StaticMeshComponent LODData[0].OverrideVertexColors into float32 (N, 4) RGBA."""
+    """Parse StaticMeshComponent LODData[0].OverrideVertexColors into float32 (N, 4) RGBA.
+
+    Returns None when the component has none; raises on data that runs past the export.
+    """
+    if r.remaining() < 16:
+        return None
+    lod_cnt = r.read_i32()
+    if lod_cnt <= 0 or lod_cnt > 8:
+        return None
+    sm_cnt = r.read_i32()
+    if sm_cnt < 0 or sm_cnt > 4096:
+        return None
+    r.skip(sm_cnt * 4)
+    svb_cnt = r.read_i32()
+    if svb_cnt < 0 or svb_cnt > 4096:
+        return None
+    r.skip(svb_cnt * 4)
+    lm_type = r.read_i32()
+    if lm_type == 0:
+        pass
+    elif lm_type == 2:
+        g_cnt = r.read_i32()
+        if g_cnt < 0 or g_cnt > 4096:
+            return None
+        r.skip(g_cnt * 16 + 64)
+    elif lm_type == 1:
+        g_cnt = r.read_i32()
+        if g_cnt < 0 or g_cnt > 4096:
+            return None
+        r.skip(g_cnt * 16 + 4)
+        fl, _cnt, sz, _off = r.unpack("<4i")
+        if not (fl & BULKDATA_UNUSED) and not (fl & BULKDATA_STORE_IN_SEPARATE_FILE) and sz > 0:
+            r.skip(sz)
+        r.skip(36)
+        fl, _cnt, sz, _off = r.unpack("<4i")
+        if not (fl & BULKDATA_UNUSED) and not (fl & BULKDATA_STORE_IN_SEPARATE_FILE) and sz > 0:
+            r.skip(sz)
+    else:
+        return None
+    if r.remaining() < 1:
+        return None
+    has_vc = r.read_u8()
+    if not has_vc or r.remaining() < 16:
+        return None
+    stride, num_v, es, ec = r.unpack("<4i")
+    if stride != 4 or es != 4 or num_v != ec or ec <= 0 or r.remaining() < ec * 4:
+        return None
+    raw = r.read_bytes(ec * 4)
+    bgra = np.frombuffer(raw, dtype=np.uint8).reshape(ec, 4).astype(np.float32) / 255.0
+    return np.ascontiguousarray(bgra[:, [2, 1, 0, 3]])
+
+
+def _override_vertex_colors(r: BinaryReader, owner: object, what: str) -> Optional[np.ndarray]:
     try:
-        if r.remaining() < 16:
-            return None
-        lod_cnt = r.read_i32()
-        if lod_cnt <= 0 or lod_cnt > 8:
-            return None
-        sm_cnt = r.read_i32()
-        if sm_cnt < 0 or sm_cnt > 4096:
-            return None
-        r.skip(sm_cnt * 4)
-        svb_cnt = r.read_i32()
-        if svb_cnt < 0 or svb_cnt > 4096:
-            return None
-        r.skip(svb_cnt * 4)
-        lm_type = r.read_i32()
-        if lm_type == 0:
-            pass
-        elif lm_type == 2:
-            g_cnt = r.read_i32()
-            if g_cnt < 0 or g_cnt > 4096:
-                return None
-            r.skip(g_cnt * 16 + 64)
-        elif lm_type == 1:
-            g_cnt = r.read_i32()
-            if g_cnt < 0 or g_cnt > 4096:
-                return None
-            r.skip(g_cnt * 16 + 4)
-            fl, _cnt, sz, _off = r.unpack("<4i")
-            if not (fl & BULKDATA_UNUSED) and not (fl & BULKDATA_STORE_IN_SEPARATE_FILE) and sz > 0:
-                r.skip(sz)
-            r.skip(36)
-            fl, _cnt, sz, _off = r.unpack("<4i")
-            if not (fl & BULKDATA_UNUSED) and not (fl & BULKDATA_STORE_IN_SEPARATE_FILE) and sz > 0:
-                r.skip(sz)
-        else:
-            return None
-        if r.remaining() < 1:
-            return None
-        has_vc = r.read_u8()
-        if not has_vc or r.remaining() < 16:
-            return None
-        stride, num_v, es, ec = r.unpack("<4i")
-        if stride != 4 or es != 4 or num_v != ec or ec <= 0 or r.remaining() < ec * 4:
-            return None
-        raw = r.read_bytes(ec * 4)
-        bgra = np.frombuffer(raw, dtype=np.uint8).reshape(ec, 4).astype(np.float32) / 255.0
-        return np.ascontiguousarray(bgra[:, [2, 1, 0, 3]])
-    except Exception:
+        return _parse_smc_override_vertex_colors(r)
+    except Exception as ex:
+        note_issue(owner, "vertex colours", what, ex)
         return None
 
 
@@ -481,8 +489,9 @@ def parse_level(
                             if exp is not None:
                                 seen_uids.add(uid)
                                 actor_exps.append(exp)
-        except Exception:
-            pass
+        except Exception as ex:
+            # The class scan below still finds collection, mesh and light actors
+            note_issue(resolver, "level actor list", f"{pkg.name}.{lvl_exp.object_name}", ex)
 
     # Also ensure any CollectionActors or Mesh/Light actors in exports are included if Level list missed them
     for cls_name in (
@@ -564,7 +573,7 @@ def parse_level(
                 comp_local = _component_local_matrix(cprops)
                 inst_l2w = mul_ue3_row_matrices(comp_local, l2w) if comp_local is not None else l2w
                 overrides = _resolve_material_overrides(pkg, cprops.get("Materials", []), resolver)
-                vcols = _parse_smc_override_vertex_colors(c_rem)
+                vcols = _override_vertex_colors(c_rem, resolver, f"{pkg.name}.{c_exp.object_name}")
                 level_data.static_instances.append(
                     StaticMeshInstance(
                         name=f"{c_exp.object_name}_{c_exp.uindex}",
@@ -697,7 +706,7 @@ def parse_level(
                         if mat_entry is not None
                         else []
                     )
-                    vcols = _parse_smc_override_vertex_colors(c_rem)
+                    vcols = _override_vertex_colors(c_rem, resolver, f"{pkg.name}.{c_exp.object_name}")
                     level_data.static_instances.append(
                         StaticMeshInstance(
                             name=f"{a_exp.object_name}_{a_exp.uindex}",

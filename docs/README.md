@@ -42,7 +42,7 @@ flowchart LR
 | [__init__.py](../__init__.py) | Extension entry point (`ME3AddonPreferences`, File > Import menu hooks, class/property registration). |
 | [me3_io/](../me3_io/__init__.py) | Blender-independent UE3/ME3 binary readers, archive/package parsers, property deserializer, and asset resolver. |
 | [me3_io/binary_reader.py](../me3_io/binary_reader.py) | Little-endian `BinaryReader`, UE3 primitive types (`FName`, `FBulkData`), block decompression, and packed normal decoding. |
-| [me3_io/package.py](../me3_io/package.py) | `.pcc` (ver `684` / `194`) package header, chunked zlib (parallel, thread pool)/LZO1X decompression, and Name/Import/Export tables. |
+| [me3_io/package.py](../me3_io/package.py) | `.pcc` (ver `684` / `194`) package header, chunked zlib decompression (parallel, thread pool), and Name/Import/Export tables. |
 | [me3_io/sfar.py](../me3_io/sfar.py) | DLC `Default.sfar` archive reader with MD5 filelist indexing and LZMA block decompression. |
 | [me3_io/properties.py](../me3_io/properties.py) | UE3 object header skipping (`skip_object_header`) and tagged property stream parser (`read_tagged_properties`). |
 | [me3_io/asset_resolver.py](../me3_io/asset_resolver.py) | Indexes `CookedPCConsole` and `DLC` packages/TFCs, caches open `ME3Package` instances (by count, or by decompressed size during level imports), and resolves cross-package `uindex` references. |

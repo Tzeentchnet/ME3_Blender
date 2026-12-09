@@ -17,13 +17,14 @@ This roadmap has three parts. It checks which [audit](AUDIT.md) findings are sti
 | 3.5 Hard-coded install path | ✅ Fixed | Lookup order: scene → preference → auto-detect |
 | 3.6 "Norm" in diffuse names | ✅ Fixed | Whole-word token matching |
 | 3.7 DLC TFC reads decompress the whole TFC | ❌ Open | `AssetResolver.read_tfc_slice` still calls `sfar.read_file()` and slices the result |
-| 3.8 Silent errors | ✅ Mostly | `IssueLog` and operator guards exist. A few `except Exception: pass` blocks remain (`level.py` Level actor list, `material.py` FMaterialResource, override vertex colours) |
+| 3.8 Silent errors | ✅ Fixed | The last three silent blocks (Level actor list, `FMaterialResource` tail, override vertex colours) now go to the issue log. None fire on `BioP_Nor`'s 112 levels or 633 sampled materials. The remaining `except` blocks are format probes that fall back to another layout |
 | 3.9 Animation timing | ✅ Fixed in 1.0.1 | Keys are resampled onto whole scene frames from the 30 fps source and sped up by `RateScale`. Each Action has its own frame range, and the scene frame rate is left alone |
 | 3.10 Duplicate assets, memory | ✅ Fixed | `BioP_Nor`: ~8 s / 1.6 GB (was 494 s / 6 GB). Sub-item 4 (clear `_RESOLVER_CACHE` on unregister) fixed in 1.0.1 |
-| 3.11 d, h, j, k | ❌ Open | Untested LZO, `include_hidden` not in the UI, weights not renormalised, per-instance mesh copies for vertex colours |
+| 3.11 d | ✅ Fixed | LZO decoder removed: all 3,580 ME3 PC packages use zlib. LZO packages and LZO texture data raise `NotImplementedError` |
+| 3.11 h, j, k | ❌ Open | `include_hidden` not in the UI, weights not renormalised, per-instance mesh copies for vertex colours |
 | 3.11 a, b, c, f, g | ✅ Fixed in 1.0.1 | Dead code and comments removed, `level.py` helpers merged, empty skeletal meshes skipped, the 4096 px option is labelled as a cap |
 | 3.11 e, i | ✅ Fixed | |
-| 3.12 Portable tests | ✅ Mostly (1.0.1) | Tests read `ME3_ROOT` / `ME3_TEST_OUT` and skip without game data. The game-free pytest suite is still open (1.4) |
+| 3.12 Portable tests | ✅ Fixed | Tests read `ME3_ROOT` / `ME3_TEST_OUT` and skip without game data, and `tests/unit` runs without game data or Blender |
 
 ---
 
@@ -149,11 +150,11 @@ The character workflow (model, then animations) is the most common use and has t
 
 | Item | Effort | Notes |
 | --- | --- | --- |
-| Game-free pytest suite | M | BC1/BC3/BC5 decoders and the DDS green flip (round-trip against the decoder), coordinate/quaternion maths, SFAR block logic with synthetic archives, property-tag parsing from synthetic bytes, LZO against known vectors (or remove LZO, 3.11 d) |
-| CI (GitHub Actions) | S | Run the game-free suite on push, plus `blender --command extension validate` |
+| ~~Game-free pytest suite~~ | M | Done: `tests/unit`, 50 tests on synthetic packages (plain and zlib-chunked), SFAR archives (LZMA, stored and raw blocks), tagged properties, BC1/BC3/BC5/V8U8 decoding, the DDS green flip (checked texel by texel against the decoder in both DXT1 modes), animation key codecs, material rules and the manifest. It found two decoder bugs: DXT3/DXT5 colour blocks were decoded in 3-colour mode when `c0 <= c1`, and decoded values were truncated instead of rounded. Neither affected imports, which hand the DDS to Blender. Coordinate maths needs `mathutils`, so it stays in the Blender test |
+| ~~CI (GitHub Actions)~~ | S | Done: `.github/workflows/tests.yml` runs `tests/unit` on Python 3.11 and 3.13 on every push and pull request. `extension validate` is not in CI: download.blender.org refuses automated downloads, so CI can't fetch Blender reliably. The manifest is checked by a unit test instead |
 | Optional game-data test tier | S | Same tests as today, gated on `ME3_ROOT`; record timings for `BioP_Nor` to catch performance regressions |
-| Release zip build in CI | S | Attach `io_scene_me3-<version>.zip` to tags |
-| Remove the remaining silent `except Exception: pass` blocks (3.8) | S | Route them to `note_issue` |
+| Release zip build in CI | S | Attach `io_scene_me3-<version>.zip` to tags. Blocked on getting Blender into CI (see above); build locally for now |
+| ~~Remove the remaining silent `except Exception: pass` blocks (3.8)~~ | S | Done |
 
 ---
 
@@ -175,7 +176,7 @@ These are bigger bets. Each needs a short spike before it's scheduled.
 1. ~~1.0.1 in full.~~ Done.
 2. ~~N4 (lights).~~ Done.
 3. ~~Character materials and the AnimSet picker (1.1).~~ Done.
-4. Game-free tests and CI (1.4), before the larger refactors below.
+4. ~~Game-free tests and CI (1.4)~~ Done, apart from the release zip.
 5. Cross-import asset reuse (N3), the sub-level checklist (N5) and SFAR block reads (3.7).
 6. Baked lighting mode.
 7. ~~A spike on material graph translation.~~ Done: not feasible, cooked materials keep only parameter nodes (see §4).

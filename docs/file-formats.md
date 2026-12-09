@@ -32,7 +32,7 @@ Mass Effect 3 packages use Unreal Engine 3 package version `684` / licensee vers
 | `engine_version` | `int32` | UE3 engine version. |
 | `cooker_version` | `int32` | BioWare/UE3 cooker version. |
 | *(source / unknown)* | `8 bytes` | Skipped before compression fields. |
-| `compression_flags` | `uint32` | `0` = none, `1` = zlib, `2` = LZO1X. |
+| `compression_flags` | `uint32` | `0` = none, `1` = zlib. Console builds use `2` (LZO) and `4` (LZX); every ME3 PC package uses zlib, and anything else raises `NotImplementedError`. |
 | `chunk_count` | `int32` | Number of compressed chunk descriptors. |
 
 #### Compressed Chunk Layout
@@ -61,7 +61,7 @@ CompressedChunkHeader (16 bytes + block table):
   byte[comp_size] payloads...
 ```
 
-Each block payload is decompressed using `compression_flags` (`0` raw copy, `1` `zlib.decompress`, `2` pure-Python `_decompress_lzo1x`) and written sequentially starting at `uncompressed_offset` into the reconstructed package buffer. All subsequent offsets (`name_offset`, `import_offset`, `export_offset`, `ExportEntry.serial_offset`) index into this decompressed buffer.
+Each block payload is decompressed using `compression_flags` (`0` raw copy, `1` `zlib.decompress`) and written sequentially starting at `uncompressed_offset` into the reconstructed package buffer. All subsequent offsets (`name_offset`, `import_offset`, `export_offset`, `ExportEntry.serial_offset`) index into this decompressed buffer.
 
 #### Package Tables & `uindex` Addressing
 
@@ -130,7 +130,7 @@ Mass Effect 3 DLC packages and TFCs are stored inside `Default.sfar` archives.
   - If `block_size_idx < 0`: read `uncompressed_size` bytes directly from `data_offset`.
   - Otherwise, iterate in chunks of `expected_u = min(max_block_size, remaining)` using consecutive `csize = block_sizes[blk_idx]`:
     - `csize == 0` or `csize == max_block_size`: uncompressed block of `expected_u` bytes.
-    - Otherwise: read `csize` bytes; ME3 SFAR omits the 8-byte uncompressed size from the LZMA header, so `SfarArchive._read_entry_bytes` prepends `struct.pack("<Q", expected_u)` after the 5-byte LZMA properties (`raw[:5] + u64(expected_u) + raw[5:]`) and decodes with `lzma.FORMAT_ALONE`.
+    - Otherwise: read `csize` bytes; ME3 SFAR omits the 8-byte uncompressed size from the LZMA header, so `_decompress_lzma_block` inserts an "unknown size" field (`raw[:5] + b"\xff" * 8 + raw[5:]`) and stream-decodes with `lzma.FORMAT_ALONE` up to `expected_u` bytes. That accepts streams with or without an end-of-stream marker.
 
 ---
 
@@ -173,7 +173,7 @@ Every `FBulkData` record starts with a 16-byte header (`<4i`):
 Flags defined in [`me3_io/binary_reader.py`](../me3_io/binary_reader.py):
 - `0x01` `BULKDATA_STORE_IN_SEPARATE_FILE` — Payload resides in external `.tfc` at `offset_in_file`.
 - `0x02` `BULKDATA_COMPRESSED_ZLIB` — Payload is compressed with zlib (`0x9E2A83C1` chunk blocks or raw zlib).
-- `0x10` `BULKDATA_COMPRESSED_LZO` — LZO compression flag.
+- `0x10` `BULKDATA_COMPRESSED_LZO` — LZO compression flag (console builds; refused with `NotImplementedError`).
 - `0x20` `BULKDATA_UNUSED` — Empty/stripped payload.
 - `0x40` `BULKDATA_SEPARATE_DATA` — Separate data flag constant.
 
@@ -300,7 +300,7 @@ Immediately following properties, `parse_texture2d` reads `int32 mip_count`, fol
 
 1. Usable mips exclude `BULKDATA_UNUSED` (`0x20`) and non-positive dimensions. `parse_texture2d` selects the first usable mip with `max(width, height) <= max_size` (falling back to the smallest usable mip `usable[-1]` if all exceed `max_size`).
 2. Bytes come from `AssetResolver.read_tfc_slice(tfc_name, offset_in_file, size_on_disk)` when `BULKDATA_STORE_IN_SEPARATE_FILE` (`0x01`) is set, or from `inline_data` otherwise.
-3. If `BULKDATA_COMPRESSED_ZLIB` (`0x02`) or `BULKDATA_COMPRESSED_LZO` (`0x10`) is set, `_load_mip_bytes` calls `decompress_ue3_blocks(raw)` (which handles `0x9E2A83C1` zlib blocks or raw zlib).
+3. If `BULKDATA_COMPRESSED_ZLIB` (`0x02`) is set, `_load_mip_bytes` calls `decompress_ue3_blocks(raw)` (which handles `0x9E2A83C1` zlib blocks or raw zlib). `BULKDATA_COMPRESSED_LZO` (`0x10`) raises `NotImplementedError`.
 
 #### Supported Pixel Formats (`decode_texture_pixels`)
 

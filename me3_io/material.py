@@ -41,6 +41,67 @@ class MaterialData:
     referenced_textures: List[TextureRef] = field(default_factory=list)
 
 
+_SELECTOR_VEC_KEYWORDS = ("chooser", "mixer", "picker")
+# Vector parameters that are never a diffuse tint, even though their names contain "color".
+_NON_DIFFUSE_VEC_KEYWORDS = (
+    "emis", "emmis", "spec", "phong", "fresnel", "rim", "fog", "glow", "refl", "cube", "env",
+    "tmission", "transmission", "subsurface", "sss", "tmis", "tclr", "highlight", "aniso",
+)
+_GENERIC_TINT_NAMES = ("Diff_tint", "Diffuse_Tint", "Base_Color", "Color1", "Color/Bright", "Color")
+
+
+def is_near_black(col: Tuple[float, ...]) -> bool:
+    return max(float(col[0]), float(col[1]), float(col[2])) < 0.02
+
+
+def pick_generic_tint(
+    vectors: Dict[str, Tuple[float, float, float, float]],
+    has_diffuse_texture: bool,
+) -> Optional[Tuple[float, float, float, float]]:
+    """Choose a diffuse tint for the generic material path, or None.
+
+    Explicit tint names win. Otherwise the first vector whose name suggests a diffuse
+    colour, skipping emissive/specular/rim/etc. colours and selector masks. When there
+    is a diffuse texture a (near) black tint is ignored: multiplying by it would only
+    blacken the texture (e.g. Emis_Color = 0 on character heads).
+    """
+    low_map = {k.lower(): v for k, v in vectors.items()}
+
+    def usable(name: str, val) -> bool:
+        if any(tok in name for tok in _SELECTOR_VEC_KEYWORDS + _NON_DIFFUSE_VEC_KEYWORDS):
+            return False
+        return not (has_diffuse_texture and is_near_black(val))
+
+    for name in _GENERIC_TINT_NAMES:
+        val = low_map.get(name.lower())
+        if val is not None and usable(name.lower(), val):
+            return val
+    for name, val in low_map.items():
+        if any(k in name for k in ("diff", "color", "tint", "albedo")) and usable(name, val):
+            return val
+    return None
+
+
+def character_family(mdata: MaterialData) -> Optional[str]:
+    """Classify character masters that need their own graph: 'hair', 'lash', 'eye' or 'visor'.
+
+    Cooked ME3 masters keep only their parameter nodes, so families are recognised from the
+    master's name and its parameter names.
+    """
+    root = mdata.root_material.lower()
+    tex = {k.lower() for k in mdata.all_textures}
+    vec = {k.lower() for k in mdata.vectors}
+    if "hair" in root or tex & {"hair_diff", "hair_stack"}:
+        return "hair"
+    if "lash" in root or "hed_lash_diff" in tex:
+        return "lash"
+    if "eye_mask" in tex and "eye_iris_colour_vector" in vec:
+        return "eye"
+    if "vsr_colour_01" in vec:
+        return "visor"
+    return None
+
+
 def _classify_texture_slot(param_name: str, tex_name: str) -> str:
     p = param_name.lower()
     t = tex_name.lower()
@@ -115,8 +176,14 @@ def _parse_fmaterial_binary(
     pkg: ME3Package,
     r: BinaryReader,
     is_mic: bool,
+    owner: object = None,
+    what: str = "",
 ) -> Tuple[List[int], Dict[str, Tuple[bool, bool]]]:
-    """Parse FMaterialResource.UniformExpressionTextures and (for MICs) FStaticParameterSet switches."""
+    """Parse FMaterialResource.UniformExpressionTextures and (for MICs) FStaticParameterSet switches.
+
+    Implausible counts end the parse quietly (the tail varies between material kinds); data
+    that runs past the export is reported to owner's issue log.
+    """
     tex_uids: List[int] = []
     switches: Dict[str, Tuple[bool, bool]] = {}
     try:
@@ -155,8 +222,8 @@ def _parse_fmaterial_binary(
                         bover = r.read_i32() != 0
                         _eguid = r.read_guid()
                         switches[str(fname)] = (bval, bover)
-    except Exception:
-        pass
+    except Exception as ex:
+        note_issue(owner, "material resource", what, ex)
     return tex_uids, switches
 
 
@@ -253,7 +320,7 @@ def _gather_material_recursive(
             if isinstance(pval, (int, float)):
                 mat.scalars.setdefault(pname, float(pval))
 
-        tex_uids, switches = _parse_fmaterial_binary(pkg, rem, is_mic=True)
+        tex_uids, switches = _parse_fmaterial_binary(pkg, rem, True, resolver, f"{pkg.name}.{exp.object_name}")
         for sw_name, (bval, bover) in switches.items():
             if bover:
                 mat.static_switches.setdefault(sw_name, bval)
@@ -347,7 +414,7 @@ def _gather_material_recursive(
                 _assign_slot(mat, slot, ref)
 
         # Parse FMaterialResource.UniformExpressionTextures to recover textures on cooked Materials
-        tex_uids, _ = _parse_fmaterial_binary(pkg, rem, is_mic=False)
+        tex_uids, _ = _parse_fmaterial_binary(pkg, rem, False, resolver, f"{pkg.name}.{exp.object_name}")
         resolved_bin_refs: List[TextureRef] = []
         for tex_uid in tex_uids:
             t_res = _resolve_tex2d(pkg, tex_uid, resolver)

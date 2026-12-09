@@ -14,6 +14,19 @@ SFAR_MAGIC = 0x53464152
 SFAR_FILELIST_MD5 = bytes.fromhex("b55019cbf9d3da65d55b321c0019697c")
 
 
+def _decompress_lzma_block(raw: bytes, size: int) -> bytes:
+    """Decode one SFAR block: 5 LZMA property bytes, then the stream (no 8-byte size field).
+
+    Wrapped as an .lzma ("alone") stream of unknown size and decoded up to `size` bytes, so
+    streams with or without an end-of-stream marker both work.
+    """
+    alone = raw[:5] + b"\xff" * 8 + raw[5:]
+    dec = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE).decompress(alone, max_length=size)
+    if len(dec) != size:
+        raise ValueError(f"SFAR block decoded to {len(dec)} bytes, expected {size}")
+    return dec
+
+
 @dataclass(slots=True)
 class SfarEntry:
     md5: bytes
@@ -107,13 +120,7 @@ class SfarArchive:
                     out.extend(raw)
                 else:
                     raw = f.read(csize)
-                    # ME3 SFAR uses 5-byte LZMA properties + compressed stream (no 8-byte size header)
-                    props = raw[:5]
-                    payload = raw[5:]
-                    # Prepend 8-byte uncompressed size for FORMAT_ALONE, or parse props via FORMAT_RAW
-                    alone = props + struct.pack("<Q", expected_u) + payload
-                    dec = lzma.decompress(alone, format=lzma.FORMAT_ALONE)
-                    out.extend(dec[:expected_u])
+                    out.extend(_decompress_lzma_block(raw, expected_u))
                 remaining -= expected_u
             return bytes(out)
 

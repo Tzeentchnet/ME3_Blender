@@ -9,76 +9,25 @@ import bpy
 
 from ..me3_io.asset_resolver import AssetResolver
 from ..me3_io.diagnostics import note_issue
-from ..me3_io.material import MaterialData, TextureRef, is_placeholder_texture, parse_material
+from ..me3_io.material import (
+    MaterialData,
+    TextureRef,
+    character_family,
+    is_near_black as _is_near_black,
+    is_placeholder_texture,
+    parse_material,
+    pick_generic_tint as _pick_generic_tint,
+)
 from ..me3_io.package import ExportEntry, ME3Package
 from ..me3_io.properties import parse_export_properties
 from ..me3_io.texture import parse_texture2d
 
 
-_SELECTOR_VEC_KEYWORDS = ("chooser", "mixer", "picker")
-# Vector parameters that are never a diffuse tint, even though their names contain "color".
-_NON_DIFFUSE_VEC_KEYWORDS = (
-    "emis", "emmis", "spec", "phong", "fresnel", "rim", "fog", "glow", "refl", "cube", "env",
-    "tmission", "transmission", "subsurface", "sss", "tmis", "tclr", "highlight", "aniso",
-)
 # Skin transmission (subsurface) colours on character head masters
 _TRANSMISSION_VEC_NAMES = ("TMIS_COLOR", "HED_TClr_Vector", "Tmission_Color")
 _TRANSMISSION_SCALAR_NAMES = ("TMis_Scalar", "HED_TMis_Scalar")
 _EMISSIVE_VEC_NAMES = ("Emissive_color", "Emis_Color", "Emissive", "QRN_ARM_ALL_Emis_Colour_Vector")
 _ALPHA_FORMATS = ("PF_DXT5", "PF_DXT3", "PF_A8R8G8B8")
-_GENERIC_TINT_NAMES = ("Diff_tint", "Diffuse_Tint", "Base_Color", "Color1", "Color/Bright", "Color")
-
-
-def _is_near_black(col: Tuple[float, ...]) -> bool:
-    return max(float(col[0]), float(col[1]), float(col[2])) < 0.02
-
-
-def _pick_generic_tint(
-    vectors: Dict[str, Tuple[float, float, float, float]],
-    has_diffuse_texture: bool,
-) -> Optional[Tuple[float, float, float, float]]:
-    """Choose a diffuse tint for the generic material path, or None.
-
-    Explicit tint names win. Otherwise the first vector whose name suggests a diffuse
-    colour, skipping emissive/specular/rim/etc. colours and selector masks. When there
-    is a diffuse texture a (near) black tint is ignored: multiplying by it would only
-    blacken the texture (e.g. Emis_Color = 0 on character heads).
-    """
-    low_map = {k.lower(): v for k, v in vectors.items()}
-
-    def usable(name: str, val) -> bool:
-        if any(tok in name for tok in _SELECTOR_VEC_KEYWORDS + _NON_DIFFUSE_VEC_KEYWORDS):
-            return False
-        return not (has_diffuse_texture and _is_near_black(val))
-
-    for name in _GENERIC_TINT_NAMES:
-        val = low_map.get(name.lower())
-        if val is not None and usable(name.lower(), val):
-            return val
-    for name, val in low_map.items():
-        if any(k in name for k in ("diff", "color", "tint", "albedo")) and usable(name, val):
-            return val
-    return None
-
-
-def character_family(mdata: MaterialData) -> Optional[str]:
-    """Classify character masters that need their own graph: 'hair', 'lash', 'eye' or 'visor'.
-
-    Cooked ME3 masters keep only their parameter nodes, so families are recognised from the
-    master's name and its parameter names.
-    """
-    root = mdata.root_material.lower()
-    tex = {k.lower() for k in mdata.all_textures}
-    vec = {k.lower() for k in mdata.vectors}
-    if "hair" in root or tex & {"hair_diff", "hair_stack"}:
-        return "hair"
-    if "lash" in root or "hed_lash_diff" in tex:
-        return "lash"
-    if "eye_mask" in tex and "eye_iris_colour_vector" in vec:
-        return "eye"
-    if "vsr_colour_01" in vec:
-        return "visor"
-    return None
 
 
 def _texture_has_alpha(ref: TextureRef) -> bool:

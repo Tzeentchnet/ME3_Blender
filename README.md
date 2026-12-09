@@ -122,7 +122,14 @@ To choose individual sequences instead of importing a whole package:
 
 ## Testing
 
-The tests run against a real game install and are not self-contained unit tests.
+`tests/unit` needs neither Blender nor the game. It runs on every push (GitHub Actions):
+
+```powershell
+python -m pip install numpy pytest
+python -m pytest tests/unit
+```
+
+The other two scripts run against a real game install:
 
 ```powershell
 # Parser tests (plain Python 3.11+ with NumPy, no Blender needed)
@@ -154,7 +161,7 @@ $env:ME3_ROOT = "D:\Games\Mass Effect 3"
 | `me3_io/` | Blender-independent readers: `.pcc` packages, `.sfar` DLC archives, `.tfc` texture caches, UE3 properties, meshes, textures, materials, animations, levels |
 | `blender_import/` | Scene construction: coordinate conversion, mesh/armature, material, animation and level builders |
 | `ui/` | Operators and the ME3 sidebar panel |
-| `tests/` | Parser and Blender integration tests (need a game install) |
+| `tests/` | `unit/`: game-free pytest suite. Parser and Blender integration scripts (need a game install) |
 | `docs/` | File-format notes and importer architecture |
 
 More detail: [docs/README.md](docs/README.md) · [File formats](docs/file-formats.md) · [Importer architecture](docs/importer-architecture.md)

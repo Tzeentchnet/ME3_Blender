@@ -19,135 +19,6 @@ RF_HAS_STACK = 0x0200000000000000
 RF_CLASS_DEFAULT_OBJECT = 0x0000001000000000
 
 
-def _decompress_lzo1x(src: bytes, expected_len: int) -> bytes:
-    """Pure-Python LZO1X decompressor fallback if an LZO-compressed chunk is encountered."""
-    out = bytearray()
-    ip = 0
-    n = len(src)
-
-    def copy_match(m_pos: int, m_len: int) -> None:
-        for _ in range(m_len):
-            out.append(out[m_pos])
-            m_pos += 1
-
-    if n == 0:
-        return b""
-
-    t = src[ip]
-    if t > 17:
-        ip += 1
-        t -= 17
-        if t < 4:
-            out.extend(src[ip:ip + t])
-            ip += t
-        else:
-            out.extend(src[ip:ip + t])
-            ip += t
-            while True:
-                t = src[ip]
-                ip += 1
-                if t >= 16:
-                    break
-                m_pos = len(out) - 1 - 0x0800 - (t >> 2) - (src[ip] << 2)
-                ip += 1
-                copy_match(m_pos, 3)
-                t &= 3
-                if t == 0:
-                    continue
-                out.extend(src[ip:ip + t])
-                ip += t
-                t = src[ip]
-                ip += 1
-                break
-    else:
-        t = 0
-
-    while ip < n:
-        if t == 0:
-            t = src[ip]
-            ip += 1
-            if t < 16:
-                if t == 0:
-                    while src[ip] == 0:
-                        t += 255
-                        ip += 1
-                    t += 15 + src[ip]
-                    ip += 1
-                out.extend(src[ip:ip + t + 3])
-                ip += t + 3
-                if ip >= n:
-                    break
-                t = src[ip]
-                ip += 1
-                if t < 16:
-                    m_pos = len(out) - 1 - 0x0800 - (t >> 2) - (src[ip] << 2)
-                    ip += 1
-                    copy_match(m_pos, 3)
-                    t = t & 3
-                    if t:
-                        out.extend(src[ip:ip + t])
-                        ip += t
-                        t = 0
-                    continue
-        if t >= 64:
-            m_pos = len(out) - 1 - ((t >> 2) & 7) - (src[ip] << 3)
-            ip += 1
-            m_len = (t >> 5) - 1 + 2
-            copy_match(m_pos, m_len)
-        elif t >= 32:
-            m_len = t & 31
-            if m_len == 0:
-                while src[ip] == 0:
-                    m_len += 255
-                    ip += 1
-                m_len += 31 + src[ip]
-                ip += 1
-            d = src[ip] | (src[ip + 1] << 8)
-            ip += 2
-            m_pos = len(out) - 1 - (d >> 2)
-            copy_match(m_pos, m_len + 2)
-            t = d & 3
-            if t:
-                out.extend(src[ip:ip + t])
-                ip += t
-                t = 0
-                continue
-        elif t >= 16:
-            m_pos = len(out) - ((t & 8) << 11)
-            m_len = t & 7
-            if m_len == 0:
-                while src[ip] == 0:
-                    m_len += 255
-                    ip += 1
-                m_len += 7 + src[ip]
-                ip += 1
-            d = src[ip] | (src[ip + 1] << 8)
-            ip += 2
-            m_pos -= (d >> 2)
-            if m_pos == len(out):
-                break
-            m_pos -= 0x4000
-            copy_match(m_pos, m_len + 2)
-            t = d & 3
-            if t:
-                out.extend(src[ip:ip + t])
-                ip += t
-                t = 0
-                continue
-        else:
-            m_pos = len(out) - 1 - (t >> 2) - (src[ip] << 2)
-            ip += 1
-            copy_match(m_pos, 2)
-
-        t = src[ip - 2] & 3 if t >= 64 else (src[ip - 1] & 3 if t < 16 else 0)
-        if t:
-            out.extend(src[ip:ip + t])
-            ip += t
-        t = 0
-
-    return bytes(out[:expected_len])
-
-
 @dataclass(slots=True)
 class ImportEntry:
     uindex: int  # Negative 1-based index: -(i + 1)
@@ -273,12 +144,11 @@ class ME3Package:
             if self.compression_flags == 1:
                 # zlib releases the GIL, so a package's blocks decompress in parallel.
                 decoded = _decompress_pool().map(zlib.decompress, [b[1] for b in blocks])
-            elif self.compression_flags == 2:
-                decoded = (_decompress_lzo1x(comp, bu) for _, comp, bu in blocks)
             elif self.compression_flags == 0:
                 decoded = (comp for _, comp, _ in blocks)
             else:
-                raise NotImplementedError(f"Unsupported PCC compression_flags={self.compression_flags}")
+                # 2 = LZO, 4 = LZX: used by console builds, never by ME3 PC (all 3,580 packages are zlib)
+                raise NotImplementedError(f"Unsupported PCC compression_flags={self.compression_flags} in {self.path}")
             for (out_pos, _comp, bu), dec in zip(blocks, decoded):
                 if len(dec) != bu:
                     raise ValueError(f"Chunk block size mismatch: {len(dec)} != {bu}")

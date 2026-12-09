@@ -76,7 +76,11 @@ def _decode_rgb565(c: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 
 def _decode_bc1_blocks(blocks: np.ndarray, width: int, height: int, has_alpha: bool = True) -> np.ndarray:
-    """Vectorized BC1 (DXT1) decoder returning uint8 (H, W, 4)."""
+    """Vectorized BC1 (DXT1) decoder returning uint8 (H, W, 4).
+
+    has_alpha=False decodes the colour half of a DXT3/DXT5 block, which always uses the
+    4-colour palette whatever the endpoint order.
+    """
     bw = max(1, (width + 3) // 4)
     bh = max(1, (height + 3) // 4)
     nblk = bw * bh
@@ -98,7 +102,7 @@ def _decode_bc1_blocks(blocks: np.ndarray, width: int, height: int, has_alpha: b
     pal[:, 0, 0], pal[:, 0, 1], pal[:, 0, 2], pal[:, 0, 3] = r0, g0, b0, 255.0
     pal[:, 1, 0], pal[:, 1, 1], pal[:, 1, 2], pal[:, 1, 3] = r1, g1, b1, 255.0
 
-    gt = c0 > c1
+    gt = (c0 > c1) if has_alpha else np.ones(nblk, dtype=bool)
     pal[gt, 2, 0] = (2.0 * r0[gt] + r1[gt]) / 3.0
     pal[gt, 2, 1] = (2.0 * g0[gt] + g1[gt]) / 3.0
     pal[gt, 2, 2] = (2.0 * b0[gt] + b1[gt]) / 3.0
@@ -118,13 +122,13 @@ def _decode_bc1_blocks(blocks: np.ndarray, width: int, height: int, has_alpha: b
     pal[le, 3, 0] = 0.0
     pal[le, 3, 1] = 0.0
     pal[le, 3, 2] = 0.0
-    pal[le, 3, 3] = 0.0 if has_alpha else 255.0
+    pal[le, 3, 3] = 0.0
 
     shifts = (np.arange(16, dtype=np.uint32) * 2)[None, :]
     codes = ((idx[:, None] >> shifts) & 0x3).astype(np.intp)
     pixels = pal[np.arange(nblk)[:, None], codes]  # (nblk, 16, 4)
     pixels = pixels.reshape(bh, bw, 4, 4, 4).transpose(0, 2, 1, 3, 4).reshape(bh * 4, bw * 4, 4)
-    return np.clip(pixels[:height, :width], 0, 255).astype(np.uint8)
+    return np.clip(pixels[:height, :width] + 0.5, 0, 255).astype(np.uint8)
 
 
 def _decode_bc4_channel(alpha_blocks: np.ndarray, nblk: int) -> np.ndarray:
@@ -166,7 +170,7 @@ def _decode_bc3(raw: bytes, width: int, height: int) -> np.ndarray:
 
     color_blocks = np.ascontiguousarray(b[:, 8:]).tobytes()
     rgba = _decode_bc1_blocks(color_blocks, width, height, has_alpha=False)
-    rgba[:, :, 3] = np.clip(alpha_img, 0, 255).astype(np.uint8)
+    rgba[:, :, 3] = np.clip(alpha_img + 0.5, 0, 255).astype(np.uint8)
     return rgba
 
 
@@ -185,7 +189,7 @@ def _decode_bc2(raw: bytes, width: int, height: int) -> np.ndarray:
 
     color_blocks = np.ascontiguousarray(b[:, 8:]).tobytes()
     rgba = _decode_bc1_blocks(color_blocks, width, height, has_alpha=False)
-    rgba[:, :, 3] = np.clip(alpha_img, 0, 255).astype(np.uint8)
+    rgba[:, :, 3] = np.clip(alpha_img + 0.5, 0, 255).astype(np.uint8)
     return rgba
 
 
@@ -385,7 +389,9 @@ def _load_mip_bytes(mip: TextureMip, tfc_name: Optional[str], resolver: Optional
     if raw is None or len(raw) == 0:
         return None
 
-    if mip.flags & (BULKDATA_COMPRESSED_ZLIB | BULKDATA_COMPRESSED_LZO):
+    if mip.flags & BULKDATA_COMPRESSED_LZO:
+        raise NotImplementedError("LZO-compressed texture data (console builds only)")
+    if mip.flags & BULKDATA_COMPRESSED_ZLIB:
         return decompress_ue3_blocks(raw)
     return raw
 
