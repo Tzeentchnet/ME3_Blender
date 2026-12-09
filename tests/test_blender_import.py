@@ -1,0 +1,210 @@
+"""Headless Blender 5.2 integration test for Mass Effect 3 Importer extension."""
+
+import os
+import sys
+
+import bpy
+
+# Add parent of ME3_Blender so we can import it as a package matching Blender extension behavior
+WORKSPACE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PARENT = os.path.dirname(WORKSPACE)
+PKG_NAME = os.path.basename(WORKSPACE)
+if PARENT not in sys.path:
+    sys.path.insert(0, PARENT)
+
+import importlib
+
+ext = importlib.import_module(PKG_NAME)
+
+
+def run_blender_tests() -> None:
+    # 1. Register / unregister / re-register cleanly
+    ext.register()
+    ext.unregister()
+    ext.register()
+    print("[PASS] Extension register/unregister")
+
+    # Clear default scene
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    # Re-register after factory reset clears scene props? read_factory_settings keeps registered classes & Scene props
+    from ME3_Blender.blender_import.anim_builder import build_action_on_armature
+    from ME3_Blender.blender_import.level_builder import LevelImportOptions, import_level_package
+    from ME3_Blender.blender_import.material_builder import MaterialBuilder
+    from ME3_Blender.blender_import.mesh_builder import MeshBuilder
+    from ME3_Blender.me3_io.animation import parse_anim_set
+    from ME3_Blender.me3_io.asset_resolver import AssetResolver
+
+    resolver = AssetResolver(r"I:\ARCHIVEPAGE\ME3")
+    mat_builder = MaterialBuilder(resolver=resolver, max_texture_size=512, import_textures=True)
+    mesh_builder = MeshBuilder(resolver=resolver, mat_builder=mat_builder)
+
+    # 2. Test scan_install operator
+    bpy.context.scene.me3_props.me3_root = r"I:\ARCHIVEPAGE\ME3"
+    res = bpy.ops.me3.scan_install()
+    assert res == {"FINISHED"}
+    assert len(bpy.context.scene.me3_props.level_items) > 100
+    print(f"[PASS] Operator me3.scan_install populated {len(bpy.context.scene.me3_props.level_items)} levels")
+
+    # 3. Test StaticMesh + Material + TFC Texture import
+    shuttle = resolver.get_package("BioA_Cat002_050Shuttle")
+    sm_exp = shuttle.find_exports_by_class("StaticMesh")[0]
+    sm_mesh = mesh_builder.get_or_create_static_mesh(shuttle, sm_exp)
+    assert len(sm_mesh.vertices) > 100
+    assert len(sm_mesh.polygons) > 100
+    assert len(sm_mesh.uv_layers) >= 1
+    assert len(sm_mesh.materials) >= 1
+    assert sm_mesh.has_custom_normals
+    sm_obj = bpy.data.objects.new(sm_exp.object_name, sm_mesh)
+    bpy.context.scene.collection.objects.link(sm_obj)
+    print(f"[PASS] StaticMesh imported: {sm_mesh.name} verts={len(sm_mesh.vertices)} polys={len(sm_mesh.polygons)} mats={len(sm_mesh.materials)}")
+
+    # Check decoded images have non-zero pixel data
+    assert len(bpy.data.images) > 0
+    sample_img = bpy.data.images[0]
+    assert sample_img.size[0] > 0 and sample_img.size[1] > 0
+    print(f"[PASS] Packed TFC/PCC images created: {len(bpy.data.images)} (sample {sample_img.name} {sample_img.size[0]}x{sample_img.size[1]})")
+
+    # 4. Test SkeletalMesh + AnimSequence (Blender 5.2 Layered Action)
+    asari = resolver.get_package("Asari_Adept_MP")
+    sk_exp = asari.find_exports_by_class("SkeletalMesh")[0]
+    arm_obj, sk_obj, sk_data = mesh_builder.build_skeletal_mesh(asari, sk_exp, bpy.context.scene.collection)
+    assert arm_obj.type == "ARMATURE"
+    assert len(arm_obj.data.bones) == len(sk_data.bones)
+    assert len(sk_obj.vertex_groups) == len(sk_data.bones)
+    assert len(sk_obj.data.vertices) == len(sk_data.positions)
+
+    aset_exp = asari.find_exports_by_class("AnimSet")[0]
+    aset = parse_anim_set(asari, aset_exp, resolver=resolver)
+    seq = aset.sequences[0]
+    action = build_action_on_armature(seq, arm_obj, ref_bones=sk_data.bones, fps=30)
+    assert len(action.slots) == 1
+    assert len(action.layers) == 1
+    assert len(action.layers[0].strips) == 1
+    bag = action.layers[0].strips[0].channelbag(action.slots[0])
+    assert len(bag.fcurves) > 0
+    assert arm_obj.animation_data.action == action
+    assert arm_obj.animation_data.action_slot == action.slots[0]
+
+    # Evaluate two frames and confirm pose actually changes
+    bpy.context.scene.frame_set(0)
+    bpy.context.view_layer.update()
+    m0 = arm_obj.pose.bones["LowerBack"].matrix.copy()
+    bpy.context.scene.frame_set(min(10, seq.num_frames - 1))
+    bpy.context.view_layer.update()
+    m10 = arm_obj.pose.bones["LowerBack"].matrix.copy()
+    diff = sum(abs(m0[r][c] - m10[r][c]) for r in range(4) for c in range(4))
+    assert diff > 1e-4, f"Expected pose bone animation across frames, got diff={diff}"
+    print(f"[PASS] SkeletalMesh + Blender 5.2 Layered Action: {sk_exp.object_name} ({len(sk_data.bones)} bones), action='{action.name}' fcurves={len(bag.fcurves)} pose_delta={diff:.4f}")
+
+    # 5. Test Garrus multi-part attachment + animation evaluation (Head & Headgear stay linked to body)
+    res_gar = bpy.ops.import_scene.me3_models(
+        filepath=r"I:\ARCHIVEPAGE\ME3\BIOGame\CookedPCConsole\BioH_Garrus_00.pcc",
+        import_static=False,
+        import_materials=False,
+    )
+    assert res_gar == {"FINISHED"}
+    gar_col = bpy.data.collections["BioH_Garrus_00_Models"]
+    gar_arms = [o for o in gar_col.objects if o.type == "ARMATURE"]
+    gar_meshes = {o.name: o for o in gar_col.objects if o.type == "MESH"}
+    assert len(gar_arms) == 1, f"Expected 1 unified Armature for Garrus, got {[a.name for a in gar_arms]}"
+    gar_arm = gar_arms[0]
+    assert gar_arm.name == "TUR_ARM_GARa_MDL_Armature"
+    assert set(gar_meshes.keys()) == {"TUR_ARM_GARa_MDL", "TUR_ARM_HGRa_MDL", "TUR_HED_PROGarrus_MDL"}
+    for mname, mobj in gar_meshes.items():
+        assert mobj.parent == gar_arm, f"Expected {mname} parented to {gar_arm.name}"
+        arm_mods = [m for m in mobj.modifiers if m.type == "ARMATURE"]
+        assert len(arm_mods) == 1 and arm_mods[0].object == gar_arm, f"Expected Armature modifier on {mname} -> {gar_arm.name}"
+
+    def _eval_centroid(obj_eval_name: str):
+        deps = bpy.context.evaluated_depsgraph_get()
+        ev_obj = bpy.data.objects[obj_eval_name].evaluated_get(deps)
+        me = ev_obj.to_mesh()
+        try:
+            acc = ev_obj.matrix_world @ me.vertices[0].co.copy()
+            for v in me.vertices[1:]:
+                acc += ev_obj.matrix_world @ v.co
+            return acc / len(me.vertices)
+        finally:
+            ev_obj.to_mesh_clear()
+
+    def _head_bone_world():
+        return gar_arm.matrix_world @ gar_arm.pose.bones["Head"].matrix.translation
+
+    bpy.context.view_layer.update()
+    rest_head_bone = _head_bone_world().copy()
+    rest_head_cent = _eval_centroid("TUR_HED_PROGarrus_MDL")
+    rest_gear_cent = _eval_centroid("TUR_ARM_HGRa_MDL")
+    rest_head_dist = (rest_head_cent - rest_head_bone).length
+    rest_gear_dist = (rest_gear_cent - rest_head_bone).length
+
+    # Select head mesh (not armature) to also verify Armature resolution in me3_animset
+    bpy.context.view_layer.objects.active = gar_meshes["TUR_HED_PROGarrus_MDL"]
+    res_anim = bpy.ops.import_scene.me3_animset(
+        filepath=r"I:\ARCHIVEPAGE\ME3\BIOGame\CookedPCConsole\BioH_Garrus_00.pcc",
+        max_sequences=1,
+    )
+    assert res_anim == {"FINISHED"}
+
+    max_disp_head = 0.0
+    max_disp_gear = 0.0
+    for f in (0, 15):
+        bpy.context.scene.frame_set(f)
+        bpy.context.view_layer.update()
+        hb = _head_bone_world()
+        hc = _eval_centroid("TUR_HED_PROGarrus_MDL")
+        gc = _eval_centroid("TUR_ARM_HGRa_MDL")
+        max_disp_head = max(max_disp_head, (hc - rest_head_cent).length)
+        max_disp_gear = max(max_disp_gear, (gc - rest_gear_cent).length)
+        assert abs((hc - hb).length - rest_head_dist) < 0.03, f"Head mesh detached from Head bone at frame {f}"
+        assert abs((gc - hb).length - rest_gear_dist) < 0.03, f"Headgear mesh detached from Head bone at frame {f}"
+
+    assert max_disp_head > 0.05, f"Expected Garrus head mesh to animate, max_disp={max_disp_head:.4f}"
+    assert max_disp_gear > 0.05, f"Expected Garrus headgear mesh to animate, max_disp={max_disp_gear:.4f}"
+    print(f"[PASS] Garrus unified rig & animated head/headgear: head_disp={max_disp_head:.3f}m, gear_disp={max_disp_gear:.3f}m")
+
+    # 6. Test BioD_Nor_134RomGarrus level import shares Armature between Garrus body & head
+    import_level_package(
+        "BioD_Nor_134RomGarrus",
+        resolver,
+        options=LevelImportOptions(import_streaming_levels=False, import_materials=False),
+    )
+    nor_col = bpy.data.collections["BioD_Nor_134RomGarrus"]
+    gar_body_lvl = nor_col.objects["SFXStuntActor_1864"]
+    gar_head_lvl = nor_col.objects["SFXStuntActor_1864_HeadSMC"]
+    assert gar_body_lvl.parent is not None and gar_head_lvl.parent == gar_body_lvl.parent, (
+        f"Expected Garrus level head parent {gar_head_lvl.parent} == body parent {gar_body_lvl.parent}"
+    )
+    print(f"[PASS] Level Garrus unified armature: {gar_body_lvl.parent.name}")
+
+    # 7. Test Full Level + Streaming Sub-Levels assembly (BioP_Cat002 with first 5 streaming levels)
+    opts = LevelImportOptions(
+        import_streaming_levels=True,
+        include_design_levels=True,
+        import_static_meshes=True,
+        import_skeletal_meshes=True,
+        import_lights=True,
+        import_materials=True,
+        import_textures=True,
+        max_texture_size=512,
+        max_streaming_levels=5,
+    )
+    stats = import_level_package("BioP_Cat002", resolver, options=opts)
+    assert stats.sublevels_loaded >= 4
+    assert stats.static_instances > 200
+    assert stats.unique_static_meshes > 10
+    assert stats.lights > 10
+    print(f"[PASS] Level assembly BioP_Cat002 (5 streaming): sublevels={stats.sublevels_loaded}, static={stats.static_instances} ({stats.unique_static_meshes} unique), skel={stats.skeletal_instances}, lights={stats.lights}")
+
+    # 8. Save .blend to scratch to verify all packed data serializes cleanly
+    out_blend = os.path.join(
+        r"C:\Users\KENP\.gemini\antigravity\brain\d05f5bcb-18a6-4c2c-9bd7-935108af1ea0\scratch",
+        "me3_test_scene.blend",
+    )
+    os.makedirs(os.path.dirname(out_blend), exist_ok=True)
+    bpy.ops.wm.save_as_mainfile(filepath=out_blend)
+    assert os.path.isfile(out_blend) and os.path.getsize(out_blend) > 100_000
+    print(f"[PASS] Saved .blend ({os.path.getsize(out_blend):,} bytes): {out_blend}")
+
+
+if __name__ == "__main__":
+    run_blender_tests()

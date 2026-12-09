@@ -1,0 +1,187 @@
+# Importer Architecture & Structures
+
+This document describes the module organization, data structures, cross-package resolution, coordinate math, and Blender 5.2 scene-building pipeline of `ME3_Blender`.
+
+---
+
+## 1. Extension Entry Point & Registration
+
+- **[`blender_manifest.toml`](../blender_manifest.toml)**: Declares extension ID `io_scene_me3` (version `1.0.0`, `type = "add-on"`, `blender_version_min = "5.0.0"`, `SPDX:GPL-3.0-or-later`).
+- **[`__init__.py`](../__init__.py)**:
+  - Defines `ME3AddonPreferences` with `me3_root` (`DIR_PATH`, default `r"I:\ARCHIVEPAGE\ME3"`).
+  - Registers `_CLASSES` in order: `ME3AddonPreferences`, `ME3LevelListItem`, `ME3SceneProperties`, `ME3_UL_level_list`, `ME3_OT_scan_install`, `ME3_OT_import_selected_level`, `IMPORT_SCENE_OT_me3_level`, `IMPORT_SCENE_OT_me3_models`, `IMPORT_SCENE_OT_me3_animset`, `VIEW3D_PT_me3_importer`.
+  - Attaches `bpy.types.Scene.me3_props` (`PointerProperty(type=ME3SceneProperties)`) and appends three entries (`Level`, `Models`, `Animations`) to `bpy.types.TOPBAR_MT_file_import`.
+
+---
+
+## 2. `me3_io` Layer (Parsing & Resolution)
+
+All modules in `me3_io/` depend only on Python standard library and NumPy (`bpy`-free).
+
+### 2.1 Core Data Structures
+
+| Module | Dataclass / Class | Key Fields |
+| --- | --- | --- |
+| [`binary_reader.py`](../me3_io/binary_reader.py) | `FName` | `index: int`, `number: int`, `name: str` |
+| [`binary_reader.py`](../me3_io/binary_reader.py) | `FBulkData` | `flags`, `element_count`, `size_on_disk`, `offset_in_file`, `data: Optional[bytes]` |
+| [`package.py`](../me3_io/package.py) | `ImportEntry` | `uindex` (`< 0`), `class_package`, `class_name`, `outer_index`, `object_name`, `object_number` |
+| [`package.py`](../me3_io/package.py) | `ExportEntry` | `uindex` (`> 0`), `class_index`, `super_index`, `outer_index`, `object_name`, `object_number`, `archetype_index`, `object_flags`, `serial_size`, `serial_offset`, `export_flags`, `package_flags`, `class_name` |
+| [`package.py`](../me3_io/package.py) | `ME3Package` | `path`, `name`, `names`, `imports`, `exports`, `_buffer`, `_exports_by_class`, `_exports_by_path` |
+| [`sfar.py`](../me3_io/sfar.py) | `SfarEntry` | `md5`, `block_size_idx`, `uncompressed_size`, `data_offset`, `path` |
+| [`properties.py`](../me3_io/properties.py) | `PropertyItem` | `name`, `prop_type`, `value`, `array_index`, `struct_type`, `enum_type` |
+| [`properties.py`](../me3_io/properties.py) | `PropertyCollection` | `items`, `by_name`, `binary_offset` |
+| [`static_mesh.py`](../me3_io/static_mesh.py) | `MeshSection`, `StaticMeshData` | `sections` (`material_uid`, `first_index`, `num_triangles`, `material_index`); `positions`, `normals`, `tangents`, `uvs`, `colors`, `indices` |
+| [`skeletal_mesh.py`](../me3_io/skeletal_mesh.py) | `RefBone`, `SkelChunk`, `SkeletalMeshData` | `bones` (`name`, `parent_index`, `position`, `orientation`); `materials`, `positions`, `normals`, `tangents`, `uvs`, `bone_indices`, `bone_weights`, `indices`, `sections` |
+| [`texture.py`](../me3_io/texture.py) | `TextureMip`, `Texture2DData` | `width`, `height`, `pixel_format`, `tfc_name`, `srgb`, `is_normal_map`, `rgba` (`float32 (H, W, 4)` bottom-up) |
+| [`material.py`](../me3_io/material.py) | `TextureRef`, `MaterialData` | `blend_mode`, `two_sided`, `unlit`, `root_material`, `opacity_mask_clip`, `diffuse_tex`/`normal_tex`/`specular_tex`/`emissive_tex`/`opacity_tex`, `all_textures`, `vectors`, `scalars`, `static_switches`, `referenced_textures` |
+| [`animation.py`](../me3_io/animation.py) | `BoneTrack`, `AnimSequenceData`, `AnimSetData` | `track_bone_names`, `use_translation_bones`, `sequences` (`length`, `num_frames`, `rate_scale`, `tracks` of `pos_keys` and `rot_keys`) |
+| [`level.py`](../me3_io/level.py) | `StaticMeshInstance`, `SkeletalMeshInstance`, `LightInstance`, `StreamingLevelRef`, `LevelData` | `package_name`, `streaming_levels`, `static_instances` (`local_to_world`, `material_overrides`, `override_vertex_colors`), `skeletal_instances` (`component_uid`, `parent_component_uid`), `lights` |
+
+### 2.2 `AssetResolver` ([`me3_io/asset_resolver.py`](../me3_io/asset_resolver.py))
+
+`AssetResolver(me3_root, max_cached_packages=48)` manages package discovery, caching, TFC streaming, and cross-package `ImportEntry` lookup:
+
+1. **Installation Indexing (`_scan_installation`)**:
+   - Accepts either the ME3 root folder (containing `BIOGame/`) or `BIOGame/` directly.
+   - Indexes `.pcc` and `.tfc` files by lowercase stem in `CookedPCConsole/` (`("disk", full_path)`).
+   - Walks `BIOGame/DLC/` (skipping directories starting with `"__"`) to index unpacked `.pcc`/`.tfc` files (overwriting base entries via direct assignment) and opens `.sfar` archives via `SfarArchive` (inserting `.pcc`/`.tfc` entries with `setdefault` as `("sfar", (sfar, internal_path))`).
+   - `register_extra_dir(directory)` registers `.pcc` and `.tfc` files from the directory of any user-opened `.pcc` using `setdefault`.
+2. **LRU Package Cache (`get_package`)**:
+   - Maintains an `OrderedDict` capped at `max_cached_packages = 48`, evicting least-recently-used packages.
+3. **Cross-Package Object Resolution (`resolve_object`)**:
+   - Positive `uindex` resolves directly in the local `pkg`.
+   - Negative `uindex` caches lookups by `(pkg.name.lower(), uindex)`. It splits `pkg.get_full_object_path(uindex)` to obtain `root_pkg_name` and `sub_path`, then searches candidate packages in order:
+     `[root_pkg_name, *hint_packages, "Startup_INT", "Startup", "SFXGame", "Engine", "BioP_Global"]` (skipping `pkg` itself).
+   - Within each candidate package, matching tries:
+     1. Exact full dot-separated path (`find_export_by_path(full_path)`).
+     2. Sub-path without the root package name (`find_export_by_path(sub_path)`).
+     3. First export matching both `imp.class_name` and `obj_name`.
+4. **Level Listing (`list_level_packages`)**:
+   - Returns sorted `(biop_names, sublevel_names)` from `pcc_index`, excluding localization packages (`"_loc_"`), grouping `biop_*` as persistent levels and `bioa_*` / `biod_*` as sub-levels.
+
+### 2.3 Character Attachment & Level Archetype Resolution
+
+- **Character Attachment Hierarchy ([`resolve_skeletal_mesh_parents`](../me3_io/skeletal_mesh.py#L218))**:
+  - Scans `SkeletalMeshComponent` exports in a package for `ParentAnimComponent` links and resolves each component's `SkeletalMesh` (walking up to 5 `archetype_index` hops if inherited).
+  - Follows `ParentAnimComponent` chains (with cycle detection) to produce a `Dict[int, int]` mapping child `SkeletalMesh.uindex` -> parent body `SkeletalMesh.uindex` (e.g., Head and Headgear -> Body).
+- **Level Parsing ([`parse_level`](../me3_io/level.py#L358))**:
+  - Collects actors from `Level` binary actor lists plus explicit actor classes (`StaticMeshCollectionActor`, `StaticLightCollectionActor`, `StaticMeshActor`, `InterpActor`, `SkeletalMeshActor`, `SkeletalMeshActorMAT`).
+  - Skips world/volume/camera/prefab actors (`BioWorldInfo`, `WorldInfo`, `BlockingVolume`, `TriggerVolume`, `WwiseEnvironmentVolume`, `CameraActor`, `PrefabInstance`) and hidden actors (`bHidden`, `bHiddenEd`, `bOnlyOwnerSee`) unless `include_hidden=True`.
+  - Discovers actor components from `StaticMeshComponent` / `SkeletalMeshComponent` properties, the `Components` array, and `outer_index` child indexing.
+  - Resolves missing `StaticMesh`, `SkeletalMesh`, `Materials`, `Translation`, `Rotation`, `Scale`, `Scale3D`, and `HiddenGame` properties up to 4 levels along `archetype_index` (`_resolve_component_props_with_archetype`).
+
+---
+
+## 3. `blender_import` Layer (Scene Builders)
+
+### 3.1 Coordinate Conversions ([`blender_import/coords.py`](../blender_import/coords.py))
+
+UE3 uses a **left-handed Z-up centimeter** coordinate system; Blender uses a **right-handed Z-up meter** coordinate system. Conversion applies scale `UE3_TO_BLENDER_SCALE = 0.01` and reflection across the Y axis $S = \operatorname{diag}(1, -1, 1)$:
+
+| Quantity | Conversion | Function |
+| --- | --- | --- |
+| Positions / Vectors | $(0.01 x,\; -0.01 y,\; 0.01 z)$ | `ue3_positions_to_blender`, `ue3_vec_to_blender` |
+| Normals | $(n_x,\; -n_y,\; n_z)$ | `ue3_normals_to_blender` |
+| Triangle Indices | Preserved as `(i0, i1, i2)` (no swap; Y-reflection flips Direct3D CW into Blender CCW) | `ue3_indices_to_blender` |
+| Quaternions | UE3 `(x, y, z, w)` -> Blender `(w, -x, y, -z)` normalized | `ue3_quat_to_blender` |
+| 4x4 Transform Matrix | $S \, M_{\text{row}}^T \, S$ with translation column scaled by `0.01` | `ue3_matrix_to_blender` |
+| Texture UVs | `(u, 1.0 - v)` | [`MeshBuilder._populate_mesh_geometry`](../blender_import/mesh_builder.py#L115-L120) |
+
+### 3.2 `MeshBuilder` ([`blender_import/mesh_builder.py`](../blender_import/mesh_builder.py))
+
+- **Static Meshes (`get_or_create_static_mesh`)**:
+  - Caches `bpy.types.Mesh` datablocks in `_static_cache` keyed by `(pkg.name.lower(), exp.uindex)`.
+  - Uses vectorized `foreach_set` for vertices, triangle loops, smooth polygon flags, and `material_index` per section.
+  - Creates UV layers `UVMap`, `UVMap_1`, ..., corner `FLOAT_COLOR` attribute `"Color"` if vertex colors are present, runs `mesh.validate()` / `mesh.update()`, and sets custom split normals via `mesh.normals_split_custom_set`.
+  - `apply_vertex_colors(mesh, colors)` writes per-instance `OverrideVertexColors` onto the `"Color"` corner attribute.
+- **Skeletal Meshes & Unified Armatures (`build_skeletal_mesh`)**:
+  - Builds a `bpy.types.Armature` from `RefSkeleton` bone local transforms (`Translation(ue3_vec) @ ue3_quat.to_matrix().to_4x4()`), computing bone tails toward averaged child heads (or local X-axis / `+0.04m` fallback) and aligning roll to the bone's local Z axis (`_compute_bone_tail_and_roll`).
+  - Stores `"me3_bone_names"` and `"me3_ref_bones_json"` custom properties on the Armature object so animation retargeting always has the exact UE3 rest-pose transforms.
+  - When `target_armature` is supplied (for attached head/hair/headgear parts), `_append_missing_bones_to_armature` adds any new bones in Edit Mode without altering existing bones, updates `"me3_ref_bones_json"`, and binds the child mesh to the shared Armature.
+  - Assigns skinning weights via per-bone `vertex_groups` (threshold `w > 1e-4`).
+
+### 3.3 `MaterialBuilder` ([`blender_import/material_builder.py`](../blender_import/material_builder.py))
+
+- **Image Caching (`get_or_create_image`)**:
+  - Caches `bpy.types.Image` by `(pkg.name.lower(), exp.uindex, force_non_color)`.
+  - Calls `parse_texture2d(..., decode=True)`, sets `colorspace_settings.name` to `"Non-Color"` (if `force_non_color` or `not tdata.srgb`) or `"sRGB"`, writes RGBA floats via `img.pixels.foreach_set`, and calls `img.pack()`.
+- **Texture Slot Classification ([`me3_io/material.py`](../me3_io/material.py#L42-L99))**:
+  - `_classify_texture_slot` identifies packed/utility textures (`msk3`, `spec_stack`, `detail_spec`, `detail_msk`, `spec_rgb`, `spec_img` -> `"specular"`; `tint_map`, `stripe_map`, `ice_mask`, `falloff`, `cubemap`, etc. -> `"mask"`) before matching `"normal"`, `"emissive"`, `"opacity"`, `"specular"`, and `"diffuse"` tokens.
+  - `_is_secondary_param` prevents `ice_`, `detail_`, `det_`, `overlay_`, or `snow_` parameters from overwriting primary diffuse/normal slots.
+- **Master Material Builders (`get_or_create_material`)**:
+  Dispatches on `mdata.root_material.lower()` to build a Principled BSDF node graph:
+
+  | `root_material` | Builder Method | Key Behavior |
+  | --- | --- | --- |
+  | `me3_opaque_mm` | `_build_me3_opaque` | Base/detail UV tiling (`Base_Mat_Tile*`, `Det_Norm_Tile*`), `Diff_Tint_Switch`, detail normal overlay (`Detail_Norm`), specular routing (`Spec_Alpha_Switch`, `Spec_RBG_Switch` dot `Spec_RGB_Chooser`, `SpecIMG_Switch`), roughness map range from `Spec_Pwr`, `Emis_Switch`. |
+  | `vertexblend_surface2ice_mm` | `_build_vertex_blend_ice` | Blends `Surface_Diff`/`Surface_Norm` with `Ice_Diff`/`Ice_Norm` using `(1 - VertexColor.R) * Ice_Mask` and per-layer UV tiling/tints. |
+  | `placeable_mm` | `_build_placeable` | `Simple Diffuse` + tint, `NormalMap`, and `MSK3` channel split (`R` -> Specular IOR Level, `B` -> Roughness). |
+  | `ld_hardsurfaces_mm` | `_build_ld_hardsurfaces` | `LD_Hardsurfaces_Sheet01` + tint, `LD_Hardsurfaces_Norm`, `Detail_Msk` -> Roughness, `Emis_Sheet` * `Emis_Hotspot_Color`. |
+  | `multiplayer_master_mat`, `mp_tnt_master_mat` | `_build_multiplayer_master` | `Diffuse_Stack_Map` tinted via `Tint_Map` RGB/Alpha masks (`Tint_Color01`, `Tint_Color02`, `SkinTone`), `Normal_Map`, and `Spec_Stack_Map` (`R` Specular, `G` Roughness, `A` Emissive mask). |
+  | `snow_pile_01_mm`, `snow_pile_bg_01_mm` | `_build_snow_pile` | Separate diffuse/normal UV tiling (`Snow_Diff_Tile`, `Snow_Norm_TileX/Y`), `Diffuse_Tint`, fixed `0.65` roughness. |
+  | `fogsheet_mm` | `_build_fogsheet` | Emission-only fog color with `FalloffTexture` dot `Falloff_Mixer (R G B)` * `MultiplyTexture1.R` * `0.15` alpha (`BLENDED`). |
+  | *(all others)* | `_build_generic_pbr` | Generic PBR graph using resolved `diffuse_tex`, `normal_tex`, `specular_tex`, `emissive_tex`, `opacity_tex`, tint vector heuristics, and `Spec_Pwr`. |
+
+- **Blend Modes (`_apply_blend_mode`)**:
+  - `BLEND_Additive`: `Transparent BSDF` + `Emission` via `Add Shader`, `surface_render_method = "BLENDED"`.
+  - `BLEND_Masked`: `Alpha > opacity_mask_clip` threshold, `surface_render_method = "DITHERED"`.
+  - `BLEND_Translucent`, `BLEND_AlphaComposite`: alpha socket or volumetric/translucent fallback (`0.08` / `0.25`), `surface_render_method = "BLENDED"`.
+  - `unlit`: routes base color into `Emission Color` (`Strength = 1.0`), sets `Base Color = black` and `Roughness = 1.0`.
+
+### 3.4 `anim_builder` ([`blender_import/anim_builder.py`](../blender_import/anim_builder.py))
+
+`build_action_on_armature` targets Blender 5.2's **Layered Action** API (`action.slots.new("OBJECT", arm_obj.name)` -> `action.layers.new("Base")` -> `layer.strips.new(type="KEYFRAME")` -> `strip.channelbag(slot, ensure=True)`):
+
+1. Reconstructs UE3 rest-pose local (`ue_rest_mat`) and world (`ue_world_mats`) transforms in Blender space from `ref_bones` or `arm_obj["me3_ref_bones_json"]`.
+2. Computes the per-bone EditBone-to-UE3 coordinate conversion matrix $D = M_{\text{UE world}}^{-1} \, M_{\text{bone local}}$.
+3. For each `BoneTrack` matching a `PoseBone` (switching `rotation_mode = "QUATERNION"`):
+   - Interpolates translation (linear) and rotation (shortest-path slerp) at every integer frame `0..num_frames - 1`.
+   - Applies translation keys only when `use_translation_bones` is `None`, the bone is root (`index == 0`), or the bone is listed in `use_translation_bones`.
+   - Conjugates non-root raw UE3 quaternions `(-x, -y, -z, w)` before `ue3_quat_to_blender` (matching ME3's conjugated `AnimSequence` storage relative to `RefSkeleton`).
+   - Converts the animated local transform into a Blender `PoseBone` delta:
+     $$M_{\text{pose}} = D^{-1} \, M_{\text{UE rest}}^{-1} \, M_{\text{anim local}} \, D$$
+   - Enforces frame-to-frame quaternion hemisphere continuity (`pq.dot(prev_q) < 0 -> -pq`) and writes `.location` (3 F-Curves) and `.rotation_quaternion` (4 F-Curves) via `keyframe_points.foreach_set("co", ...)`.
+4. Assigns `arm_obj.animation_data.action` and `action_slot`, and sets scene FPS and `[0, num_frames - 1]` frame range.
+
+### 3.5 `level_builder` ([`blender_import/level_builder.py`](../blender_import/level_builder.py))
+
+- **Configuration & Stats**:
+  - `LevelImportOptions`: `import_streaming_levels`, `include_design_levels`, `include_hidden`, `import_static_meshes`, `import_skeletal_meshes`, `import_lights`, `import_materials`, `import_textures`, `max_texture_size` (default `1024`), `max_streaming_levels` (`0` = all).
+  - `LevelImportStats`: `sublevels_loaded`, `unique_static_meshes`, `static_instances`, `skeletal_instances`, `lights`, `missing_packages`.
+- **Assembly Pipeline (`import_level_package`)**:
+  1. Creates a root Collection named after the root package and shares one `MaterialBuilder` and `MeshBuilder` across the root level and all sub-levels.
+  2. Iterates `root_lvl.streaming_levels` (optional cap `max_streaming_levels`), skipping already-visited packages, `"_loc_"` packages, `"bios_*"` packages, and `"biod_*"` packages when `include_design_levels=False`; records unresolved names in `stats.missing_packages`.
+  3. Places each sub-level in its own child Collection and shifts world matrices by `StreamingLevelRef.offset` prior to `ue3_matrix_to_blender`.
+  4. **Static Mesh Instancing**: Shares `bpy.types.Mesh` datablocks across instances; copies the mesh only when `override_vertex_colors` matches vertex count. Applies `material_overrides` with `slot.link = "OBJECT"`.
+  5. **Skeletal Mesh Instancing**: Topologically orders instances by `parent_component_uid` -> `component_uid` so parent body armatures are built first and child attachments share the parent `Armature` (skipping redundant `matrix_world` assignment on child armatures).
+  6. **Lights**: Creates `<pkg>_Lights` child collections; maps `DIRECTIONAL` -> `SUN` (`energy = max(0.5, brightness * 3.0)`), `POINT` / `SPOT` (`energy = max(10.0, brightness * 100.0)`), converts `outer_cone_deg * 2` to `spot_size` and `(1 - inner/outer)` to `spot_blend`, scales `shadow_soft_size` from `radius * 0.01 * 0.05`, and hides disabled lights in viewport/render.
+
+---
+
+## 4. `ui` Layer (Operators & View3D Panel)
+
+### 4.1 Operators ([`ui/operators.py`](../ui/operators.py))
+
+`get_me3_root` resolves the ME3 directory in order: `context.scene.me3_props.me3_root` -> `ME3AddonPreferences.me3_root` -> `r"I:\ARCHIVEPAGE\ME3"`. Resolved `AssetResolver` instances are cached in `_RESOLVER_CACHE` by normalized path. `TEX_SIZE_ITEMS` provides `"512"`, `"1024"`, `"2048"`, and `"4096"` (Full Resolution).
+
+| `bl_idname` | Label | Behavior |
+| --- | --- | --- |
+| `me3.scan_install` | Scan ME3 Installation | Rebuilds `AssetResolver` for `me3_root` and populates `scene.me3_props.level_items` with `BioP`, `BioA`, and `BioD` entries. |
+| `me3.import_selected_level` | Import Selected Level | Imports the active item from `level_items` using `scene.me3_props` toggles via `import_level_package`. |
+| `import_scene.me3_level` | Import Mass Effect 3 Level (.pcc) | File-browser importer (`ImportHelper`) calling `import_level_package` on a chosen `.pcc`. |
+| `import_scene.me3_models` | Import Mass Effect 3 Models (.pcc) | Imports `StaticMesh` and `SkeletalMesh` exports into `<pkg>_Models` (with `name_filter` and `link_attachments` topological parent-armature linking via `resolve_skeletal_mesh_parents`). |
+| `import_scene.me3_animset` | Import Mass Effect 3 Animations (.pcc) | Imports `AnimSet` sequences onto the active `ARMATURE` (or the parent armature found via `active_object.find_armature()` if a `MESH` is active), supporting `name_filter`, `max_sequences`, and `fps`. |
+
+### 4.2 View3D Panel & Scene Properties ([`ui/panels.py`](../ui/panels.py))
+
+- `ME3LevelListItem`: `name` (`StringProperty`) and `kind` (`"BioP"` / `"BioA"` / `"BioD"`).
+- `ME3SceneProperties`: Stores `me3_root`, `level_items`, `active_level_index`, and level import toggles (`import_streaming_levels`, `include_design_levels`, `import_static_meshes`, `import_skeletal_meshes`, `import_lights`, `import_materials`, `max_texture_size`).
+- `ME3_UL_level_list`: `UIList` displaying indexed levels with `WORLD` (`BioP`) or `OUTLINER_COLLECTION` (`BioA`/`BioD`) icons.
+- `VIEW3D_PT_me3_importer`: View3D sidebar panel under category `"ME3"` exposing install scanning, level list + options, and direct `.pcc` import buttons.
+
+---
+
+## 5. Test Suite
+
+- **[`tests/test_me3_parsers.py`](../tests/test_me3_parsers.py)**: Standalone Python script validating `AssetResolver`, `SfarArchive`, property parsing across `BioA_Cat002_050Shuttle` / `BioP_CitHub` / `Asari_Adept_MP`, `Texture2D` + TFC decoding, `MaterialInstanceConstant`, `StaticMesh`, `SkeletalMesh`, `AnimSet`/`AnimSequence`, `Level` parsing, outward Blender winding alignment, `BioA_MPNov_100Exterior` transform/mirror/vertex-color regressions, `BioD_MPNov` archetype inheritance, `FMaterialResource`/`StaticSwitch`/shader regressions, and `ParentAnimComponent` links (Garrus, Kaidan, EDI, `BioD_Nor_134RomGarrus`).
+- **[`tests/test_blender_import.py`](../tests/test_blender_import.py)**: Headless Blender 5.2 integration test verifying extension registration/unregistration, `me3.scan_install`, `StaticMesh` + packed TFC textures, `SkeletalMesh` + Blender 5.2 Layered Action evaluation, `import_scene.me3_models` + `import_scene.me3_animset` unified Garrus rig animation, `BioD_Nor_134RomGarrus` level skeletal attachment, `BioP_Cat002` streaming sub-level assembly, and `.blend` serialization.

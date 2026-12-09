@@ -1,0 +1,229 @@
+"""Standalone verification tests for ME3 parsers against I:\\ARCHIVEPAGE\\ME3."""
+
+import math
+import os
+import sys
+
+import numpy as np
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from me3_io.animation import parse_anim_set
+from me3_io.asset_resolver import AssetResolver
+from me3_io.level import parse_level
+from me3_io.material import parse_material
+from me3_io.package import ME3Package
+from me3_io.properties import parse_export_properties
+from me3_io.sfar import SfarArchive
+from me3_io.skeletal_mesh import parse_skeletal_mesh, resolve_skeletal_mesh_parents
+from me3_io.static_mesh import parse_static_mesh
+from me3_io.texture import parse_texture2d
+
+ME3_ROOT = r"I:\ARCHIVEPAGE\ME3"
+
+
+def run_all() -> None:
+    assert os.path.isdir(ME3_ROOT), f"ME3 install not found at {ME3_ROOT}"
+    resolver = AssetResolver(ME3_ROOT)
+
+    biop, subs = resolver.list_level_packages()
+    print(f"[PASS] AssetResolver: {len(resolver.pcc_index)} PCCs, {len(resolver.tfc_index)} TFCs, {len(biop)} BioP, {len(subs)} BioA/D")
+    assert len(biop) > 0 and len(subs) > 0
+
+    # SFAR DLC archive check
+    sfar_path = os.path.join(ME3_ROOT, "BIOGame", "DLC", "DLC_OnlinePassHidCE", "CookedPCConsole", "Default.sfar")
+    sfar = SfarArchive(sfar_path)
+    pccs = sfar.list_files(".pcc")
+    assert len(pccs) > 0
+    raw = sfar.read_file(pccs[0])
+    assert raw is not None and len(raw) > 100
+    dpkg = ME3Package(pccs[0], raw_bytes=raw)
+    assert len(dpkg.exports) > 0
+    print(f"[PASS] SFAR: {len(pccs)} PCCs, loaded {dpkg.name} ({len(dpkg.exports)} exports)")
+
+    # Property parsing across BioA_Cat002_050Shuttle, BioP_CitHub, Asari_Adept_MP
+    for pname in ("BioA_Cat002_050Shuttle", "BioP_CitHub", "Asari_Adept_MP"):
+        pkg = resolver.get_package(pname)
+        assert pkg is not None
+        ok = 0
+        for exp in pkg.exports:
+            if exp.class_name in ("Package", "Class", "Function", "State", "Const", "Enum", "Struct"):
+                continue
+            parse_export_properties(pkg, exp)
+            ok += 1
+        print(f"[PASS] Properties {pname}: {ok} exports parsed with 0 errors")
+
+    # Textures & Materials
+    shuttle = resolver.get_package("BioA_Cat002_050Shuttle")
+    tex_ok = 0
+    for texp in shuttle.find_exports_by_class("Texture2D")[:10]:
+        td = parse_texture2d(shuttle, texp, resolver=resolver, max_size=512, decode=True)
+        assert td.rgba is not None and td.rgba.ndim == 3 and td.rgba.shape[2] == 4
+        assert np.isfinite(td.rgba).all()
+        tex_ok += 1
+    print(f"[PASS] Texture2D + TFC: {tex_ok}/10 decoded cleanly")
+
+    asari = resolver.get_package("Asari_Adept_MP")
+    mics = asari.find_exports_by_class("MaterialInstanceConstant")
+    assert len(mics) > 0
+    md = parse_material(asari, mics[0], resolver=resolver)
+    assert md.diffuse_tex is not None and md.normal_tex is not None
+    print(f"[PASS] MaterialInstanceConstant: {md.name} -> diff={md.diffuse_tex.export.object_name}, norm={md.normal_tex.export.object_name}")
+
+    # StaticMeshes
+    sms = shuttle.find_exports_by_class("StaticMesh")
+    for exp in sms:
+        sm = parse_static_mesh(shuttle, exp)
+        assert len(sm.positions) > 0 and np.isfinite(sm.positions).all()
+        assert len(sm.indices) > 0 and sm.indices.max() < len(sm.positions)
+    print(f"[PASS] StaticMesh: {len(sms)}/{len(sms)} parsed")
+
+    # SkeletalMeshes
+    sks = asari.find_exports_by_class("SkeletalMesh")
+    for exp in sks:
+        sk = parse_skeletal_mesh(asari, exp)
+        assert len(sk.bones) > 0 and len(sk.positions) > 0
+        assert sk.indices.max() < len(sk.positions)
+        assert sk.bone_indices.max() < len(sk.bones)
+    print(f"[PASS] SkeletalMesh: {len(sks)}/{len(sks)} parsed")
+
+    # AnimSets & AnimSequences
+    asets = asari.find_exports_by_class("AnimSet")
+    seq_count = 0
+    for exp in asets:
+        aset = parse_anim_set(asari, exp, resolver=resolver)
+        for seq in aset.sequences:
+            seq_count += 1
+            for tr in seq.tracks:
+                for _f, q in tr.rot_keys:
+                    n = math.sqrt(sum(c * c for c in q))
+                    assert 0.95 <= n <= 1.05
+    print(f"[PASS] AnimSet/AnimSequence: {len(asets)} sets, {seq_count} sequences decoded")
+
+    # Levels
+    biop_cat = resolver.get_package("BioP_Cat002")
+    lvl_p = parse_level(biop_cat, resolver=resolver)
+    assert len(lvl_p.streaming_levels) > 10
+    lvl_a = parse_level(shuttle, resolver=resolver)
+    assert len(lvl_a.static_instances) > 0 and len(lvl_a.lights) > 0
+    print(f"[PASS] Level: BioP_Cat002 streaming={len(lvl_p.streaming_levels)}, BioA_Cat002_050Shuttle static={len(lvl_a.static_instances)} lights={len(lvl_a.lights)}")
+
+    # Regression checks: outward Blender winding (Y-flipped without index swap)
+    def _mean_bl_normal_dot(positions: np.ndarray, normals: np.ndarray, indices: np.ndarray) -> float:
+        tris = indices.reshape(-1, 3)
+        pos_bl = positions * np.array([0.01, -0.01, 0.01], dtype=np.float32)
+        norms_bl = normals * np.array([1.0, -1.0, 1.0], dtype=np.float32)
+        fn = np.cross(pos_bl[tris[:, 1]] - pos_bl[tris[:, 0]], pos_bl[tris[:, 2]] - pos_bl[tris[:, 0]])
+        fl = np.linalg.norm(fn, axis=1, keepdims=True)
+        valid = fl[:, 0] > 1e-9
+        fn = fn[valid] / fl[valid]
+        vn = (norms_bl[tris[valid, 0]] + norms_bl[tris[valid, 1]] + norms_bl[tris[valid, 2]]) / 3.0
+        return float(np.mean(np.sum(fn * vn, axis=1)))
+
+    asari_mdl = next(e for e in sks if e.object_name == "MP_ADP_ASA_MDL")
+    sk_asari = parse_skeletal_mesh(asari, asari_mdl)
+    dot_asari = _mean_bl_normal_dot(sk_asari.positions, sk_asari.normals, sk_asari.indices)
+    assert dot_asari > 0.8, f"Expected outward winding on MP_ADP_ASA_MDL, got {dot_asari}"
+    sm_shuttle = parse_static_mesh(shuttle, sms[0])
+    dot_shuttle = _mean_bl_normal_dot(sm_shuttle.positions, sm_shuttle.normals, sm_shuttle.indices)
+    assert dot_shuttle > 0.8, f"Expected outward winding on {sms[0].object_name}, got {dot_shuttle}"
+    print(f"[PASS] Winding alignment: Asari={dot_asari:.3f}, ShuttleSM={dot_shuttle:.3f}")
+
+    # Regression checks: BioA_MPNov_100Exterior Scale3D composition, negative det mirroring, and OverrideVertexColors
+    nov_ext = resolver.get_package("BioA_MPNov_100Exterior")
+    lvl_nov_ext = parse_level(nov_ext, resolver=resolver)
+    non_unit_scale = 0
+    neg_det = 0
+    vcol_cnt = 0
+    for inst in lvl_nov_ext.static_instances:
+        m = inst.local_to_world
+        m3 = np.array([[m[0], m[1], m[2]], [m[4], m[5], m[6]], [m[8], m[9], m[10]]], dtype=np.float32)
+        scales = [float(np.linalg.norm(m3[k])) for k in range(3)]
+        if any(abs(s - 1.0) > 1e-3 for s in scales):
+            non_unit_scale += 1
+        if float(np.linalg.det(m3)) < 0.0:
+            neg_det += 1
+        if inst.override_vertex_colors is not None:
+            vcol_cnt += 1
+    assert non_unit_scale > 500, f"Expected >500 non-unit-scale SMCA instances, got {non_unit_scale}"
+    assert neg_det > 10, f"Expected >10 negative-det mirrored SMCA instances, got {neg_det}"
+    assert vcol_cnt > 100, f"Expected >100 OverrideVertexColors instances, got {vcol_cnt}"
+    print(f"[PASS] BioA_MPNov_100Exterior transforms: non_unit_scale={non_unit_scale}, neg_det={neg_det}, vcol={vcol_cnt}")
+
+    # Regression checks: BioD_MPNov archetype-inherited props (SFXAmmoContainer / SFXGrenadeContainer)
+    nov_d = resolver.get_package("BioD_MPNov")
+    lvl_nov_d = parse_level(nov_d, resolver=resolver)
+    ammo_insts = [i for i in lvl_nov_d.static_instances if "Ammo" in i.name or "Grenade" in i.name]
+    assert len(ammo_insts) >= 19, f"Expected >=19 ammo/grenade instances via archetypes (14 ammo + 5 grenade), got {len(ammo_insts)}"
+    print(f"[PASS] BioD_MPNov archetype props: {len(ammo_insts)} ammo/grenade instances")
+
+    # Regression checks: Material FMaterialResource, StaticSwitchParameters, and slot classification
+    nov_bg = resolver.get_package("BioA_MPNov_000_BG")
+    for mname in ("Floor_Grate_01", "CerFighterA_Mat"):
+        mexp = next(e for e in nov_bg.find_exports_by_class("Material") if e.object_name == mname)
+        mdata = parse_material(nov_bg, mexp, resolver=resolver)
+        assert mdata.diffuse_tex is not None, f"Expected diffuse_tex on {mname}"
+
+    nov_wh = resolver.get_package("BioA_MPNov_White")
+    fglass = next(e for e in nov_wh.find_exports_by_class("Material") if e.object_name == "Frosted_Glass")
+    mdata_fg = parse_material(nov_wh, fglass, resolver=resolver)
+    assert len(mdata_fg.referenced_textures) >= 2, f"Expected >=2 FMaterialResource textures on Frosted_Glass"
+
+    ladders = next(e for e in nov_ext.find_exports_by_class("MaterialInstanceConstant") if e.object_name == "Ladders_INST")
+    md_lad = parse_material(nov_ext, ladders, resolver=resolver)
+    assert md_lad.static_switches.get("Emis_Switch") is False
+    assert md_lad.static_switches.get("Diff_Tint_Switch") is True
+
+    wall_cov = next(e for e in nov_ext.find_exports_by_class("MaterialInstanceConstant") if e.object_name == "Wall_Cover01_MatInst")
+    md_wc = parse_material(nov_ext, wall_cov, resolver=resolver)
+    assert md_wc.emissive_tex is None, f"MSK3 must not be classified as emissive: {md_wc.emissive_tex}"
+
+    ammo_mat = next(e for e in nov_d.find_exports_by_class("MaterialInstanceConstant") if e.object_name == "AmmoBox01_MAT")
+    md_am = parse_material(nov_d, ammo_mat, resolver=resolver)
+    assert md_am.emissive_tex is None, f"MSK3 must not be classified as emissive: {md_am.emissive_tex}"
+
+    icy_trim = next(e for e in nov_ext.find_exports_by_class("MaterialInstanceConstant") if e.object_name == "Icy_Exterior_Trim_03_INST")
+    md_icy = parse_material(nov_ext, icy_trim, resolver=resolver)
+    assert md_icy.diffuse_tex is not None and md_icy.diffuse_tex.export.object_name == "Exterior_Trim_01_Diff", (
+        f"Expected Surface_Diff Exterior_Trim_01_Diff, got {md_icy.diffuse_tex}"
+    )
+
+    asari_mat = next(e for e in asari.find_exports_by_class("MaterialInstanceConstant") if e.object_name == "MP_ADP_ASA_MAT_1a")
+    md_asari = parse_material(asari, asari_mat, resolver=resolver)
+    assert md_asari.root_material == "MultiPlayer_MASTER_MAT"
+    assert "Tint_Map" in md_asari.all_textures
+    assert all(k in md_asari.vectors for k in ("SkinTone", "Tint_Color01", "Tint_Color02"))
+    print("[PASS] Material regressions: FMaterialResource, StaticSwitches, Placeable_MM, VertexBlend_Surface2Ice_MM, MultiPlayer_MASTER_MAT")
+
+    # Regression checks: ParentAnimComponent skeletal mesh parent resolution
+    garrus_pkg = resolver.get_package("BioH_Garrus_00")
+    garrus_sk = {e.object_name: e.uindex for e in garrus_pkg.find_exports_by_class("SkeletalMesh")}
+    garrus_parents = resolve_skeletal_mesh_parents(garrus_pkg, resolver=resolver)
+    assert garrus_parents.get(garrus_sk["TUR_HED_PROGarrus_MDL"]) == garrus_sk["TUR_ARM_GARa_MDL"]
+    assert garrus_parents.get(garrus_sk["TUR_ARM_HGRa_MDL"]) == garrus_sk["TUR_ARM_GARa_MDL"]
+
+    kaidan_pkg = resolver.get_package("BioH_Kaidan_00")
+    kaidan_sk = {e.object_name: e.uindex for e in kaidan_pkg.find_exports_by_class("SkeletalMesh")}
+    kaidan_parents = resolve_skeletal_mesh_parents(kaidan_pkg, resolver=resolver)
+    assert kaidan_parents.get(kaidan_sk["HMM_HGRa_KAI_MDL"]) == kaidan_sk["HMM_ARM_KAIa_MDL"]
+    assert kaidan_parents.get(kaidan_sk["HMM_HED_PROKaiden_MDL"]) == kaidan_sk["HMM_ARM_KAIa_MDL"]
+
+    edi_pkg = resolver.get_package("BioH_EDI_00")
+    edi_sk = {e.object_name: e.uindex for e in edi_pkg.find_exports_by_class("SkeletalMesh")}
+    edi_parents = resolve_skeletal_mesh_parents(edi_pkg, resolver=resolver)
+    assert edi_parents.get(edi_sk["HMF_HED_PROEdi_MDL"]) == edi_sk["HMF_ARM_EDIa_MDL"]
+    assert edi_sk["CBT_DRN_NKDa_MDL"] not in edi_parents
+
+    nor_garrus_pkg = resolver.get_package("BioD_Nor_134RomGarrus")
+    lvl_garrus = parse_level(nor_garrus_pkg, resolver=resolver)
+    garrus_body_inst = next(s for s in lvl_garrus.skeletal_instances if s.mesh_export.object_name == "TUR_ARM_CTHc_MDL")
+    garrus_head_inst = next(s for s in lvl_garrus.skeletal_instances if s.mesh_export.object_name == "TUR_HED_PROGarrus_MDL")
+    assert garrus_body_inst.component_uid > 0
+    assert garrus_head_inst.parent_component_uid == garrus_body_inst.component_uid
+    print("[PASS] Character attachment links: Garrus, Kaidan, EDI, BioD_Nor_134RomGarrus")
+
+
+if __name__ == "__main__":
+    run_all()

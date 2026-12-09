@@ -1,0 +1,333 @@
+"""Mass Effect 3 Texture2D parser, TFC streamer, and vectorized NumPy decoders."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import List, Optional, Tuple
+
+import numpy as np
+
+from .asset_resolver import AssetResolver
+from .binary_reader import (
+    BULKDATA_COMPRESSED_LZO,
+    BULKDATA_COMPRESSED_ZLIB,
+    BULKDATA_STORE_IN_SEPARATE_FILE,
+    BULKDATA_UNUSED,
+    decompress_ue3_blocks,
+)
+from .package import ExportEntry, ME3Package
+from .properties import parse_export_properties
+
+
+@dataclass(slots=True)
+class TextureMip:
+    flags: int
+    element_count: int
+    size_on_disk: int
+    offset_in_file: int
+    width: int
+    height: int
+    inline_data: Optional[bytes] = None
+
+
+@dataclass(slots=True)
+class Texture2DData:
+    name: str
+    full_path: str
+    width: int
+    height: int
+    pixel_format: str
+    tfc_name: Optional[str]
+    srgb: bool
+    is_normal_map: bool
+    rgba: Optional[np.ndarray]  # float32 (H, W, 4), bottom-up for Blender
+
+
+def _decode_rgb565(c: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    r = ((c >> 11) & 0x1F).astype(np.float32) * (255.0 / 31.0)
+    g = ((c >> 5) & 0x3F).astype(np.float32) * (255.0 / 63.0)
+    b = (c & 0x1F).astype(np.float32) * (255.0 / 31.0)
+    return r, g, b
+
+
+def _decode_bc1_blocks(blocks: np.ndarray, width: int, height: int, has_alpha: bool = True) -> np.ndarray:
+    """Vectorized BC1 (DXT1) decoder returning uint8 (H, W, 4)."""
+    bw = max(1, (width + 3) // 4)
+    bh = max(1, (height + 3) // 4)
+    nblk = bw * bh
+    b = np.frombuffer(blocks, dtype=np.uint8)[: nblk * 8].reshape(nblk, 8)
+
+    c0 = b[:, 0].astype(np.uint16) | (b[:, 1].astype(np.uint16) << 8)
+    c1 = b[:, 2].astype(np.uint16) | (b[:, 3].astype(np.uint16) << 8)
+    idx = (
+        b[:, 4].astype(np.uint32)
+        | (b[:, 5].astype(np.uint32) << 8)
+        | (b[:, 6].astype(np.uint32) << 16)
+        | (b[:, 7].astype(np.uint32) << 24)
+    )
+
+    r0, g0, b0 = _decode_rgb565(c0)
+    r1, g1, b1 = _decode_rgb565(c1)
+
+    pal = np.zeros((nblk, 4, 4), dtype=np.float32)
+    pal[:, 0, 0], pal[:, 0, 1], pal[:, 0, 2], pal[:, 0, 3] = r0, g0, b0, 255.0
+    pal[:, 1, 0], pal[:, 1, 1], pal[:, 1, 2], pal[:, 1, 3] = r1, g1, b1, 255.0
+
+    gt = c0 > c1
+    pal[gt, 2, 0] = (2.0 * r0[gt] + r1[gt]) / 3.0
+    pal[gt, 2, 1] = (2.0 * g0[gt] + g1[gt]) / 3.0
+    pal[gt, 2, 2] = (2.0 * b0[gt] + b1[gt]) / 3.0
+    pal[gt, 2, 3] = 255.0
+
+    pal[gt, 3, 0] = (r0[gt] + 2.0 * r1[gt]) / 3.0
+    pal[gt, 3, 1] = (g0[gt] + 2.0 * g1[gt]) / 3.0
+    pal[gt, 3, 2] = (b0[gt] + 2.0 * b1[gt]) / 3.0
+    pal[gt, 3, 3] = 255.0
+
+    le = ~gt
+    pal[le, 2, 0] = 0.5 * (r0[le] + r1[le])
+    pal[le, 2, 1] = 0.5 * (g0[le] + g1[le])
+    pal[le, 2, 2] = 0.5 * (b0[le] + b1[le])
+    pal[le, 2, 3] = 255.0
+
+    pal[le, 3, 0] = 0.0
+    pal[le, 3, 1] = 0.0
+    pal[le, 3, 2] = 0.0
+    pal[le, 3, 3] = 0.0 if has_alpha else 255.0
+
+    shifts = (np.arange(16, dtype=np.uint32) * 2)[None, :]
+    codes = ((idx[:, None] >> shifts) & 0x3).astype(np.intp)
+    pixels = pal[np.arange(nblk)[:, None], codes]  # (nblk, 16, 4)
+    pixels = pixels.reshape(bh, bw, 4, 4, 4).transpose(0, 2, 1, 3, 4).reshape(bh * 4, bw * 4, 4)
+    return np.clip(pixels[:height, :width], 0, 255).astype(np.uint8)
+
+
+def _decode_bc4_channel(alpha_blocks: np.ndarray, nblk: int) -> np.ndarray:
+    """Decode nblk 8-byte BC4/DXT5-alpha blocks to float32 (nblk, 16) in [0..255]."""
+    a0 = alpha_blocks[:, 0].astype(np.float32)
+    a1 = alpha_blocks[:, 1].astype(np.float32)
+
+    bits = np.zeros((nblk,), dtype=np.uint64)
+    for k in range(6):
+        bits |= alpha_blocks[:, 2 + k].astype(np.uint64) << np.uint64(8 * k)
+
+    pal = np.zeros((nblk, 8), dtype=np.float32)
+    pal[:, 0] = a0
+    pal[:, 1] = a1
+
+    gt = a0 > a1
+    for i in range(1, 7):
+        pal[gt, i + 1] = ((7 - i) * a0[gt] + i * a1[gt]) / 7.0
+
+    le = ~gt
+    for i in range(1, 5):
+        pal[le, i + 1] = ((5 - i) * a0[le] + i * a1[le]) / 5.0
+    pal[le, 6] = 0.0
+    pal[le, 7] = 255.0
+
+    shifts = (np.arange(16, dtype=np.uint64) * 3)[None, :]
+    codes = ((bits[:, None] >> shifts) & np.uint64(0x7)).astype(np.intp)
+    return pal[np.arange(nblk)[:, None], codes]
+
+
+def _decode_bc3(raw: bytes, width: int, height: int) -> np.ndarray:
+    bw = max(1, (width + 3) // 4)
+    bh = max(1, (height + 3) // 4)
+    nblk = bw * bh
+    b = np.frombuffer(raw, dtype=np.uint8)[: nblk * 16].reshape(nblk, 16)
+
+    alpha = _decode_bc4_channel(b[:, :8], nblk)
+    alpha_img = alpha.reshape(bh, bw, 4, 4).transpose(0, 2, 1, 3).reshape(bh * 4, bw * 4)[:height, :width]
+
+    color_blocks = np.ascontiguousarray(b[:, 8:]).tobytes()
+    rgba = _decode_bc1_blocks(color_blocks, width, height, has_alpha=False)
+    rgba[:, :, 3] = np.clip(alpha_img, 0, 255).astype(np.uint8)
+    return rgba
+
+
+def _decode_bc2(raw: bytes, width: int, height: int) -> np.ndarray:
+    bw = max(1, (width + 3) // 4)
+    bh = max(1, (height + 3) // 4)
+    nblk = bw * bh
+    b = np.frombuffer(raw, dtype=np.uint8)[: nblk * 16].reshape(nblk, 16)
+
+    a_bits = np.zeros((nblk,), dtype=np.uint64)
+    for k in range(8):
+        a_bits |= b[:, k].astype(np.uint64) << np.uint64(8 * k)
+    shifts = (np.arange(16, dtype=np.uint64) * 4)[None, :]
+    a4 = ((a_bits[:, None] >> shifts) & np.uint64(0xF)).astype(np.float32) * (255.0 / 15.0)
+    alpha_img = a4.reshape(bh, bw, 4, 4).transpose(0, 2, 1, 3).reshape(bh * 4, bw * 4)[:height, :width]
+
+    color_blocks = np.ascontiguousarray(b[:, 8:]).tobytes()
+    rgba = _decode_bc1_blocks(color_blocks, width, height, has_alpha=False)
+    rgba[:, :, 3] = np.clip(alpha_img, 0, 255).astype(np.uint8)
+    return rgba
+
+
+def _decode_bc5(raw: bytes, width: int, height: int) -> np.ndarray:
+    """Decode BC5 / ATI2 / PF_NormalMap_HQ into OpenGL tangent-space RGBA float32."""
+    bw = max(1, (width + 3) // 4)
+    bh = max(1, (height + 3) // 4)
+    nblk = bw * bh
+    b = np.frombuffer(raw, dtype=np.uint8)[: nblk * 16].reshape(nblk, 16)
+
+    x_u8 = _decode_bc4_channel(b[:, :8], nblk).reshape(bh, bw, 4, 4).transpose(0, 2, 1, 3).reshape(bh * 4, bw * 4)[:height, :width]
+    y_u8 = _decode_bc4_channel(b[:, 8:], nblk).reshape(bh, bw, 4, 4).transpose(0, 2, 1, 3).reshape(bh * 4, bw * 4)[:height, :width]
+
+    nx = (x_u8 / 255.0) * 2.0 - 1.0
+    ny = (y_u8 / 255.0) * 2.0 - 1.0
+    # Convert DirectX normal Y (down) -> OpenGL/Blender normal Y (up)
+    ny_gl = -ny
+    nz = np.sqrt(np.maximum(0.0, 1.0 - nx * nx - ny_gl * ny_gl))
+
+    out = np.empty((height, width, 4), dtype=np.float32)
+    out[:, :, 0] = nx * 0.5 + 0.5
+    out[:, :, 1] = ny_gl * 0.5 + 0.5
+    out[:, :, 2] = nz * 0.5 + 0.5
+    out[:, :, 3] = 1.0
+    return out
+
+
+def decode_texture_pixels(raw: bytes, width: int, height: int, pixel_format: str, is_normal_map: bool = False) -> Optional[np.ndarray]:
+    """Decode raw mip bytes to bottom-up float32 (H, W, 4) in [0, 1]."""
+    fmt = pixel_format
+    if fmt == "PF_DXT1":
+        u8 = _decode_bc1_blocks(raw, width, height, has_alpha=True)
+        out = u8.astype(np.float32) / 255.0
+    elif fmt == "PF_DXT3":
+        u8 = _decode_bc2(raw, width, height)
+        out = u8.astype(np.float32) / 255.0
+    elif fmt == "PF_DXT5":
+        u8 = _decode_bc3(raw, width, height)
+        out = u8.astype(np.float32) / 255.0
+    elif fmt in ("PF_NormalMap_HQ", "PF_BC5", "PF_ATI2"):
+        out = _decode_bc5(raw, width, height)
+    elif fmt == "PF_V8U8":
+        arr = np.frombuffer(raw, dtype=np.int8)[: width * height * 2].reshape(height, width, 2).astype(np.float32)
+        nx = arr[:, :, 0] / 127.0
+        ny_gl = -arr[:, :, 1] / 127.0
+        nz = np.sqrt(np.maximum(0.0, 1.0 - nx * nx - ny_gl * ny_gl))
+        out = np.empty((height, width, 4), dtype=np.float32)
+        out[:, :, 0] = np.clip(nx * 0.5 + 0.5, 0.0, 1.0)
+        out[:, :, 1] = np.clip(ny_gl * 0.5 + 0.5, 0.0, 1.0)
+        out[:, :, 2] = np.clip(nz * 0.5 + 0.5, 0.0, 1.0)
+        out[:, :, 3] = 1.0
+    elif fmt == "PF_G8":
+        g = np.frombuffer(raw, dtype=np.uint8)[: width * height].reshape(height, width).astype(np.float32) / 255.0
+        out = np.empty((height, width, 4), dtype=np.float32)
+        out[:, :, 0] = g
+        out[:, :, 1] = g
+        out[:, :, 2] = g
+        out[:, :, 3] = 1.0
+    elif fmt in ("PF_A8R8G8B8", "PF_B8G8R8A8"):
+        bgra = np.frombuffer(raw, dtype=np.uint8)[: width * height * 4].reshape(height, width, 4).astype(np.float32) / 255.0
+        out = bgra[:, :, [2, 1, 0, 3]]
+    elif fmt == "PF_R8G8B8":
+        rgb = np.frombuffer(raw, dtype=np.uint8)[: width * height * 3].reshape(height, width, 3).astype(np.float32) / 255.0
+        out = np.ones((height, width, 4), dtype=np.float32)
+        out[:, :, :3] = rgb
+    elif fmt == "PF_FloatRGBA":
+        out = np.frombuffer(raw, dtype=np.float16)[: width * height * 4].reshape(height, width, 4).astype(np.float32)
+    else:
+        return None
+
+    # If a DXT1/DXT5 texture is flagged as a normal map (e.g. CompressionSettings=TC_Normalmap), flip green channel DX->GL
+    if is_normal_map and fmt in ("PF_DXT1", "PF_DXT3", "PF_DXT5", "PF_A8R8G8B8", "PF_B8G8R8A8"):
+        out[:, :, 1] = 1.0 - out[:, :, 1]
+
+    # Flip vertically because UE3 is top-down and Blender images are bottom-up
+    return np.ascontiguousarray(out[::-1, :, :])
+
+
+def _load_mip_bytes(mip: TextureMip, tfc_name: Optional[str], resolver: Optional[AssetResolver]) -> Optional[bytes]:
+    if mip.flags & BULKDATA_UNUSED:
+        return None
+    raw: Optional[bytes] = None
+    if mip.flags & BULKDATA_STORE_IN_SEPARATE_FILE:
+        if tfc_name and resolver is not None and mip.size_on_disk > 0:
+            raw = resolver.read_tfc_slice(tfc_name, mip.offset_in_file, mip.size_on_disk)
+    else:
+        raw = mip.inline_data
+
+    if raw is None or len(raw) == 0:
+        return None
+
+    if mip.flags & (BULKDATA_COMPRESSED_ZLIB | BULKDATA_COMPRESSED_LZO):
+        return decompress_ue3_blocks(raw)
+    return raw
+
+
+def parse_texture2d(
+    pkg: ME3Package,
+    exp: ExportEntry,
+    resolver: Optional[AssetResolver] = None,
+    max_size: int = 2048,
+    decode: bool = True,
+) -> Texture2DData:
+    """Parse a Texture2D export and optionally decode the best mip <= max_size."""
+    props, r = parse_export_properties(pkg, exp)
+
+    fmt_prop = props.get("Format")
+    pixel_format = str(fmt_prop) if fmt_prop is not None else "PF_Unknown"
+    tfc_prop = props.get("TextureFileCacheName")
+    tfc_name = str(tfc_prop) if tfc_prop is not None and str(tfc_prop) != "None" else None
+
+    comp_settings = str(props.get("CompressionSettings", ""))
+    is_normal = (
+        pixel_format in ("PF_NormalMap_HQ", "PF_BC5", "PF_ATI2", "PF_V8U8")
+        or "Normalmap" in comp_settings
+        or "norm" in exp.object_name.lower()
+    )
+    srgb = bool(props.get("SRGB", True)) and not is_normal
+
+    mip_count = r.read_i32()
+    mips: List[TextureMip] = []
+    for _ in range(mip_count):
+        flags, elem_cnt, size_on_disk, offset_in_file = r.unpack("<iiii")
+        inline_data: Optional[bytes] = None
+        if not (flags & BULKDATA_UNUSED) and not (flags & BULKDATA_STORE_IN_SEPARATE_FILE) and size_on_disk > 0:
+            inline_data = r.read_bytes(size_on_disk)
+        sx, sy = r.unpack("<ii")
+        mips.append(
+            TextureMip(
+                flags=flags,
+                element_count=elem_cnt,
+                size_on_disk=size_on_disk,
+                offset_in_file=offset_in_file,
+                width=sx,
+                height=sy,
+                inline_data=inline_data,
+            )
+        )
+
+    chosen_w = int(props.get("SizeX", 0) or 0)
+    chosen_h = int(props.get("SizeY", 0) or 0)
+    rgba: Optional[np.ndarray] = None
+
+    if decode and mips:
+        # Filter usable mips (prefer <= max_size; fallback to smallest available if all exceed)
+        usable = [m for m in mips if not (m.flags & BULKDATA_UNUSED) and m.width > 0 and m.height > 0]
+        within = [m for m in usable if max(m.width, m.height) <= max_size] if max_size > 0 else usable
+        candidates = within if within else usable[-1:]
+        for mip in candidates:
+            raw_bytes = _load_mip_bytes(mip, tfc_name, resolver)
+            if raw_bytes is None:
+                continue
+            decoded = decode_texture_pixels(raw_bytes, mip.width, mip.height, pixel_format, is_normal_map=is_normal)
+            if decoded is not None:
+                chosen_w = mip.width
+                chosen_h = mip.height
+                rgba = decoded
+                break
+
+    return Texture2DData(
+        name=exp.object_name,
+        full_path=pkg.get_full_object_path(exp.uindex),
+        width=chosen_w,
+        height=chosen_h,
+        pixel_format=pixel_format,
+        tfc_name=tfc_name,
+        srgb=srgb,
+        is_normal_map=is_normal,
+        rgba=rgba,
+    )

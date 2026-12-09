@@ -1,0 +1,784 @@
+"""Blender 5.2 Image and Principled BSDF Material builder for Mass Effect 3."""
+
+from __future__ import annotations
+
+import math
+from typing import Dict, Optional, Tuple
+
+import bpy
+
+from ..me3_io.asset_resolver import AssetResolver
+from ..me3_io.material import MaterialData, TextureRef, parse_material
+from ..me3_io.package import ExportEntry, ME3Package
+from ..me3_io.texture import parse_texture2d
+
+
+_SELECTOR_VEC_KEYWORDS = ("chooser", "mixer", "picker")
+
+
+def _get_tex_ci(mdata: MaterialData, *names: str) -> Optional[TextureRef]:
+    low_map = {k.lower(): v for k, v in mdata.all_textures.items()}
+    for name in names:
+        hit = low_map.get(name.lower())
+        if hit is not None:
+            return hit
+    for name in names:
+        nl = name.lower()
+        for ref in mdata.referenced_textures:
+            if nl in ref.export.object_name.lower():
+                return ref
+    return None
+
+
+def _get_vec_ci(mdata: MaterialData, *names: str) -> Optional[Tuple[float, float, float, float]]:
+    low_map = {k.lower(): v for k, v in mdata.vectors.items()}
+    for name in names:
+        hit = low_map.get(name.lower())
+        if hit is not None:
+            return hit
+    return None
+
+
+def _get_scalar_ci(mdata: MaterialData, *names: str, default: Optional[float] = None) -> Optional[float]:
+    low_map = {k.lower(): v for k, v in mdata.scalars.items()}
+    for name in names:
+        hit = low_map.get(name.lower())
+        if hit is not None:
+            return hit
+    return default
+
+
+def _get_switch_ci(mdata: MaterialData, *names: str, default: bool = False) -> bool:
+    low_map = {k.lower(): v for k, v in mdata.static_switches.items()}
+    for name in names:
+        hit = low_map.get(name.lower())
+        if hit is not None:
+            return hit
+    return default
+
+
+def _spec_power_to_roughness(spec_pwr: float) -> float:
+    return max(0.08, min(0.92, math.sqrt(2.0 / (max(spec_pwr, 1.0) + 2.0))))
+
+
+def _clamp_rgb(col: Tuple[float, ...], max_val: float = 2.0) -> Tuple[float, float, float, float]:
+    return (
+        max(0.0, min(max_val, float(col[0]))),
+        max(0.0, min(max_val, float(col[1]))),
+        max(0.0, min(max_val, float(col[2]))),
+        1.0,
+    )
+
+
+def _mix_rgba_socket(node: bpy.types.Node, name: str, is_output: bool = False):
+    sockets = node.outputs if is_output else node.inputs
+    for sock in sockets:
+        if sock.name == name and sock.type == "RGBA":
+            return sock
+    return sockets[name]
+
+
+def _make_mix_rgba(
+    nodes: bpy.types.NodeTree,
+    blend_type: str,
+    factor: float,
+    loc: Tuple[int, int],
+    clamp_result: bool = False,
+) -> bpy.types.Node:
+    node = nodes.new("ShaderNodeMix")
+    node.data_type = "RGBA"
+    node.blend_type = blend_type
+    node.clamp_result = clamp_result
+    node.inputs["Factor"].default_value = factor
+    node.location = loc
+    return node
+
+
+def _make_multiply_tint(
+    nodes: bpy.types.NodeTree,
+    links: bpy.types.NodeLinks,
+    color_socket,
+    tint_rgb: Tuple[float, float, float, float],
+    loc: Tuple[int, int],
+):
+    mix = _make_mix_rgba(nodes, "MULTIPLY", 1.0, loc)
+    _mix_rgba_socket(mix, "B").default_value = tint_rgb
+    links.new(color_socket, _mix_rgba_socket(mix, "A"))
+    return _mix_rgba_socket(mix, "Result", is_output=True)
+
+
+def _make_map_range(
+    nodes: bpy.types.NodeTree,
+    links: bpy.types.NodeLinks,
+    val_socket,
+    to_min: float,
+    to_max: float,
+    loc: Tuple[int, int],
+):
+    mr = nodes.new("ShaderNodeMapRange")
+    mr.clamp = True
+    mr.inputs["From Min"].default_value = 0.0
+    mr.inputs["From Max"].default_value = 1.0
+    mr.inputs["To Min"].default_value = to_min
+    mr.inputs["To Max"].default_value = to_max
+    mr.location = loc
+    links.new(val_socket, mr.inputs["Value"])
+    return mr.outputs["Result"]
+
+
+def _add_uv_mapping(
+    nodes: bpy.types.NodeTree,
+    links: bpy.types.NodeLinks,
+    scale_x: float,
+    scale_y: float,
+    loc: Tuple[int, int],
+):
+    if abs(scale_x - 1.0) < 1e-4 and abs(scale_y - 1.0) < 1e-4:
+        return None
+    tc = nodes.new("ShaderNodeTexCoord")
+    tc.location = (loc[0] - 200, loc[1])
+    mp = nodes.new("ShaderNodeMapping")
+    mp.location = loc
+    mp.inputs["Scale"].default_value = (scale_x, scale_y, 1.0)
+    links.new(tc.outputs["UV"], mp.inputs["Vector"])
+    return mp.outputs["Vector"]
+
+
+class MaterialBuilder:
+    """Caches decoded Blender Images and Materials across meshes and level instances."""
+
+    def __init__(self, resolver: Optional[AssetResolver], max_texture_size: int = 2048, import_textures: bool = True) -> None:
+        self.resolver = resolver
+        self.max_texture_size = max_texture_size
+        self.import_textures = import_textures
+        self._image_cache: Dict[Tuple[str, int, bool], Optional[bpy.types.Image]] = {}
+        self._mat_cache: Dict[Tuple[str, int], bpy.types.Material] = {}
+
+    def get_or_create_image(self, tex_ref: TextureRef, force_non_color: bool = False) -> Optional[bpy.types.Image]:
+        if not self.import_textures:
+            return None
+        key = (tex_ref.pkg.name.lower(), tex_ref.export.uindex, bool(force_non_color))
+        if key in self._image_cache:
+            return self._image_cache[key]
+
+        try:
+            tdata = parse_texture2d(
+                tex_ref.pkg,
+                tex_ref.export,
+                resolver=self.resolver,
+                max_size=self.max_texture_size,
+                decode=True,
+            )
+        except Exception:
+            self._image_cache[key] = None
+            return None
+
+        if tdata.rgba is None or tdata.width <= 0 or tdata.height <= 0:
+            self._image_cache[key] = None
+            return None
+
+        img = bpy.data.images.new(
+            name=tex_ref.export.object_name,
+            width=tdata.width,
+            height=tdata.height,
+            alpha=True,
+            float_buffer=False,
+        )
+        img.colorspace_settings.name = "Non-Color" if (force_non_color or not tdata.srgb) else "sRGB"
+        img.pixels.foreach_set(tdata.rgba.ravel())
+        img.pack()
+        self._image_cache[key] = img
+        return img
+
+    def _add_tex_node(
+        self,
+        nodes: bpy.types.NodeTree,
+        links: bpy.types.NodeLinks,
+        ref: Optional[TextureRef],
+        loc: Tuple[int, int],
+        label: str,
+        force_non_color: bool = False,
+        uv_socket=None,
+    ) -> Optional[bpy.types.ShaderNodeTexImage]:
+        if ref is None:
+            return None
+        img = self.get_or_create_image(ref, force_non_color=force_non_color)
+        if img is None:
+            return None
+        node = nodes.new("ShaderNodeTexImage")
+        node.image = img
+        node.label = label
+        node.location = loc
+        if uv_socket is not None:
+            links.new(uv_socket, node.inputs["Vector"])
+        return node
+
+    def _add_normal_chain(
+        self,
+        nodes: bpy.types.NodeTree,
+        links: bpy.types.NodeLinks,
+        norm_node: Optional[bpy.types.ShaderNodeTexImage],
+        bsdf: bpy.types.Node,
+        detail_node: Optional[bpy.types.ShaderNodeTexImage] = None,
+        detail_strength: float = 0.5,
+    ) -> None:
+        if norm_node is None and detail_node is None:
+            return
+        nmap = nodes.new("ShaderNodeNormalMap")
+        nmap.location = (-120, -260)
+        if norm_node is not None and detail_node is not None:
+            mix = _make_mix_rgba(nodes, "OVERLAY", max(0.05, min(0.4, detail_strength * 0.3)), (-260, -280))
+            links.new(norm_node.outputs["Color"], _mix_rgba_socket(mix, "A"))
+            links.new(detail_node.outputs["Color"], _mix_rgba_socket(mix, "B"))
+            links.new(_mix_rgba_socket(mix, "Result", is_output=True), nmap.inputs["Color"])
+        elif norm_node is not None:
+            links.new(norm_node.outputs["Color"], nmap.inputs["Color"])
+        else:
+            links.new(detail_node.outputs["Color"], nmap.inputs["Color"])
+        links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+
+    def _apply_blend_mode(
+        self,
+        mat: bpy.types.Material,
+        mdata: MaterialData,
+        nodes: bpy.types.NodeTree,
+        links: bpy.types.NodeLinks,
+        bsdf: bpy.types.Node,
+        out_node: bpy.types.Node,
+        color_socket=None,
+        alpha_socket=None,
+    ) -> None:
+        bm = mdata.blend_mode
+        if bm == "BLEND_Additive":
+            transp = nodes.new("ShaderNodeBsdfTransparent")
+            transp.location = (80, 180)
+            emis = nodes.new("ShaderNodeEmission")
+            emis.location = (80, 40)
+            emis.inputs["Strength"].default_value = 1.5
+            if color_socket is not None:
+                links.new(color_socket, emis.inputs["Color"])
+            elif bsdf.inputs["Base Color"].default_value[:3] != (0.8, 0.8, 0.8):
+                emis.inputs["Color"].default_value = bsdf.inputs["Base Color"].default_value
+            add_sh = nodes.new("ShaderNodeAddShader")
+            add_sh.location = (260, 100)
+            links.new(transp.outputs["BSDF"], add_sh.inputs[0])
+            links.new(emis.outputs["Emission"], add_sh.inputs[1])
+            links.new(add_sh.outputs["Shader"], out_node.inputs["Surface"])
+            mat.surface_render_method = "BLENDED"
+            return
+
+        if mdata.unlit:
+            if color_socket is not None:
+                links.new(color_socket, bsdf.inputs["Emission Color"])
+            else:
+                bsdf.inputs["Emission Color"].default_value = bsdf.inputs["Base Color"].default_value
+            bsdf.inputs["Emission Strength"].default_value = 1.0
+            bsdf.inputs["Base Color"].default_value = (0.0, 0.0, 0.0, 1.0)
+            bsdf.inputs["Roughness"].default_value = 1.0
+
+        if bm == "BLEND_Masked":
+            if alpha_socket is not None:
+                gt = nodes.new("ShaderNodeMath")
+                gt.operation = "GREATER_THAN"
+                gt.location = (-120, 420)
+                gt.inputs[1].default_value = mdata.opacity_mask_clip
+                links.new(alpha_socket, gt.inputs[0])
+                links.new(gt.outputs[0], bsdf.inputs["Alpha"])
+            mat.surface_render_method = "DITHERED"
+        elif bm in ("BLEND_Translucent", "BLEND_AlphaComposite"):
+            if alpha_socket is not None:
+                links.new(alpha_socket, bsdf.inputs["Alpha"])
+            else:
+                mat_toks = f"{mdata.name} {mdata.root_material}".lower()
+                is_vol = mdata.unlit or any(tok in mat_toks for tok in ("falloff", "fog", "volumetric", "shimmer"))
+                bsdf.inputs["Alpha"].default_value = 0.08 if is_vol else 0.25
+            mat.surface_render_method = "BLENDED"
+
+    def _build_me3_opaque(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        tile_x, tile_y = 1.0, 1.0
+        if _get_switch_ci(mdata, "Base_Mat_Tile_Switch"):
+            if _get_switch_ci(mdata, "Base_Mat_NUT_switch"):
+                tile_x = _get_scalar_ci(mdata, "Base_Mat_Tile_X", default=1.0) or 1.0
+                tile_y = _get_scalar_ci(mdata, "Base_Mat_Tile_Y", default=1.0) or 1.0
+            else:
+                t = _get_scalar_ci(mdata, "Base_Mat_Tile", default=1.0) or 1.0
+                tile_x, tile_y = t, t
+        base_uv = _add_uv_mapping(nodes, links, tile_x, tile_y, (-660, 220))
+
+        diff_ref = _get_tex_ci(mdata, "Diffuse") or mdata.diffuse_tex
+        diff_node = self._add_tex_node(nodes, links, diff_ref, (-440, 260), "Diffuse", uv_socket=base_uv)
+        color_sock = diff_node.outputs["Color"] if diff_node is not None else None
+        alpha_sock = diff_node.outputs["Alpha"] if diff_node is not None else None
+
+        if _get_switch_ci(mdata, "Diff_Tint_Switch"):
+            tint = _get_vec_ci(mdata, "Diff_tint")
+            if tint is not None:
+                ctint = _clamp_rgb(tint, 2.0)
+                if color_sock is not None:
+                    color_sock = _make_multiply_tint(nodes, links, color_sock, ctint, (-180, 260))
+                else:
+                    bsdf.inputs["Base Color"].default_value = ctint
+        if color_sock is not None:
+            links.new(color_sock, bsdf.inputs["Base Color"])
+
+        norm_node = None
+        if _get_switch_ci(mdata, "Base_Norm_Switch", default=True):
+            norm_ref = _get_tex_ci(mdata, "Base_Normal") or mdata.normal_tex
+            norm_node = self._add_tex_node(nodes, links, norm_ref, (-440, -240), "Base Normal", force_non_color=True, uv_socket=base_uv)
+
+        detail_node = None
+        if _get_switch_ci(mdata, "Detail_Norm_Switch"):
+            d_ref = _get_tex_ci(mdata, "Detail_Norm")
+            if d_ref is not None:
+                if _get_switch_ci(mdata, "Det_Norm_NUT_switch"):
+                    dx = _get_scalar_ci(mdata, "Det_Norm_Tile_X", default=5.0) or 5.0
+                    dy = _get_scalar_ci(mdata, "Det_Norm_Tile_Y", default=5.0) or 5.0
+                else:
+                    dt = _get_scalar_ci(mdata, "Detail_Norm_Tile", default=5.0) or 5.0
+                    dx, dy = dt, dt
+                det_uv = _add_uv_mapping(nodes, links, dx, dy, (-660, -480))
+                detail_node = self._add_tex_node(nodes, links, d_ref, (-440, -480), "Detail Normal", force_non_color=True, uv_socket=det_uv)
+
+        det_strength = _get_scalar_ci(mdata, "Detail_Norm_Intensity", default=0.5) or 0.5
+        self._add_normal_chain(nodes, links, norm_node, bsdf, detail_node=detail_node, detail_strength=det_strength)
+
+        base_rough = max(0.25, _spec_power_to_roughness(_get_scalar_ci(mdata, "Spec_Pwr", default=25.0) or 25.0))
+        bsdf.inputs["Roughness"].default_value = base_rough
+
+        spec_val_sock = None
+        if _get_switch_ci(mdata, "Spec_Alpha_Switch") and diff_node is not None:
+            spec_val_sock = diff_node.outputs["Alpha"]
+        elif _get_switch_ci(mdata, "Spec_RBG_Switch"):
+            s_ref = _get_tex_ci(mdata, "Spec_RGB")
+            s_node = self._add_tex_node(nodes, links, s_ref, (-440, 0), "Spec_RGB", force_non_color=True, uv_socket=base_uv)
+            if s_node is not None:
+                chooser = _get_vec_ci(mdata, "Spec_RGB_Chooser") or (1.0, 0.0, 0.0, 1.0)
+                dot = nodes.new("ShaderNodeVectorMath")
+                dot.operation = "DOT_PRODUCT"
+                dot.location = (-240, 0)
+                dot.inputs[1].default_value = (chooser[0], chooser[1], chooser[2])
+                links.new(s_node.outputs["Color"], dot.inputs[0])
+                spec_val_sock = dot.outputs["Value"]
+        elif _get_switch_ci(mdata, "SpecIMG_Switch"):
+            sa_ref = _get_tex_ci(mdata, "Spec_IMG_A")
+            sa_node = self._add_tex_node(nodes, links, sa_ref, (-440, 0), "Spec_IMG_A", force_non_color=True, uv_socket=base_uv)
+            if sa_node is not None:
+                spec_val_sock = sa_node.outputs["Color"]
+
+        if spec_val_sock is not None:
+            links.new(spec_val_sock, bsdf.inputs["Specular IOR Level"])
+            rough_sock = _make_map_range(nodes, links, spec_val_sock, 0.85, base_rough, (-140, -40))
+            links.new(rough_sock, bsdf.inputs["Roughness"])
+
+        if _get_switch_ci(mdata, "Emis_Switch"):
+            emis_sock = None
+            if _get_switch_ci(mdata, "Emis_Toggle_MSK/Diff_Alpha") and diff_node is not None:
+                emis_sock = diff_node.outputs["Alpha"]
+            else:
+                em_ref = _get_tex_ci(mdata, "Emis_MSK") or mdata.emissive_tex
+                em_node = self._add_tex_node(nodes, links, em_ref, (-440, -700), "Emissive Mask", uv_socket=base_uv)
+                if em_node is not None:
+                    emis_sock = em_node.outputs["Color"]
+            if emis_sock is not None:
+                ecol = _get_vec_ci(mdata, "Emis_Color_Intensity")
+                if ecol is not None:
+                    emis_sock = _make_multiply_tint(nodes, links, emis_sock, _clamp_rgb(ecol, 3.0), (-180, -700))
+                links.new(emis_sock, bsdf.inputs["Emission Color"])
+                bsdf.inputs["Emission Strength"].default_value = 1.5
+
+        self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, color_sock, alpha_sock)
+
+    def _build_vertex_blend_ice(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        s_tile = _get_scalar_ci(mdata, "Surface_Tiling", default=1.0) or 1.0
+        i_tile = _get_scalar_ci(mdata, "Thick_Ice_Tiling", default=1.0) or 1.0
+        m_tx = _get_scalar_ci(mdata, "Ice_Mask_TileX", default=1.0) or 1.0
+        m_ty = _get_scalar_ci(mdata, "Ice_Mask_TileY", default=1.0) or 1.0
+
+        surf_uv = _add_uv_mapping(nodes, links, s_tile, s_tile, (-760, 320))
+        ice_uv = _add_uv_mapping(nodes, links, i_tile, i_tile, (-760, 40))
+        mask_uv = _add_uv_mapping(nodes, links, m_tx, m_ty, (-760, 580))
+
+        s_diff = self._add_tex_node(nodes, links, _get_tex_ci(mdata, "Surface_Diff") or mdata.diffuse_tex, (-520, 320), "Surface Diff", uv_socket=surf_uv)
+        i_diff = self._add_tex_node(nodes, links, _get_tex_ci(mdata, "Ice_Diff"), (-520, 40), "Ice Diff", uv_socket=ice_uv)
+        s_norm = self._add_tex_node(nodes, links, _get_tex_ci(mdata, "Surface_Norm") or mdata.normal_tex, (-520, -240), "Surface Norm", force_non_color=True, uv_socket=surf_uv)
+        i_norm = self._add_tex_node(nodes, links, _get_tex_ci(mdata, "Ice_Norm"), (-520, -500), "Ice Norm", force_non_color=True, uv_socket=ice_uv)
+        m_node = self._add_tex_node(nodes, links, _get_tex_ci(mdata, "Ice_Mask"), (-520, 580), "Ice Mask", force_non_color=True, uv_socket=mask_uv)
+
+        vcol = nodes.new("ShaderNodeVertexColor")
+        vcol.layer_name = "Color"
+        vcol.location = (-740, 780)
+        sep = nodes.new("ShaderNodeSeparateColor")
+        sep.location = (-540, 780)
+        links.new(vcol.outputs["Color"], sep.inputs["Color"])
+
+        inv = nodes.new("ShaderNodeMath")
+        inv.operation = "SUBTRACT"
+        inv.use_clamp = True
+        inv.location = (-360, 780)
+        inv.inputs[0].default_value = 1.0
+        links.new(sep.outputs["Red"], inv.inputs[1])
+        blend_sock = inv.outputs[0]
+
+        if m_node is not None:
+            mul_m = nodes.new("ShaderNodeMath")
+            mul_m.operation = "MULTIPLY"
+            mul_m.use_clamp = True
+            mul_m.location = (-200, 680)
+            links.new(blend_sock, mul_m.inputs[0])
+            links.new(m_node.outputs["Color"], mul_m.inputs[1])
+            blend_sock = mul_m.outputs[0]
+
+        s_sock = s_diff.outputs["Color"] if s_diff is not None else None
+        s_tint = _get_vec_ci(mdata, "Surface_Tint")
+        if s_sock is not None and s_tint is not None:
+            s_sock = _make_multiply_tint(nodes, links, s_sock, _clamp_rgb(s_tint, 1.5), (-280, 320))
+
+        i_sock = i_diff.outputs["Color"] if i_diff is not None else None
+        i_tint = _get_vec_ci(mdata, "Ice_Tint")
+        if i_sock is not None and i_tint is not None:
+            i_sock = _make_multiply_tint(nodes, links, i_sock, _clamp_rgb(i_tint, 1.5), (-280, 40))
+
+        final_col = None
+        if s_sock is not None and i_sock is not None:
+            mix_c = _make_mix_rgba(nodes, "MIX", 0.5, (-80, 260))
+            links.new(blend_sock, mix_c.inputs["Factor"])
+            links.new(s_sock, _mix_rgba_socket(mix_c, "A"))
+            links.new(i_sock, _mix_rgba_socket(mix_c, "B"))
+            final_col = _mix_rgba_socket(mix_c, "Result", is_output=True)
+        else:
+            final_col = s_sock or i_sock
+        if final_col is not None:
+            links.new(final_col, bsdf.inputs["Base Color"])
+
+        if s_norm is not None and i_norm is not None:
+            mix_n = _make_mix_rgba(nodes, "MIX", 0.5, (-260, -320))
+            links.new(blend_sock, mix_n.inputs["Factor"])
+            links.new(s_norm.outputs["Color"], _mix_rgba_socket(mix_n, "A"))
+            links.new(i_norm.outputs["Color"], _mix_rgba_socket(mix_n, "B"))
+            nmap = nodes.new("ShaderNodeNormalMap")
+            nmap.location = (-80, -320)
+            links.new(_mix_rgba_socket(mix_n, "Result", is_output=True), nmap.inputs["Color"])
+            links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+        else:
+            self._add_normal_chain(nodes, links, s_norm or i_norm, bsdf)
+
+        rough_sock = _make_map_range(nodes, links, blend_sock, 0.55, 0.18, (-80, -40))
+        links.new(rough_sock, bsdf.inputs["Roughness"])
+        self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, final_col, None)
+
+    def _build_placeable(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        diff_ref = _get_tex_ci(mdata, "Simple Diffuse") or mdata.diffuse_tex
+        diff_node = self._add_tex_node(nodes, links, diff_ref, (-420, 260), "Simple Diffuse")
+        color_sock = diff_node.outputs["Color"] if diff_node is not None else None
+        alpha_sock = diff_node.outputs["Alpha"] if diff_node is not None else None
+
+        tint = _get_vec_ci(mdata, "Simple_Diffuse_Tint", "Diff_tint")
+        if color_sock is not None and tint is not None:
+            color_sock = _make_multiply_tint(nodes, links, color_sock, _clamp_rgb(tint, 2.0), (-180, 260))
+        if color_sock is not None:
+            links.new(color_sock, bsdf.inputs["Base Color"])
+
+        norm_ref = _get_tex_ci(mdata, "NormalMap") or mdata.normal_tex
+        norm_node = self._add_tex_node(nodes, links, norm_ref, (-420, -260), "NormalMap", force_non_color=True)
+        self._add_normal_chain(nodes, links, norm_node, bsdf)
+
+        msk3_ref = _get_tex_ci(mdata, "MSK3 Red- Spec Green - Emis/Relfc Blue -Sppwr", "MSK3") or mdata.specular_tex
+        msk3_node = self._add_tex_node(nodes, links, msk3_ref, (-420, 0), "MSK3", force_non_color=True)
+        if msk3_node is not None:
+            sep = nodes.new("ShaderNodeSeparateColor")
+            sep.location = (-200, 0)
+            links.new(msk3_node.outputs["Color"], sep.inputs["Color"])
+            links.new(sep.outputs["Red"], bsdf.inputs["Specular IOR Level"])
+            rough_sock = _make_map_range(nodes, links, sep.outputs["Blue"], 0.85, 0.15, (-20, -40))
+            links.new(rough_sock, bsdf.inputs["Roughness"])
+
+        self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, color_sock, alpha_sock)
+
+    def _build_ld_hardsurfaces(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        diff_ref = _get_tex_ci(mdata, "LD_Hardsurfaces_Sheet01") or mdata.diffuse_tex
+        diff_node = self._add_tex_node(nodes, links, diff_ref, (-420, 260), "LD Sheet")
+        color_sock = diff_node.outputs["Color"] if diff_node is not None else None
+        alpha_sock = diff_node.outputs["Alpha"] if diff_node is not None else None
+
+        tint = _get_vec_ci(mdata, "Mat_Tint_General", "Mat_Tint_White")
+        if tint is not None:
+            ctint = _clamp_rgb(tint, 1.5)
+            if color_sock is not None:
+                color_sock = _make_multiply_tint(nodes, links, color_sock, ctint, (-180, 260))
+            else:
+                bsdf.inputs["Base Color"].default_value = ctint
+        if color_sock is not None:
+            links.new(color_sock, bsdf.inputs["Base Color"])
+
+        norm_ref = _get_tex_ci(mdata, "LD_Hardsurfaces_Norm") or mdata.normal_tex
+        norm_node = self._add_tex_node(nodes, links, norm_ref, (-420, -260), "LD Normal", force_non_color=True)
+        self._add_normal_chain(nodes, links, norm_node, bsdf)
+
+        det_ref = _get_tex_ci(mdata, "Detail_Msk") or mdata.specular_tex
+        det_node = self._add_tex_node(nodes, links, det_ref, (-420, 0), "Detail_Msk", force_non_color=True)
+        if det_node is not None:
+            rough_sock = _make_map_range(nodes, links, det_node.outputs["Color"], 0.75, 0.25, (-160, 0))
+            links.new(rough_sock, bsdf.inputs["Roughness"])
+        else:
+            bsdf.inputs["Roughness"].default_value = _spec_power_to_roughness(_get_scalar_ci(mdata, "Spec_Pwr", default=15.0) or 15.0)
+
+        em_ref = _get_tex_ci(mdata, "Emis_Sheet") or mdata.emissive_tex
+        em_col = _get_vec_ci(mdata, "Emis_Hotspot_Color")
+        if em_ref is not None and em_col is not None and max(em_col[:3]) > 1e-4:
+            em_node = self._add_tex_node(nodes, links, em_ref, (-420, -520), "Emis_Sheet")
+            if em_node is not None:
+                em_sock = _make_multiply_tint(nodes, links, em_node.outputs["Color"], _clamp_rgb(em_col, 2.0), (-180, -520))
+                links.new(em_sock, bsdf.inputs["Emission Color"])
+                bsdf.inputs["Emission Strength"].default_value = 1.0
+
+        self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, color_sock, alpha_sock)
+
+    def _build_multiplayer_master(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        diff_ref = _get_tex_ci(mdata, "Diffuse_Stack_Map") or mdata.diffuse_tex
+        diff_node = self._add_tex_node(nodes, links, diff_ref, (-620, 280), "Diffuse_Stack_Map")
+        tint_node = self._add_tex_node(nodes, links, _get_tex_ci(mdata, "Tint_Map"), (-860, 560), "Tint_Map", force_non_color=True)
+
+        color_sock = diff_node.outputs["Color"] if diff_node is not None else None
+        alpha_sock = diff_node.outputs["Alpha"] if diff_node is not None else None
+
+        if tint_node is not None and color_sock is not None:
+            sep = nodes.new("ShaderNodeSeparateColor")
+            sep.location = (-620, 560)
+            links.new(tint_node.outputs["Color"], sep.inputs["Color"])
+
+            tint01 = _get_vec_ci(mdata, "Tint_Color01") or (1.0, 1.0, 1.0, 1.0)
+            tint02 = _get_vec_ci(mdata, "Tint_Color02") or (1.0, 1.0, 1.0, 1.0)
+            skin_col = _get_vec_ci(mdata, "SkinTone")
+            skin_mask = _get_scalar_ci(mdata, "skin_mask", default=0.0) or 0.0
+
+            m1 = _make_mix_rgba(nodes, "MIX", 0.0, (-420, 620))
+            _mix_rgba_socket(m1, "A").default_value = (1.0, 1.0, 1.0, 1.0)
+            _mix_rgba_socket(m1, "B").default_value = _clamp_rgb(tint01, 1.5)
+            links.new(sep.outputs["Red"], m1.inputs["Factor"])
+            cur_tint = _mix_rgba_socket(m1, "Result", is_output=True)
+
+            m2 = _make_mix_rgba(nodes, "MIX", 0.0, (-260, 620))
+            _mix_rgba_socket(m2, "B").default_value = _clamp_rgb(tint02, 1.5)
+            links.new(sep.outputs["Green"], m2.inputs["Factor"])
+            links.new(cur_tint, _mix_rgba_socket(m2, "A"))
+            cur_tint = _mix_rgba_socket(m2, "Result", is_output=True)
+
+            if skin_col is not None and skin_mask > 0.01:
+                m3 = _make_mix_rgba(nodes, "MIX", 0.0, (-100, 620))
+                _mix_rgba_socket(m3, "B").default_value = _clamp_rgb(skin_col, 1.5)
+                links.new(tint_node.outputs["Alpha"], m3.inputs["Factor"])
+                links.new(cur_tint, _mix_rgba_socket(m3, "A"))
+                cur_tint = _mix_rgba_socket(m3, "Result", is_output=True)
+
+            mul_diff = _make_mix_rgba(nodes, "MULTIPLY", 1.0, (-140, 320))
+            links.new(color_sock, _mix_rgba_socket(mul_diff, "A"))
+            links.new(cur_tint, _mix_rgba_socket(mul_diff, "B"))
+            color_sock = _mix_rgba_socket(mul_diff, "Result", is_output=True)
+
+        if color_sock is not None:
+            links.new(color_sock, bsdf.inputs["Base Color"])
+
+        norm_node = self._add_tex_node(nodes, links, _get_tex_ci(mdata, "Normal_Map") or mdata.normal_tex, (-440, -260), "Normal_Map", force_non_color=True)
+        self._add_normal_chain(nodes, links, norm_node, bsdf)
+
+        spec_node = self._add_tex_node(nodes, links, _get_tex_ci(mdata, "Spec_Stack_Map") or mdata.specular_tex, (-440, 0), "Spec_Stack_Map", force_non_color=True)
+        if spec_node is not None:
+            s_sep = nodes.new("ShaderNodeSeparateColor")
+            s_sep.location = (-220, 0)
+            links.new(spec_node.outputs["Color"], s_sep.inputs["Color"])
+            links.new(s_sep.outputs["Red"], bsdf.inputs["Specular IOR Level"])
+            rough_sock = _make_map_range(nodes, links, s_sep.outputs["Green"], 0.85, 0.20, (-40, -40))
+            links.new(rough_sock, bsdf.inputs["Roughness"])
+
+            emis_col = _get_vec_ci(mdata, "Emissive")
+            if emis_col is not None and max(emis_col[:3]) > 1e-4:
+                em_sock = _make_multiply_tint(nodes, links, spec_node.outputs["Alpha"], _clamp_rgb(emis_col, 2.0), (-140, -520))
+                links.new(em_sock, bsdf.inputs["Emission Color"])
+                blowout = _get_scalar_ci(mdata, "Emissive Blowout", default=1.5) or 1.5
+                bsdf.inputs["Emission Strength"].default_value = max(0.0, min(3.0, blowout))
+
+        self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, color_sock, alpha_sock)
+
+    def _build_snow_pile(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        s_tile = _get_scalar_ci(mdata, "Snow_Diff_Tile", default=1.0) or 1.0
+        n_tx = _get_scalar_ci(mdata, "Snow_Norm_TileX", default=1.0) or 1.0
+        n_ty = _get_scalar_ci(mdata, "Snow_Norm_TileY", default=1.0) or 1.0
+
+        diff_uv = _add_uv_mapping(nodes, links, s_tile, s_tile, (-660, 260))
+        norm_uv = _add_uv_mapping(nodes, links, n_tx, n_ty, (-660, -260))
+
+        diff_node = self._add_tex_node(nodes, links, _get_tex_ci(mdata, "Snow_Diff") or mdata.diffuse_tex, (-420, 260), "Snow_Diff", uv_socket=diff_uv)
+        color_sock = diff_node.outputs["Color"] if diff_node is not None else None
+        alpha_sock = diff_node.outputs["Alpha"] if diff_node is not None else None
+
+        tint = _get_vec_ci(mdata, "Diffuse_Tint")
+        if color_sock is not None and tint is not None:
+            color_sock = _make_multiply_tint(nodes, links, color_sock, _clamp_rgb(tint, 1.5), (-180, 260))
+        if color_sock is not None:
+            links.new(color_sock, bsdf.inputs["Base Color"])
+
+        norm_node = self._add_tex_node(nodes, links, _get_tex_ci(mdata, "Snow_Norm") or mdata.normal_tex, (-420, -260), "Snow_Norm", force_non_color=True, uv_socket=norm_uv)
+        self._add_normal_chain(nodes, links, norm_node, bsdf)
+        bsdf.inputs["Roughness"].default_value = 0.65
+        self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, color_sock, alpha_sock)
+
+    def _build_generic_pbr(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        diff_ref = mdata.diffuse_tex or _get_tex_ci(mdata, "Texture_Name")
+        if diff_ref is None:
+            for ref in mdata.referenced_textures:
+                if ref not in (mdata.normal_tex, mdata.specular_tex, mdata.emissive_tex, mdata.opacity_tex):
+                    diff_ref = ref
+                    break
+
+        diff_node = self._add_tex_node(nodes, links, diff_ref, (-420, 260), "Diffuse")
+        color_sock = diff_node.outputs["Color"] if diff_node is not None else None
+        alpha_sock = diff_node.outputs["Alpha"] if diff_node is not None else None
+
+        tint = _get_vec_ci(mdata, "Diff_tint", "Diffuse_Tint", "Base_Color", "Color1", "Color/Bright", "Color")
+        if tint is None:
+            for vname, val in mdata.vectors.items():
+                low = vname.lower()
+                if any(tok in low for tok in _SELECTOR_VEC_KEYWORDS):
+                    continue
+                if any(k in low for k in ("diff", "color", "tint", "albedo")):
+                    tint = val
+                    break
+
+        if tint is not None:
+            ctint = _clamp_rgb(tint, 2.0)
+            if color_sock is not None:
+                color_sock = _make_multiply_tint(nodes, links, color_sock, ctint, (-180, 260))
+            else:
+                bsdf.inputs["Base Color"].default_value = ctint
+        if color_sock is not None:
+            links.new(color_sock, bsdf.inputs["Base Color"])
+
+        norm_node = self._add_tex_node(nodes, links, mdata.normal_tex, (-420, -260), "Normal", force_non_color=True)
+        self._add_normal_chain(nodes, links, norm_node, bsdf)
+
+        spec_pwr = _get_scalar_ci(mdata, "Spec_Pwr", "Spec_Power", default=None)
+        bsdf.inputs["Roughness"].default_value = _spec_power_to_roughness(spec_pwr) if spec_pwr is not None else 0.55
+
+        spec_node = self._add_tex_node(nodes, links, mdata.specular_tex, (-420, 0), "Specular/Mask", force_non_color=True)
+        if spec_node is not None:
+            s_sep = nodes.new("ShaderNodeSeparateColor")
+            s_sep.location = (-200, 0)
+            links.new(spec_node.outputs["Color"], s_sep.inputs["Color"])
+            links.new(s_sep.outputs["Red"], bsdf.inputs["Specular IOR Level"])
+
+        emis_allowed = _get_switch_ci(mdata, "Emis_Switch", default=True)
+        if emis_allowed:
+            emis_node = self._add_tex_node(nodes, links, mdata.emissive_tex, (-420, -520), "Emissive")
+            if emis_node is not None:
+                links.new(emis_node.outputs["Color"], bsdf.inputs["Emission Color"])
+                bsdf.inputs["Emission Strength"].default_value = 1.5
+            elif "emmisive" in mdata.name.lower() or "emissive" in mdata.name.lower():
+                bright = _get_vec_ci(mdata, "Color/Bright")
+                if bright is not None:
+                    if color_sock is not None:
+                        em_sock = _make_multiply_tint(nodes, links, color_sock, _clamp_rgb(bright, 2.0), (-180, -520))
+                        links.new(em_sock, bsdf.inputs["Emission Color"])
+                    else:
+                        bsdf.inputs["Emission Color"].default_value = _clamp_rgb(bright, 2.0)
+                    bsdf.inputs["Emission Strength"].default_value = 1.5
+
+        opac_node = self._add_tex_node(nodes, links, mdata.opacity_tex, (-420, 520), "Opacity", force_non_color=True)
+        if opac_node is not None:
+            alpha_sock = opac_node.outputs["Color"]
+
+        self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, color_sock, alpha_sock)
+
+    def _build_fogsheet(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        fog_vec = _get_vec_ci(mdata, "Color (A is luminosity)", "Color")
+        fog_col = _clamp_rgb(fog_vec, 1.5) if fog_vec is not None else (0.4, 0.45, 0.5, 1.0)
+        bsdf.inputs["Base Color"].default_value = (0.0, 0.0, 0.0, 1.0)
+        bsdf.inputs["Roughness"].default_value = 1.0
+        bsdf.inputs["Emission Color"].default_value = fog_col
+        bsdf.inputs["Emission Strength"].default_value = 1.0
+
+        falloff_node = self._add_tex_node(nodes, links, _get_tex_ci(mdata, "FalloffTexture"), (-520, 320), "FalloffTexture", force_non_color=True)
+        alpha_sock = None
+        if falloff_node is not None:
+            mixer = _get_vec_ci(mdata, "Falloff_Mixer (R G B)") or (0.0, 1.0, 0.0, 1.0)
+            dot = nodes.new("ShaderNodeVectorMath")
+            dot.operation = "DOT_PRODUCT"
+            dot.location = (-320, 320)
+            dot.inputs[1].default_value = (mixer[0], mixer[1], mixer[2])
+            links.new(falloff_node.outputs["Color"], dot.inputs[0])
+            alpha_sock = dot.outputs["Value"]
+
+            mul1_node = self._add_tex_node(nodes, links, _get_tex_ci(mdata, "MultiplyTexture1"), (-520, 60), "MultiplyTexture1", force_non_color=True)
+            if mul1_node is not None:
+                sep = nodes.new("ShaderNodeSeparateColor")
+                sep.location = (-320, 60)
+                links.new(mul1_node.outputs["Color"], sep.inputs["Color"])
+                mul_a = nodes.new("ShaderNodeMath")
+                mul_a.operation = "MULTIPLY"
+                mul_a.use_clamp = True
+                mul_a.location = (-160, 220)
+                links.new(alpha_sock, mul_a.inputs[0])
+                links.new(sep.outputs["Red"], mul_a.inputs[1])
+                alpha_sock = mul_a.outputs[0]
+
+        if alpha_sock is not None:
+            scale_a = nodes.new("ShaderNodeMath")
+            scale_a.operation = "MULTIPLY"
+            scale_a.use_clamp = True
+            scale_a.location = (-20, 220)
+            scale_a.inputs[1].default_value = 0.15
+            links.new(alpha_sock, scale_a.inputs[0])
+            links.new(scale_a.outputs[0], bsdf.inputs["Alpha"])
+        else:
+            bsdf.inputs["Alpha"].default_value = 0.08
+
+        mat.surface_render_method = "BLENDED"
+
+    def get_or_create_material(self, pkg: ME3Package, exp: ExportEntry) -> bpy.types.Material:
+        key = (pkg.name.lower(), exp.uindex)
+        cached = self._mat_cache.get(key)
+        if cached is not None:
+            return cached
+
+        mat = bpy.data.materials.new(name=exp.object_name)
+        if mat.node_tree is None:
+            mat.use_nodes = True
+
+        nt = mat.node_tree
+        nodes = nt.nodes
+        links = nt.links
+        nodes.clear()
+
+        out_node = nodes.new("ShaderNodeOutputMaterial")
+        out_node.location = (440, 0)
+        bsdf = nodes.new("ShaderNodeBsdfPrincipled")
+        bsdf.location = (100, 0)
+        links.new(bsdf.outputs["BSDF"], out_node.inputs["Surface"])
+
+        try:
+            mdata = parse_material(pkg, exp, resolver=self.resolver)
+        except Exception:
+            self._mat_cache[key] = mat
+            return mat
+
+        mat.use_backface_culling = not mdata.two_sided
+
+        root = mdata.root_material.lower()
+        if root == "me3_opaque_mm":
+            self._build_me3_opaque(mat, mdata, nodes, links, bsdf, out_node)
+        elif root == "vertexblend_surface2ice_mm":
+            self._build_vertex_blend_ice(mat, mdata, nodes, links, bsdf, out_node)
+        elif root == "placeable_mm":
+            self._build_placeable(mat, mdata, nodes, links, bsdf, out_node)
+        elif root == "ld_hardsurfaces_mm":
+            self._build_ld_hardsurfaces(mat, mdata, nodes, links, bsdf, out_node)
+        elif root in ("multiplayer_master_mat", "mp_tnt_master_mat"):
+            self._build_multiplayer_master(mat, mdata, nodes, links, bsdf, out_node)
+        elif root in ("snow_pile_01_mm", "snow_pile_bg_01_mm"):
+            self._build_snow_pile(mat, mdata, nodes, links, bsdf, out_node)
+        elif root == "fogsheet_mm":
+            self._build_fogsheet(mat, mdata, nodes, links, bsdf, out_node)
+        else:
+            self._build_generic_pbr(mat, mdata, nodes, links, bsdf, out_node)
+
+        self._mat_cache[key] = mat
+        return mat

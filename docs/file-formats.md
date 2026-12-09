@@ -1,0 +1,395 @@
+# Mass Effect 3 File Formats
+
+This document specifies the binary file formats, archive containers, Unreal Engine 3 (UE3) serialization primitives, and asset layouts parsed by [`me3_io`](../me3_io/__init__.py). All multi-byte integers and floats are **little-endian** unless noted otherwise.
+
+---
+
+## 1. Container & Archive Formats
+
+### 1.1 `.pcc` Package Format ([`me3_io/package.py`](../me3_io/package.py))
+
+Mass Effect 3 packages use Unreal Engine 3 package version `684` / licensee version `194`.
+
+#### Package Header
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `magic` | `uint32` | Must equal `0x9E2A83C1` (`PCC_MAGIC`). |
+| `version` | `uint16` | Package format version (typically `684`). |
+| `licensee_version` | `uint16` | BioWare licensee version (typically `194`). |
+| `total_header_size` | `int32` | Byte size of package header tables. |
+| `folder_name` | `FString` | Cooked folder name string. |
+| `package_flags` | `uint32` | Bitfield; `0x02000000` (`PKG_STORE_COMPRESSED`) enables chunk compression. |
+| `unk0` | `uint32` | Skipped/unknown `uint32`. |
+| `name_count`, `name_offset` | `int32`, `int32` | Count and uncompressed buffer offset of Name Table. |
+| `export_count`, `export_offset` | `int32`, `int32` | Count and uncompressed buffer offset of Export Table. |
+| `import_count`, `import_offset` | `int32`, `int32` | Count and uncompressed buffer offset of Import Table. |
+| `depends_offset`, `unk_offset` | `int32`, `int32` | Dependency / auxiliary table offsets. |
+| *(padding / unknown)* | `12 bytes` | 3 `int32`s skipped. |
+| `guid` | `16 bytes` | Package GUID. |
+| `gen_count` | `int32` | Number of generation entries (`FGenerationInfo`). |
+| `generations` | `gen_count * 12 bytes` | Each entry: `ExportCount`, `NameCount`, `NetObjectCount` (`3 x int32`). |
+| `engine_version` | `int32` | UE3 engine version. |
+| `cooker_version` | `int32` | BioWare/UE3 cooker version. |
+| *(source / unknown)* | `8 bytes` | Skipped before compression fields. |
+| `compression_flags` | `uint32` | `0` = none, `1` = zlib, `2` = LZO1X. |
+| `chunk_count` | `int32` | Number of compressed chunk descriptors. |
+
+#### Compressed Chunk Layout
+
+When `(package_flags & 0x02000000)` is set and `chunk_count > 0`, the header is immediately followed by `chunk_count` chunk descriptors (`<IIII`):
+
+```text
+ChunkDescriptor (16 bytes):
+  uint32 uncompressed_offset
+  uint32 uncompressed_size
+  uint32 compressed_offset
+  uint32 compressed_size
+```
+
+At `compressed_offset` in the raw file, each chunk stores a `0x9E2A83C1` block header:
+
+```text
+CompressedChunkHeader (16 bytes + block table):
+  uint32 signature          // 0x9E2A83C1
+  uint32 block_size         // defaults to 0x20000 if 0
+  uint32 sum_compressed
+  uint32 sum_uncompressed
+  BlockEntry[num_blocks]    // num_blocks = ceil(sum_uncompressed / block_size)
+    uint32 comp_size
+    uint32 uncomp_size
+  byte[comp_size] payloads...
+```
+
+Each block payload is decompressed using `compression_flags` (`0` raw copy, `1` `zlib.decompress`, `2` pure-Python `_decompress_lzo1x`) and written sequentially starting at `uncompressed_offset` into the reconstructed package buffer. All subsequent offsets (`name_offset`, `import_offset`, `export_offset`, `ExportEntry.serial_offset`) index into this decompressed buffer.
+
+#### Package Tables & `uindex` Addressing
+
+- **Name Table** (at `name_offset`): `name_count` sequential `FString` values.
+- **Import Table** (at `import_offset`): `import_count` fixed 28-byte records (`<7i`):
+
+  | Field | Type | Description |
+  | --- | --- | --- |
+  | `class_package_idx`, `_cp_num` | `int32`, `int32` | `FName` index/number of the class's package. |
+  | `class_name_idx`, `_cl_num` | `int32`, `int32` | `FName` index/number of the object's class. |
+  | `outer_index` | `int32` | Parent object `uindex` (`0` if top-level package). |
+  | `object_name_idx`, `object_number` | `int32`, `int32` | `FName` index/number of the imported object. |
+
+- **Export Table** (at `export_offset`): `export_count` variable-length records:
+
+  | Field | Type | Description |
+  | --- | --- | --- |
+  | `class_index` | `int32` | `uindex` of class (`0` means `"Class"`). |
+  | `super_index` | `int32` | `uindex` of superclass. |
+  | `outer_index` | `int32` | `uindex` of outer container object. |
+  | `object_name_idx`, `object_name_num` | `int32`, `int32` | Export object `FName`. |
+  | `archetype_index` | `int32` | `uindex` of archetype/template export or import. |
+  | `object_flags` | `uint64` | UE3 `EObjectFlags` (e.g., `RF_HAS_STACK = 0x0200000000000000`, `RF_CLASS_DEFAULT_OBJECT = 0x0000001000000000`). |
+  | `serial_size` | `uint32` | Byte size of serialized export body. |
+  | `serial_offset` | `uint32` | Offset of serialized export body in decompressed package buffer. |
+  | `export_flags` | `int32` | Export flags. |
+  | `gen_net_obj_count` | `int32` | Count of `int32` generation net-object entries immediately following (`gen_net_obj_count * 4` bytes). |
+  | `package_guid` | `16 bytes` | Export package GUID. |
+  | `package_flags` | `uint32` | Export package flags. |
+
+- **`uindex` Convention**:
+  - `uindex == 0`: `None` / null reference.
+  - `uindex > 0`: 1-based Export index (`exports[uindex - 1]`).
+  - `uindex < 0`: 1-based negative Import index (`imports[-uindex - 1]`).
+  - Dot-separated object paths (e.g., `Group.Sub.Name`) are reconstructed by walking `outer_index` upward (capped at depth 64).
+
+---
+
+### 1.2 `.sfar` DLC Archive Format ([`me3_io/sfar.py`](../me3_io/sfar.py))
+
+Mass Effect 3 DLC packages and TFCs are stored inside `Default.sfar` archives.
+
+#### SFAR Header (32 bytes, `<8I`)
+
+| Offset | Field | Type | Description |
+| --- | --- | --- | --- |
+| `0x00` | `magic` | `uint32` | `0x53464152` (`"SFAR"`). |
+| `0x04` | `version` | `uint32` | Archive format version. |
+| `0x08` | `data_offset` | `uint32` | Byte offset where compressed/raw file payloads begin. |
+| `0x0C` | `entry_offset` | `uint32` | Byte offset of the file entry table. |
+| `0x10` | `file_count` | `uint32` | Number of 30-byte `SfarEntry` records. |
+| `0x14` | `block_table_offset` | `uint32` | Byte offset of the `uint16` block-size table. |
+| `0x18` | `max_block_size` | `uint32` | Maximum uncompressed block size (typically `65536`). |
+| `0x1C` | `comp_type` | `uint32` | Compression scheme identifier. |
+
+#### Entry Table & Block Table
+
+- **Entry Table** (at `entry_offset`, `file_count * 30` bytes):
+  - `md5` (`16 bytes`): MD5 digest of the lowercase ASCII internal path.
+  - `block_size_idx` (`int32`): Starting index into the `uint16` block-size table, or `< 0` if stored uncompressed as a single contiguous slice.
+  - `uncompressed_size` (`5 bytes`, little-endian unsigned integer): Total uncompressed byte length.
+  - `data_offset` (`5 bytes`, little-endian unsigned integer): Byte offset in the `.sfar` file where the entry's blocks begin.
+- **Block Size Table** (from `block_table_offset` to `data_offset`): `(data_offset - block_table_offset) // 2` `uint16` compressed block sizes.
+- **Internal File List**: Located via the fixed MD5 `b55019cbf9d3da65d55b321c0019697c`. Its decompressed UTF-8 text contains newline-separated internal paths; hashing each `path.lower().encode("ascii")` maps filenames back to their `SfarEntry`.
+- **Decompression**:
+  - If `block_size_idx < 0`: read `uncompressed_size` bytes directly from `data_offset`.
+  - Otherwise, iterate in chunks of `expected_u = min(max_block_size, remaining)` using consecutive `csize = block_sizes[blk_idx]`:
+    - `csize == 0` or `csize == max_block_size`: uncompressed block of `expected_u` bytes.
+    - Otherwise: read `csize` bytes; ME3 SFAR omits the 8-byte uncompressed size from the LZMA header, so `SfarArchive._read_entry_bytes` prepends `struct.pack("<Q", expected_u)` after the 5-byte LZMA properties (`raw[:5] + u64(expected_u) + raw[5:]`) and decodes with `lzma.FORMAT_ALONE`.
+
+---
+
+### 1.3 `.tfc` Texture File Cache ([`me3_io/asset_resolver.py`](../me3_io/asset_resolver.py), [`me3_io/texture.py`](../me3_io/texture.py))
+
+`.tfc` files (e.g., `Textures.tfc`, `CharTextures.tfc`, DLC `.tfc` files) are flat binary stores of high-resolution `Texture2D` mip payloads referenced by `TextureFileCacheName` on the texture export. When a `TextureMip` has `BULKDATA_STORE_IN_SEPARATE_FILE` (`0x01`), its `offset_in_file` and `size_on_disk` specify the byte slice to read from `<TextureFileCacheName>.tfc` (either on disk or extracted from a DLC `.sfar`).
+
+---
+
+## 2. UE3 Primitives, Bulk Data & Tagged Properties
+
+### 2.1 Binary Primitives ([`me3_io/binary_reader.py`](../me3_io/binary_reader.py))
+
+| Type | Binary Layout | Notes |
+| --- | --- | --- |
+| `FName` | `int32 index`, `int32 number` | Resolves to `names[index]`; formatted as `"{name}_{number - 1}"` when `number > 0`. |
+| `FString` | `int32 length`, `bytes` | `length == 0` -> `""`; `length > 0` -> `length` bytes Latin-1 (NUL-trimmed); `length < 0` -> `(-length) * 2` bytes UTF-16LE (NUL-trimmed). |
+| `FVector` | `3 x float32` (`<3f`) | `(X, Y, Z)` in UE3 cm (LH, Z-up). |
+| `FVector2D` | `2 x float32` (`<2f`) | `(U, V)`. |
+| `FVector4` / `FQuat` | `4 x float32` (`<4f`) | `(X, Y, Z, W)`. |
+| `FRotator` | `3 x int32` (`<3i`) | `(Pitch, Yaw, Roll)` in UE3 angle units (`65536 = 360°`). |
+| `FMatrix` | `16 x float32` (`<16f`) | Row-major 4x4 transformation matrix (translation in indices `12..14`). |
+| `FBox` | `FVector min`, `FVector max`, `uint8 is_valid` | Axis-aligned bounding box (25 bytes). |
+| `FBoxSphereBounds` | `FVector origin`, `FVector extent`, `float32 radius` | Bounding box + sphere (28 bytes). |
+| `FLinearColor` | `4 x float32` (`<4f`) | `(R, G, B, A)` linear floats. |
+| `FColor` | `4 x uint8` (`<4B`) | Stored in memory as `(B, G, R, A)` and reordered to `(R, G, B, A)`. |
+| `FPackedNormal` | `uint32` | Lower 3 bytes `(X, Y, Z)` mapped via `(byte / 127.5) - 1.0`, then unit-normalized (falling back to `(0, 0, 1)` if length `<= 1e-6`). |
+
+### 2.2 `FBulkData` & Block Decompression
+
+Every `FBulkData` record starts with a 16-byte header (`<4i`):
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `flags` | `int32` | `BulkDataFlags` bitmask. |
+| `element_count` | `int32` | Logical element count. |
+| `size_on_disk` | `int32` | Byte size of stored payload. |
+| `offset_in_file` | `int32` | External file offset (used for `.tfc` mips). |
+
+Flags defined in [`me3_io/binary_reader.py`](../me3_io/binary_reader.py):
+- `0x01` `BULKDATA_STORE_IN_SEPARATE_FILE` — Payload resides in external `.tfc` at `offset_in_file`.
+- `0x02` `BULKDATA_COMPRESSED_ZLIB` — Payload is compressed with zlib (`0x9E2A83C1` chunk blocks or raw zlib).
+- `0x10` `BULKDATA_COMPRESSED_LZO` — LZO compression flag.
+- `0x20` `BULKDATA_UNUSED` — Empty/stripped payload.
+- `0x40` `BULKDATA_SEPARATE_DATA` — Separate data flag constant.
+
+Inline payloads appear immediately after the 16-byte header when neither `BULKDATA_UNUSED` nor `BULKDATA_STORE_IN_SEPARATE_FILE` is set and `size_on_disk > 0`. Compressed bulk payloads starting with `0x9E2A83C1` are decoded by `decompress_ue3_blocks` using the same block table layout as `.pcc` chunks (falling back to raw `zlib.decompress` if `0x9E2A83C1` is absent).
+
+### 2.3 Export Object Header & Tagged Properties ([`me3_io/properties.py`](../me3_io/properties.py))
+
+Before an export's tagged property stream begins, `skip_object_header` advances past UE3 object-level pre-property fields:
+
+1. **State Frame** (when `exp.object_flags & RF_HAS_STACK`):
+   - `node` (`int32`), `state_node` (`int32`), `probe_mask` (`uint64`), `latent_action` (`int16`), `stack_count` (`int32`), `stack_count * 12` bytes of state frames, `offset` (`int32`).
+2. **Component Template Header** (else if `is_component_class(exp.class_name)`—meaning `class_name` ends with `"Component"` or starts with `"Distribution"`—and not `RF_CLASS_DEFAULT_OBJECT`):
+   - `template_owner_class` (`int32`).
+   - If the export or any of its `outer_index` ancestors has `RF_CLASS_DEFAULT_OBJECT | RF_ARCHETYPE_OBJECT` (`0x08`) or a name starting with `"Default__"`, also reads `template_name` (`FName`).
+3. **Net Index** (whenever not `RF_CLASS_DEFAULT_OBJECT`): `net_index` (`int32`).
+
+#### Tagged Property Stream (`read_tagged_properties`)
+
+Properties repeat sequentially until a property name `FName` resolves to `"None"`:
+
+```text
+FName  prop_name        // "None" terminates the property list
+FName  prop_type        // e.g. IntProperty, StructProperty, ArrayProperty, ...
+int32  prop_size        // byte size of payload (excluding type/enum metadata FNames below)
+int32  array_index      // static array element index
+[type metadata]         // StructProperty: FName struct_type; ByteProperty: FName enum_type
+byte[prop_size] value
+```
+
+Type decoding rules:
+- `StructProperty`: Reads `struct_type` (`FName`). Fixed-layout structs (`Vector`, `Rotator`, `Quat`, `LinearColor`, `Color`, `Matrix`, `Guid`, `Box`, `Vector2D`, `Vector4`, `IntPoint`, `Plane`) are decoded directly and aligned to `prop_size`; other structs with `prop_size >= 8` are parsed recursively as a `None`-terminated tagged property list, falling back to raw `bytes`.
+- `ByteProperty`: Reads `enum_type` (`FName`). If `prop_size == 8`, reads an `FName` enum value; if `prop_size == 1`, reads `uint8`; otherwise reads raw `bytes`.
+- `BoolProperty`: 1-byte `uint8 != 0` (note: `prop_size` is `0` in UE3).
+- `IntProperty` (`int32`), `FloatProperty` (`float32`), `ObjectProperty` / `ComponentProperty` (`int32` `uindex`), `NameProperty` (`FName`), `StrProperty` (`FString`), `InterfaceProperty` (`int32` when `prop_size == 4`), `DelegateProperty` (`bytes`).
+- `ArrayProperty`: Reads `int32 count`, then decodes elements using:
+  1. `_KNOWN_PRIMITIVE_ARRAYS` (e.g., `Materials`, `StaticMeshComponents`, `LightComponents`, `Components`, `StreamingLevels`, `Sequences`, `PrefabArchetypes`, `Attached`, `Children` as 4B `ObjectProperty`; `TrackBoneNames`, `UseTranslationBoneNames`, `ForceMeshTranslationBoneNames` as 8B `NameProperty`; `CompressedTrackOffsets` as 4B `IntProperty`).
+  2. `_KNOWN_STRUCT_ARRAYS` (`TextureParameterValues`, `VectorParameterValues`, `ScalarParameterValues`, `FontParameterValues`, `StaticSwitchParameterValues`, `StaticComponentMaskParameterValues`) or tagged-property lookahead (`_looks_like_tagged_property_start`).
+  3. Exact stride fallback (`4` -> `int32`, `8` -> `FName`, `12` -> `FVector`, `16` -> `bytes[16]`), or raw `bytes`.
+
+After `"None"`, `PropertyCollection.binary_offset` points to the start of class-specific binary data.
+
+---
+
+## 3. Asset Binary Formats
+
+### 3.1 `StaticMesh` ([`me3_io/static_mesh.py`](../me3_io/static_mesh.py))
+
+Immediately following tagged properties, `parse_static_mesh` reads:
+
+1. `bounds`: `FBoxSphereBounds` (28 bytes) and `body_setup`: `int32` (`uindex`).
+2. `kDOPTree`: `RootBound` (`24 bytes` / 6 floats), `Nodes` bulk array (`int32 elem_size, int32 count`, skipped), `Triangles` bulk array (`int32 elem_size, int32 count`, skipped).
+3. `internal_version` (`int32`) and `lod_count` (`int32`, must be `> 0`).
+4. **LOD0**:
+   - `RawTriangles`: `FBulkData` (skipped).
+   - `Elements`: `int32 elem_cnt`, followed by `elem_cnt` sections:
+     - `10 x int32`: `material_uid`, `enable_collision`, `old_enable_collision`, `shadow_casting`, `first_index`, `num_triangles`, `min_vertex_index`, `max_vertex_index`, `material_index`, `frag_cnt`
+     - `frag_cnt * 8` bytes (fracture fragments, if any)
+     - `1 x uint8` flag.
+   - `PositionVertexBuffer`: `5 x int32` (`stride`, `num_vertices`, `unk`, `elem_size`, `count`), then `elem_size * count` bytes of `float32` positions (`[:, :3]`).
+   - `VertexBuffer`: `7 x int32` (`num_uv`, `stride`, `num_vertices`, `bUseFullPrecisionUVs`, `unk`, `elem_size`, `count`), then `elem_size * count` interleaved vertex bytes:
+     - `0..3`: `TangentX` (`FPackedNormal`, `uint32`)
+     - `4..7`: `TangentZ` (`FPackedNormal`, `uint32` -> vertex normal)
+     - `8..`: `num_uv` channels of `(U, V)` (`float32` x 2 = 8 bytes if `bUseFullPrecisionUVs != 0`, else `float16` x 2 = 4 bytes).
+   - `ColorVertexBuffer`: `2 x int32` (`stride`, `num_vertices`). If `num_vertices > 0`, reads `2 x int32` (`elem_size`, `count`) and `elem_size * count` bytes of BGRA vertex colors (reordered to RGBA `[0..1]`).
+   - Second (shadow/legacy) buffer: `4 x int32` (`stride`, `num_vertices`, `elem_size`, `count`), skipping `elem_size * count` bytes if non-zero.
+   - `num_vertices_lod`: `int32`.
+   - `IndexBuffer`: `2 x int32` (`elem_size`, `count`), followed by `uint32` (`elem_size == 4`) or `uint16` (`elem_size == 2`) triangle indices.
+
+---
+
+### 3.2 `SkeletalMesh` ([`me3_io/skeletal_mesh.py`](../me3_io/skeletal_mesh.py))
+
+Immediately following tagged properties, `parse_skeletal_mesh` reads:
+
+1. `bounds`: `FBoxSphereBounds` (28 bytes).
+2. `materials`: `int32 count`, followed by `count` `int32` material `uindex` references.
+3. `origin`: `FVector` (12 bytes) and `rot_origin`: `FRotator` (12 bytes).
+4. `RefSkeleton`: `int32 bone_cnt`, followed by `bone_cnt` bone entries:
+   - `name` (`FName`), `flags` (`uint32`), `orientation` (`FQuat` XYZW), `position` (`FVector`), `num_children` (`int32`), `parent_index` (`int32`), `bone_color` (`uint32`).
+5. `skeletal_depth` (`int32`) and `lod_cnt` (`int32`, must be `> 0`).
+6. **LOD0**:
+   - `Sections`: `int32 sec_cnt`, then `sec_cnt` records of `<HHii` (`material_index`, `chunk_index`, `base_index`, `num_triangles`).
+   - `MultiSizeIndexContainer`: `int32 elem_size, int32 count`, then `uint32` or `uint16` indices.
+   - `LegacyShadowIndices`: `int32 count` + `count * 2` bytes.
+   - `ActiveBoneIndices`: `int32 count` + `count * 2` bytes.
+   - `unk0`: `int32`.
+   - `Chunks`: `int32 chunk_cnt`, each chunk containing:
+     - `base_vertex_index`, `rigid_count`, `soft_count` (`3 x int32`)
+     - `rigid_count * 48` bytes, `soft_count * 64` bytes (editor rigid/soft verts, typically 0 in cooked packages)
+     - `bone_map_count` (`int32`) + `uint16[bone_map_count]` (`BoneMap` mapping chunk-local bone indices `0..len(BoneMap)-1` to `RefSkeleton` indices)
+     - `num_rigid_verts`, `num_soft_verts`, `max_bone_influences` (`3 x int32`).
+   - `size_bytes`, `num_verts`, `unk2`, `req_cnt` (`4 x int32`), followed by `req_cnt` `uint8` `RequiredBones`.
+   - `RawPointIndices`: `FBulkData` (skipped).
+   - `VertexBufferGPUSkin`:
+     - `bUseFullPrecisionUVs` (`int32`), `bUsePackedPosition` (`int32`)
+     - `mesh_extension` (`FVector`), `mesh_origin` (`FVector`)
+     - `stride` (`int32`), `vcnt` (`int32`)
+     - `stride * vcnt` bytes with per-vertex layout:
+
+       | Byte Offset | Field | Format |
+       | --- | --- | --- |
+       | `0..3` | `TangentX` | `FPackedNormal` (`uint32`) |
+       | `4..7` | `TangentZ` | `FPackedNormal` (`uint32` -> vertex normal) |
+       | `8..11` | `InfluenceBones` | `4 x uint8` (chunk-local indices, remapped via `Chunk.BoneMap`) |
+       | `12..15` | `InfluenceWeights` | `4 x uint8` (`weight / 255.0`) |
+       | `16..23` *(if packed)* or `16..27` *(if unpacked)* | `Position` | Packed: `4 x int16` (`(p[:3] / 32767.0) * extension + origin`); Unpacked: `3 x float32` |
+       | `pos_end..stride` | `UV[0..N-1]` | `(stride - uv_off) // uv_step` channels (`8` bytes `float32` x 2 if `full_uv`, else `4` bytes `float16` x 2) |
+
+---
+
+### 3.3 `Texture2D` ([`me3_io/texture.py`](../me3_io/texture.py))
+
+Relevant tagged properties: `Format` (`EPixelFormat`), `TextureFileCacheName` (`FName`), `CompressionSettings`, `SRGB`, `SizeX`, `SizeY`.
+
+Immediately following properties, `parse_texture2d` reads `int32 mip_count`, followed by `mip_count` mip records:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `FBulkData` header | `4 x int32` | `flags`, `element_count`, `size_on_disk`, `offset_in_file`. |
+| `inline_data` | `byte[size_on_disk]` | Present inline if not `BULKDATA_UNUSED` (`0x20`), not `BULKDATA_STORE_IN_SEPARATE_FILE` (`0x01`), and `size_on_disk > 0`. |
+| `width`, `height` | `int32`, `int32` | Mip dimensions in pixels. |
+
+#### Mip Selection & Decompression
+
+1. Usable mips exclude `BULKDATA_UNUSED` (`0x20`) and non-positive dimensions. `parse_texture2d` selects the first usable mip with `max(width, height) <= max_size` (falling back to the smallest usable mip `usable[-1]` if all exceed `max_size`).
+2. Bytes come from `AssetResolver.read_tfc_slice(tfc_name, offset_in_file, size_on_disk)` when `BULKDATA_STORE_IN_SEPARATE_FILE` (`0x01`) is set, or from `inline_data` otherwise.
+3. If `BULKDATA_COMPRESSED_ZLIB` (`0x02`) or `BULKDATA_COMPRESSED_LZO` (`0x10`) is set, `_load_mip_bytes` calls `decompress_ue3_blocks(raw)` (which handles `0x9E2A83C1` zlib blocks or raw zlib).
+
+#### Supported Pixel Formats (`decode_texture_pixels`)
+
+| `EPixelFormat` | Encoding & Decoding Details |
+| --- | --- |
+| `PF_DXT1` | BC1 (4x4 blocks, 8 bytes/block, RGB565 endpoints + 2-bit palette indices, 1-bit alpha when `c0 <= c1`). |
+| `PF_DXT3` | BC2 (4x4 blocks, 16 bytes/block: 8B explicit 4-bit alpha + 8B BC1 color). |
+| `PF_DXT5` | BC3 (4x4 blocks, 16 bytes/block: 8B BC4 interpolated alpha + 8B BC1 color). |
+| `PF_NormalMap_HQ`, `PF_BC5`, `PF_ATI2` | BC5 dual-channel normal map (16 bytes/block: two 8B BC4 channels for `X` and `Y`). Reconstructs `Z = sqrt(max(0, 1 - nx^2 - (-ny)^2))` with DirectX-to-OpenGL green flip (`ny_gl = -ny`) and `alpha = 1.0`. |
+| `PF_V8U8` | Uncompressed signed 2-channel `int8` (`nx = u/127`, `ny_gl = -v/127`, `nz` reconstructed). |
+| `PF_G8` | 8-bit grayscale broadcast to `(g, g, g, 1.0)`. |
+| `PF_A8R8G8B8`, `PF_B8G8R8A8` | 4 x `uint8` BGRA in memory, swizzled to RGBA. |
+| `PF_R8G8B8` | 3 x `uint8` RGB with `alpha = 1.0`. |
+| `PF_FloatRGBA` | 4 x `float16` HDR RGBA converted to `float32`. |
+
+Normal maps are detected when `pixel_format` is in `("PF_NormalMap_HQ", "PF_BC5", "PF_ATI2", "PF_V8U8")`, `"Normalmap"` is in `CompressionSettings`, or `"norm"` is in `exp.object_name.lower()`. For `PF_DXT1`, `PF_DXT3`, `PF_DXT5`, `PF_A8R8G8B8`, and `PF_B8G8R8A8` flagged as normal maps, the green channel is inverted (`1.0 - G`). Finally, all decoded arrays are vertically flipped (`out[::-1, :, :]`) to convert UE3 top-down rows into Blender bottom-up image coordinates.
+
+---
+
+### 3.4 `Material` & `MaterialInstance*` ([`me3_io/material.py`](../me3_io/material.py))
+
+`parse_material` handles `MaterialInstanceConstant`, `MaterialInstanceTimeVarying`, `RvrEffectsMaterialUser`, `Material`, and `DecalMaterial`, walking `Parent` (or `m_pBaseMaterial` for `RvrEffectsMaterialUser`) recursively so child overrides take precedence over parent defaults.
+
+- **Tagged Property Sources**:
+  - `MaterialInstanceConstant` / `MaterialInstanceTimeVarying`: `TextureParameterValues`, `VectorParameterValues`, `ScalarParameterValues`, and `Parent`.
+  - `Material` / `DecalMaterial`: `BlendMode`, `TwoSided`, `LightingModel`, `OpacityMaskClipValue`, direct expression inputs (`DiffuseColor`, `Normal`, `SpecularColor`, `EmissiveColor`, `Opacity`, `OpacityMask`), and `Expressions` array (`MaterialExpressionScalarParameter`, `MaterialExpressionVectorParameter`, `MaterialExpressionStaticSwitchParameter`, and `TextureSample*` nodes).
+- **Cooked Binary Tail (`_parse_fmaterial_binary`)**:
+  Reads `FMaterialResource` after properties:
+  1. `err_cnt` (`int32`) + `err_cnt` `FString` error messages.
+  2. `dep_cnt` (`int32`) + `dep_cnt * 8` bytes of texture/material dependencies.
+  3. `max_dep` (`int32`), `guid` (`16 bytes`), `num_uv` (`int32`).
+  4. `tex_cnt` (`int32`) + `tex_cnt` `int32` `uindex` values (`UniformExpressionTextures`), used to recover texture references on cooked `Material` exports whose `Expressions` were stripped.
+  5. For MICs (`is_mic=True`): skips 28 bytes, reads `lookup_cnt` (`int32`), skips `lookup_cnt * 16 + 4` bytes, reads `base_guid` (`16 bytes`), and reads `sw_cnt` (`int32`) `FStaticParameterSet` switch entries (32 bytes each):
+     - `param_name` (`FName`, 8 bytes)
+     - `bValue` (`int32 != 0`)
+     - `bOverride` (`int32 != 0`)
+     - `ExpressionGUID` (`16 bytes`).
+
+---
+
+### 3.5 `AnimSet`, `BioAnimSetData`, & `AnimSequence` ([`me3_io/animation.py`](../me3_io/animation.py))
+
+- **`AnimSet` / `BioAnimSetData`**:
+  - `AnimSet` reads `TrackBoneNames`, `UseTranslationBoneNames`, and `Sequences` (`uindex[]`).
+  - Because ME3 often moves bone-name arrays out of `AnimSet` into a shared `BioAnimSetData` export referenced by `m_pBioAnimSetData`, `parse_anim_set` resolves `m_pBioAnimSetData` whenever `TrackBoneNames` or `UseTranslationBoneNames` is empty on the `AnimSet`.
+- **`AnimSequence`**:
+  - Properties: `SequenceName`, `SequenceLength`, `NumFrames`, `RateScale`, `TranslationCompressionFormat`, `RotationCompressionFormat`, `KeyEncodingFormat` (`AKF_ConstantKeyLerp` vs `AKF_VariableKeyLerp`), and `CompressedTrackOffsets` (`4 x int32` per bone track: `trans_offset`, `num_trans_keys`, `rot_offset`, `num_rot_keys`).
+  - Binary payload immediately after properties: `int32 byte_stream_len`, followed by `byte[byte_stream_len]` (`CompressedByteStream`).
+
+#### Track Keyframe Codecs
+
+Keys for track `t_idx` are read from `CompressedByteStream` at `trans_offset` / `rot_offset`. When `"VariableKeyLerp"` is in `KeyEncodingFormat` and `num_keys > 1`, the cursor aligns up to a 4-byte boundary (`(pos + 3) & ~3`) after the key values and reads `num_keys` frame indices (`uint16` if `num_frames > 255`, else `uint8`).
+
+**Translation Codecs (`_decode_trans_track`)**:
+
+| Format | Per-Track Header | Per-Key Payload | Decoding |
+| --- | --- | --- | --- |
+| `None`, `ACF_None`, `ACF_Float96NoW`, `""`, or `num_keys == 1` | None | `12 bytes` (`<3f`) | Direct `(x, y, z)`. |
+| `ACF_IntervalFixed32NoW` | `24 bytes` (`mins` `<3f`, `rngs` `<3f`) | `4 bytes` (`uint32`) | Bitfields `10 / 11 / 11`: `mins[0] + (ix/1023)*rngs[0]`, `mins[1] + (iy/2047)*rngs[1]`, `mins[2] + (iz/2047)*rngs[2]`. |
+| `ACF_Identity` | None | `0 bytes` | `(0.0, 0.0, 0.0)` for all keys. |
+
+**Rotation Codecs (`_decode_rot_track`)**:
+
+All `NoW` codecs reconstruct `w = sqrt(max(0, 1 - (x^2 + y^2 + z^2)))` (normalizing `(x, y, z, 0)` if `x^2 + y^2 + z^2 >= 1`).
+
+| Format | Per-Track Header | Per-Key Payload | Decoding |
+| --- | --- | --- | --- |
+| `ACF_Float96NoW` or `num_keys == 1` | None | `12 bytes` (`<3f`) | `(x, y, z)` + reconstructed `w`. |
+| `None`, `ACF_None` | None | `16 bytes` (`<4f`) | Direct `(x, y, z, w)`. |
+| `ACF_BioFixed48` | `24 bytes` (6 floats, skipped) | `6 bytes` (`<3H`) | BioWare 15-bit smallest-three quaternion: `shift = ((u0 >> 15) << 1) \| (u1 >> 15)` selects omitted largest component (`0=X, 1=Y, 2=Z, 3=W`); remaining 3 components decoded via `((u & 0x7FFF) / 32767.0 * 2.0 - 1.0) / sqrt(2)`. |
+| `ACF_Fixed48NoW` | None | `6 bytes` (`<3H`) | `(u - 32767.0) / 32767.0` for `x, y, z` + reconstructed `w`. |
+| `ACF_IntervalFixed32NoW` | `24 bytes` (`mins` `<3f`, `rngs` `<3f`) | `4 bytes` (`uint32`) | Unsigned `11 / 11 / 10` bitfields scaled into `[mins, mins + rngs]` + reconstructed `w`. |
+| `ACF_Fixed32NoW` | None | `4 bytes` (`uint32`) | Signed `11 / 11 / 10` bitfields: `(ix - 1023)/1023`, `(iy - 1023)/1023`, `(iz - 511)/511` + reconstructed `w`. |
+| `ACF_Identity` | None | `0 bytes` | `(0.0, 0.0, 0.0, 1.0)` for all keys. |
+
+---
+
+### 3.6 `Level`, Streaming Levels & Actors ([`me3_io/level.py`](../me3_io/level.py))
+
+- **Streaming Sub-Levels**: `BioWorldInfo` / `WorldInfo` exports list `StreamingLevels` (`uindex[]` of `LevelStreaming*` objects), each providing `PackageName` (`FName`) and `Offset` (`FVector`).
+- **Level Actor List**: `Level` exports store `self_uid` (`int32`), `count` (`int32`), and `count` `int32` actor `uindex` entries immediately after tagged properties. `parse_level` supplements this list with exports of classes `StaticMeshCollectionActor`, `StaticLightCollectionActor`, `StaticMeshActor`, `InterpActor`, `SkeletalMeshActor`, and `SkeletalMeshActorMAT`.
+- **Collection Actors**:
+  - `StaticMeshCollectionActor` (`StaticMeshComponents` property) and `StaticLightCollectionActor` (`LightComponents` property) store a trailing array of 64-byte row-major `FMatrix` (`16 x float32`) transforms after tagged properties—one per component (or per non-zero component entry if nulls are omitted).
+  - Each `StaticMeshComponent` may also have a local `Translation`/`Rotation`/`Scale`/`Scale3D` matrix pre-multiplied onto the collection matrix (`mul_ue3_row_matrices(comp_local, l2w)`).
+- **`StaticMeshComponent` Binary `LODData[0].OverrideVertexColors`**:
+  Immediately after `StaticMeshComponent` tagged properties, `_parse_smc_override_vertex_colors` reads:
+  1. `lod_cnt` (`int32`), `ShadowMaps` (`int32 cnt` + `cnt * 4` bytes), `ShadowVertexBuffers` (`int32 cnt` + `cnt * 4` bytes).
+  2. `LightMapType` (`int32`): `0` = none; `2` = texture lightmap (`g_cnt` `int32` + `g_cnt * 16 + 64` bytes); `1` = vertex lightmap (`g_cnt` `int32` + `g_cnt * 16 + 4` bytes + `FBulkData` + `36 bytes` + `FBulkData`).
+  3. `bHasOverrideVertexColors` (`uint8`): if non-zero, reads `FColorVertexBuffer` (`stride=4`, `num_v`, `elem_size=4`, `count`, followed by `count * 4` BGRA bytes swizzled to RGBA `[0..1]`).
+- **Individual Actors & Lights**:
+  - Actor world matrix (`_actor_matrix`) composes `location`/`Location`, `Rotation` (`FRotator`), `DrawScale`, and `DrawScale3D` using `ue3_rotator_to_matrix4x4` (`FRotationMatrix` row-vector convention). If `PrePivot` is non-zero, a translation matrix `-PrePivot` is pre-multiplied (`mul_ue3_row_matrices(pre_mat, base_mat)`).
+  - `LightComponent` (`PointLightComponent`, `SpotLightComponent`, `DirectionalLightComponent`) reads `bEnabled`, `LightColor` (`FColor`), `Brightness`, `Radius`, `InnerConeAngle`, and `OuterConeAngle`.

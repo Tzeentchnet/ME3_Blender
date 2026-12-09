@@ -1,0 +1,20 @@
+schema_version = "1.0.0"
+
+id = "io_scene_me3"
+version = "1.0.0"
+name = "Mass Effect 3 Importer"
+tagline = "Import ME3 meshes, materials, animations and streaming levels"
+maintainer = "ME3_Blender"
+type = "add-on"
+
+blender_version_min = "5.0.0"
+license = ["SPDX:GPL-3.0-or-later"]
+
+[build]
+paths_exclude_pattern = [
+  "__pycache__/",
+  "/.*",
+  "/dist/",
+  "/tests/",
+  "/docs/",
+]

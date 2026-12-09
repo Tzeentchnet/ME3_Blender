@@ -1,0 +1,375 @@
+"""Blender 5.2 StaticMesh and SkeletalMesh builders."""
+
+from __future__ import annotations
+
+import json
+from typing import Dict, List, Optional, Tuple
+
+import bpy
+import mathutils
+import numpy as np
+
+from ..me3_io.asset_resolver import AssetResolver
+from ..me3_io.package import ExportEntry, ME3Package
+from ..me3_io.skeletal_mesh import SkeletalMeshData, parse_skeletal_mesh
+from ..me3_io.static_mesh import StaticMeshData, parse_static_mesh
+
+from .coords import (
+    ue3_indices_to_blender,
+    ue3_normals_to_blender,
+    ue3_positions_to_blender,
+    ue3_quat_to_blender,
+    ue3_vec_to_blender,
+)
+from .material_builder import MaterialBuilder
+
+
+def _compute_bone_tail_and_roll(
+    wmat: mathutils.Matrix,
+    child_heads: List[mathutils.Vector],
+) -> Tuple[mathutils.Vector, mathutils.Vector]:
+    """Compute tail offset and Z-axis roll target for an EditBone."""
+    head = wmat.to_translation()
+    tail_dir = mathutils.Vector((0.0, 0.05, 0.0))
+    if child_heads:
+        avg = mathutils.Vector((0.0, 0.0, 0.0))
+        for ch_head in child_heads:
+            avg += ch_head - head
+        if avg.length > 0.005:
+            tail_dir = avg / len(child_heads)
+        else:
+            x_axis = (wmat.to_3x3() @ mathutils.Vector((1.0, 0.0, 0.0))).normalized()
+            tail_dir = x_axis * 0.04
+    else:
+        x_axis = (wmat.to_3x3() @ mathutils.Vector((1.0, 0.0, 0.0))).normalized()
+        tail_dir = x_axis * 0.04
+
+    if tail_dir.length < 0.005:
+        tail_dir = mathutils.Vector((0.0, 0.04, 0.0))
+    z_axis = (wmat.to_3x3() @ mathutils.Vector((0.0, 0.0, 1.0))).normalized()
+    return tail_dir, z_axis
+
+
+class MeshBuilder:
+    """Builds and caches Blender Mesh datablocks for StaticMeshes and SkeletalMeshes."""
+
+    def __init__(self, resolver: Optional[AssetResolver], mat_builder: Optional[MaterialBuilder]) -> None:
+        self.resolver = resolver
+        self.mat_builder = mat_builder
+        self._static_cache: Dict[Tuple[str, int], bpy.types.Mesh] = {}
+
+    def _populate_mesh_geometry(
+        self,
+        mesh: bpy.types.Mesh,
+        positions: np.ndarray,
+        normals: np.ndarray,
+        uvs: List[np.ndarray],
+        colors: Optional[np.ndarray],
+        indices: np.ndarray,
+        sections: list,
+        pkg: ME3Package,
+    ) -> None:
+        verts_bl = ue3_positions_to_blender(positions)
+        norms_bl = ue3_normals_to_blender(normals)
+        idx_bl = ue3_indices_to_blender(indices)
+
+        num_verts = len(verts_bl)
+        num_loops = len(idx_bl)
+        num_polys = num_loops // 3
+
+        mesh.vertices.add(num_verts)
+        mesh.vertices.foreach_set("co", verts_bl.ravel())
+
+        mesh.loops.add(num_loops)
+        mesh.loops.foreach_set("vertex_index", idx_bl.astype(np.int32))
+
+        mesh.polygons.add(num_polys)
+        mesh.polygons.foreach_set("loop_start", np.arange(0, num_loops, 3, dtype=np.int32))
+        mesh.polygons.foreach_set("loop_total", np.full(num_polys, 3, dtype=np.int32))
+        mesh.polygons.foreach_set("use_smooth", np.ones(num_polys, dtype=bool))
+
+        # Material slots & per-polygon material_index
+        mat_indices = np.zeros(num_polys, dtype=np.int32)
+        slot_for_sec_mat: Dict[int, int] = {}
+        for sec in sections:
+            m_uid = sec.material_uid
+            slot_idx = sec.material_index
+            while len(mesh.materials) <= slot_idx:
+                mesh.materials.append(None)
+            if m_uid != 0 and slot_idx not in slot_for_sec_mat:
+                res = self.resolver.resolve_object(pkg, m_uid) if self.resolver else ((pkg, pkg.get_export(m_uid)) if m_uid > 0 else None)
+                if res is not None and res[1] is not None and self.mat_builder is not None:
+                    mat = self.mat_builder.get_or_create_material(res[0], res[1])
+                else:
+                    mat = bpy.data.materials.new(name=pkg.resolve_object_name(m_uid))
+                mesh.materials[slot_idx] = mat
+                slot_for_sec_mat[slot_idx] = slot_idx
+            start_poly = sec.first_index // 3
+            end_poly = min(num_polys, start_poly + sec.num_triangles)
+            if start_poly < end_poly:
+                mat_indices[start_poly:end_poly] = slot_idx
+
+        mesh.polygons.foreach_set("material_index", mat_indices)
+
+        # UV layers (flip V: 1.0 - v)
+        for ch_idx, uv_arr in enumerate(uvs):
+            uv_layer = mesh.uv_layers.new(name=f"UVMap" if ch_idx == 0 else f"UVMap_{ch_idx}")
+            uv_flipped = uv_arr.copy()
+            uv_flipped[:, 1] = 1.0 - uv_flipped[:, 1]
+            loop_uvs = uv_flipped[idx_bl]
+            uv_layer.data.foreach_set("uv", loop_uvs.ravel())
+
+        # Vertex colors
+        if colors is not None and len(colors) == num_verts:
+            col_attr = mesh.color_attributes.new(name="Color", type="FLOAT_COLOR", domain="CORNER")
+            loop_cols = colors[idx_bl]
+            col_attr.data.foreach_set("color", loop_cols.ravel())
+
+        mesh.validate(verbose=False)
+        mesh.update()
+
+        # Assign custom split normals matching original vertex count via loop vertex indices
+        try:
+            loop_vidx = np.empty(len(mesh.loops), dtype=np.int32)
+            mesh.loops.foreach_get("vertex_index", loop_vidx)
+            mesh.normals_split_custom_set(norms_bl[loop_vidx])
+        except Exception:
+            pass
+
+    def apply_vertex_colors(self, mesh: bpy.types.Mesh, colors: np.ndarray) -> None:
+        """Apply per-vertex RGBA colors onto mesh corner color attribute 'Color'."""
+        if colors is None or len(colors) != len(mesh.vertices):
+            return
+        loop_vidx = np.empty(len(mesh.loops), dtype=np.int32)
+        mesh.loops.foreach_get("vertex_index", loop_vidx)
+        col_attr = mesh.color_attributes.get("Color")
+        if col_attr is None:
+            col_attr = mesh.color_attributes.new(name="Color", type="FLOAT_COLOR", domain="CORNER")
+        loop_cols = np.ascontiguousarray(colors[loop_vidx], dtype=np.float32)
+        col_attr.data.foreach_set("color", loop_cols.ravel())
+
+    def get_or_create_static_mesh(self, pkg: ME3Package, exp: ExportEntry) -> bpy.types.Mesh:
+        key = (pkg.name.lower(), exp.uindex)
+        cached = self._static_cache.get(key)
+        if cached is not None:
+            return cached
+
+        sm = parse_static_mesh(pkg, exp)
+        mesh = bpy.data.meshes.new(name=sm.name)
+        self._populate_mesh_geometry(
+            mesh=mesh,
+            positions=sm.positions,
+            normals=sm.normals,
+            uvs=sm.uvs,
+            colors=sm.colors,
+            indices=sm.indices,
+            sections=sm.sections,
+            pkg=pkg,
+        )
+        self._static_cache[key] = mesh
+        return mesh
+
+    def _append_missing_bones_to_armature(
+        self,
+        arm_obj: bpy.types.Object,
+        sk: SkeletalMeshData,
+        missing_indices: List[int],
+    ) -> None:
+        """Append bones present in `sk` but missing from `arm_obj` without modifying existing bones."""
+        arm_data = arm_obj.data
+        existing_raw = json.loads(arm_obj["me3_ref_bones_json"]) if "me3_ref_bones_json" in arm_obj else []
+        existing_ue_world: Dict[str, mathutils.Matrix] = {}
+        existing_world_list: List[mathutils.Matrix] = []
+        existing_idx_by_lower: Dict[str, int] = {}
+
+        if existing_raw:
+            for idx, (b_name, p_idx, pos, ori) in enumerate(existing_raw):
+                lmat = (
+                    mathutils.Matrix.Translation(ue3_vec_to_blender(tuple(pos)))
+                    @ ue3_quat_to_blender(tuple(ori)).to_matrix().to_4x4()
+                )
+                if idx == 0 or p_idx < 0 or p_idx == idx or p_idx >= len(existing_world_list):
+                    wmat = lmat
+                else:
+                    wmat = existing_world_list[p_idx] @ lmat
+                existing_world_list.append(wmat)
+                existing_ue_world[b_name.lower()] = wmat
+                existing_idx_by_lower[b_name.lower()] = idx
+        else:
+            for b in arm_data.bones:
+                existing_ue_world[b.name.lower()] = b.matrix_local.copy()
+
+        world_mats: List[mathutils.Matrix] = []
+        for i, bone in enumerate(sk.bones):
+            low = bone.name.lower()
+            if low in existing_ue_world:
+                world_mats.append(existing_ue_world[low])
+            else:
+                pos = ue3_vec_to_blender(bone.position)
+                quat = ue3_quat_to_blender(bone.orientation)
+                local_mat = mathutils.Matrix.Translation(pos) @ quat.to_matrix().to_4x4()
+                if i == 0 or bone.parent_index < 0 or bone.parent_index == i or bone.parent_index >= len(world_mats):
+                    world_mats.append(local_mat)
+                else:
+                    world_mats.append(world_mats[bone.parent_index] @ local_mat)
+
+        children: Dict[int, List[int]] = {}
+        for i, bone in enumerate(sk.bones):
+            if i > 0 and 0 <= bone.parent_index < len(sk.bones) and bone.parent_index != i:
+                children.setdefault(bone.parent_index, []).append(i)
+
+        prev_active = bpy.context.view_layer.objects.active
+        bpy.context.view_layer.objects.active = arm_obj
+        bpy.ops.object.mode_set(mode="EDIT")
+        try:
+            ebones = arm_data.edit_bones
+            existing_eb_ci = {eb.name.lower(): eb for eb in ebones}
+            new_eb_by_idx: Dict[int, bpy.types.EditBone] = {}
+            for i in missing_indices:
+                bone = sk.bones[i]
+                eb = ebones.new(bone.name)
+                wmat = world_mats[i]
+                head = wmat.to_translation()
+                eb.head = head
+                child_heads = [world_mats[c_idx].to_translation() for c_idx in children.get(i, ())]
+                tail_dir, z_axis = _compute_bone_tail_and_roll(wmat, child_heads)
+                eb.tail = head + tail_dir
+                eb.align_roll(z_axis)
+                new_eb_by_idx[i] = eb
+                existing_eb_ci[bone.name.lower()] = eb
+
+            for i in missing_indices:
+                bone = sk.bones[i]
+                if 0 <= bone.parent_index < len(sk.bones) and bone.parent_index != i:
+                    parent_eb = existing_eb_ci.get(sk.bones[bone.parent_index].name.lower())
+                    if parent_eb is not None:
+                        new_eb_by_idx[i].parent = parent_eb
+        finally:
+            bpy.ops.object.mode_set(mode="OBJECT")
+            bpy.context.view_layer.objects.active = prev_active
+
+        if existing_raw:
+            combined_raw = list(existing_raw)
+            for i in missing_indices:
+                bone = sk.bones[i]
+                new_idx = len(combined_raw)
+                p_idx = 0
+                if 0 <= bone.parent_index < len(sk.bones) and bone.parent_index != i:
+                    p_low = sk.bones[bone.parent_index].name.lower()
+                    p_idx = existing_idx_by_lower.get(p_low, 0)
+                combined_raw.append([bone.name, p_idx, list(bone.position), list(bone.orientation)])
+                existing_idx_by_lower[bone.name.lower()] = new_idx
+            arm_obj["me3_bone_names"] = [entry[0] for entry in combined_raw]
+            arm_obj["me3_ref_bones_json"] = json.dumps(combined_raw)
+
+    def build_skeletal_mesh(
+        self,
+        pkg: ME3Package,
+        exp: ExportEntry,
+        collection: bpy.types.Collection,
+        name_override: Optional[str] = None,
+        target_armature: Optional[bpy.types.Object] = None,
+    ) -> Tuple[bpy.types.Object, bpy.types.Object, SkeletalMeshData]:
+        """Build Armature + skinned Mesh object for a USkeletalMesh export."""
+        sk = parse_skeletal_mesh(pkg, exp)
+        base_name = name_override or sk.name
+
+        # 1. Create or reuse Armature
+        existing_ci: Optional[Dict[str, str]] = None
+        if target_armature is not None:
+            arm_obj = target_armature
+            arm_data = arm_obj.data
+            existing_ci = {b.name.lower(): b.name for b in arm_data.bones}
+            missing_indices = [i for i, b in enumerate(sk.bones) if b.name.lower() not in existing_ci]
+            if missing_indices:
+                self._append_missing_bones_to_armature(arm_obj, sk, missing_indices)
+                existing_ci = {b.name.lower(): b.name for b in arm_data.bones}
+        else:
+            arm_data = bpy.data.armatures.new(name=f"{base_name}_Armature")
+            arm_obj = bpy.data.objects.new(name=f"{base_name}_Armature", object_data=arm_data)
+            collection.objects.link(arm_obj)
+
+            # Compute world transforms for every bone in Blender space
+            world_mats: List[mathutils.Matrix] = []
+            for i, bone in enumerate(sk.bones):
+                pos = ue3_vec_to_blender(bone.position)
+                quat = ue3_quat_to_blender(bone.orientation)
+                local_mat = mathutils.Matrix.Translation(pos) @ quat.to_matrix().to_4x4()
+                if i == 0 or bone.parent_index == i or bone.parent_index < 0:
+                    world_mats.append(local_mat)
+                else:
+                    world_mats.append(world_mats[bone.parent_index] @ local_mat)
+
+            # Build child lookup for nicer bone tail direction
+            children: Dict[int, List[int]] = {}
+            for i, bone in enumerate(sk.bones):
+                if i > 0 and 0 <= bone.parent_index < len(sk.bones) and bone.parent_index != i:
+                    children.setdefault(bone.parent_index, []).append(i)
+
+            prev_active = bpy.context.view_layer.objects.active
+            bpy.context.view_layer.objects.active = arm_obj
+            bpy.ops.object.mode_set(mode="EDIT")
+            try:
+                ebones = arm_data.edit_bones
+                created_ebones: List[bpy.types.EditBone] = []
+                for i, bone in enumerate(sk.bones):
+                    eb = ebones.new(bone.name)
+                    wmat = world_mats[i]
+                    head = wmat.to_translation()
+                    eb.head = head
+
+                    child_heads = [world_mats[c_idx].to_translation() for c_idx in children.get(i, ())]
+                    tail_dir, z_axis = _compute_bone_tail_and_roll(wmat, child_heads)
+                    eb.tail = head + tail_dir
+                    eb.align_roll(z_axis)
+                    created_ebones.append(eb)
+
+                for i, bone in enumerate(sk.bones):
+                    if i > 0 and 0 <= bone.parent_index < len(created_ebones) and bone.parent_index != i:
+                        created_ebones[i].parent = created_ebones[bone.parent_index]
+            finally:
+                bpy.ops.object.mode_set(mode="OBJECT")
+                bpy.context.view_layer.objects.active = prev_active
+
+            # Store original UE3 rest-pose local transforms on the armature for animation retargeting
+            arm_obj["me3_bone_names"] = [b.name for b in sk.bones]
+            arm_obj["me3_ref_bones_json"] = json.dumps(
+                [(b.name, b.parent_index, list(b.position), list(b.orientation)) for b in sk.bones]
+            )
+
+        # 2. Create Mesh
+        mesh = bpy.data.meshes.new(name=base_name)
+        self._populate_mesh_geometry(
+            mesh=mesh,
+            positions=sk.positions,
+            normals=sk.normals,
+            uvs=sk.uvs,
+            colors=None,
+            indices=sk.indices,
+            sections=sk.sections,
+            pkg=pkg,
+        )
+
+        mesh_obj = bpy.data.objects.new(name=base_name, object_data=mesh)
+        collection.objects.link(mesh_obj)
+        mesh_obj.parent = arm_obj
+
+        mod = mesh_obj.modifiers.new(name="Armature", type="ARMATURE")
+        mod.object = arm_obj
+
+        # Vertex groups & skinning weights
+        if existing_ci is not None:
+            vgroups = [mesh_obj.vertex_groups.new(name=existing_ci.get(b.name.lower(), b.name)) for b in sk.bones]
+        else:
+            vgroups = [mesh_obj.vertex_groups.new(name=b.name) for b in sk.bones]
+        b_idx = sk.bone_indices
+        b_wgt = sk.bone_weights
+        for v_i in range(len(sk.positions)):
+            for k in range(4):
+                w = float(b_wgt[v_i, k])
+                if w > 1e-4:
+                    bi = int(b_idx[v_i, k])
+                    if 0 <= bi < len(vgroups):
+                        vgroups[bi].add((v_i,), w, "REPLACE")
+
+        return arm_obj, mesh_obj, sk

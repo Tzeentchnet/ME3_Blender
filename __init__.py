@@ -1,0 +1,69 @@
+"""Mass Effect 3 Importer Blender 5.2 Extension."""
+
+from __future__ import annotations
+
+import bpy
+from bpy.props import PointerProperty, StringProperty
+
+from .ui.operators import (
+    IMPORT_SCENE_OT_me3_animset,
+    IMPORT_SCENE_OT_me3_level,
+    IMPORT_SCENE_OT_me3_models,
+    ME3_OT_import_selected_level,
+    ME3_OT_scan_install,
+)
+from .ui.panels import (
+    ME3LevelListItem,
+    ME3SceneProperties,
+    ME3_UL_level_list,
+    VIEW3D_PT_me3_importer,
+)
+
+
+class ME3AddonPreferences(bpy.types.AddonPreferences):
+    bl_idname = __package__
+
+    me3_root: StringProperty(
+        name="ME3 Installation Path",
+        description="Root Mass Effect 3 directory containing BIOGame",
+        subtype="DIR_PATH",
+        default=r"I:\ARCHIVEPAGE\ME3",
+    )
+
+    def draw(self, context):
+        self.layout.prop(self, "me3_root")
+
+
+def _menu_func_import(self, context):
+    self.layout.operator(IMPORT_SCENE_OT_me3_level.bl_idname, text="Mass Effect 3 Level (.pcc)")
+    self.layout.operator(IMPORT_SCENE_OT_me3_models.bl_idname, text="Mass Effect 3 Models (.pcc)")
+    self.layout.operator(IMPORT_SCENE_OT_me3_animset.bl_idname, text="Mass Effect 3 Animations (.pcc)")
+
+
+_CLASSES = (
+    ME3AddonPreferences,
+    ME3LevelListItem,
+    ME3SceneProperties,
+    ME3_UL_level_list,
+    ME3_OT_scan_install,
+    ME3_OT_import_selected_level,
+    IMPORT_SCENE_OT_me3_level,
+    IMPORT_SCENE_OT_me3_models,
+    IMPORT_SCENE_OT_me3_animset,
+    VIEW3D_PT_me3_importer,
+)
+
+
+def register():
+    for cls in _CLASSES:
+        bpy.utils.register_class(cls)
+    bpy.types.Scene.me3_props = PointerProperty(type=ME3SceneProperties)
+    bpy.types.TOPBAR_MT_file_import.append(_menu_func_import)
+
+
+def unregister():
+    bpy.types.TOPBAR_MT_file_import.remove(_menu_func_import)
+    if hasattr(bpy.types.Scene, "me3_props"):
+        del bpy.types.Scene.me3_props
+    for cls in reversed(_CLASSES):
+        bpy.utils.unregister_class(cls)

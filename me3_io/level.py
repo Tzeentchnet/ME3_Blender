@@ -1,0 +1,658 @@
+"""Mass Effect 3 Level, StreamingLevels, CollectionActors, Actors, and Lights parser."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Sequence, Set, Tuple
+
+import numpy as np
+
+from .asset_resolver import AssetResolver
+from .binary_reader import (
+    BULKDATA_STORE_IN_SEPARATE_FILE,
+    BULKDATA_UNUSED,
+    BinaryReader,
+)
+from .package import ExportEntry, ME3Package
+from .properties import PropertyCollection, parse_export_properties
+
+
+def ue3_rotator_to_matrix4x4(rot: Tuple[int, int, int]) -> List[float]:
+    """Convert UE3 FRotator (Pitch, Yaw, Roll in 65536=360deg) to UE3 row-major 4x4 matrix."""
+    pitch = (rot[0] / 65536.0) * (2.0 * math.pi)
+    yaw = (rot[1] / 65536.0) * (2.0 * math.pi)
+    roll = (rot[2] / 65536.0) * (2.0 * math.pi)
+
+    sp, cp = math.sin(pitch), math.cos(pitch)
+    sy, cy = math.sin(yaw), math.cos(yaw)
+    sr, cr = math.sin(roll), math.cos(roll)
+
+    # Unreal Engine FRotationMatrix (row-vector convention):
+    # Row 0 (X axis): (cp*cy, cp*sy, sp)
+    # Row 1 (Y axis): (sr*sp*cy - cr*sy, sr*sp*sy + cr*cy, -sr*cp)
+    # Row 2 (Z axis): (-(cr*sp*cy + sr*sy), cy*sr - cr*sp*sy, cr*cp)
+    return [
+        cp * cy, cp * sy, sp, 0.0,
+        sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, -sr * cp, 0.0,
+        -(cr * sp * cy + sr * sy), cy * sr - cr * sp * sy, cr * cp, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+
+
+def compose_ue3_matrix(
+    location: Tuple[float, float, float] = (0.0, 0.0, 0.0),
+    rotation: Tuple[int, int, int] = (0, 0, 0),
+    scale: float = 1.0,
+    scale3d: Tuple[float, float, float] = (1.0, 1.0, 1.0),
+) -> Tuple[float, ...]:
+    """Compose UE3 row-major 4x4 matrix from Location, Rotator, DrawScale, DrawScale3D."""
+    sx = scale * scale3d[0]
+    sy = scale * scale3d[1]
+    sz = scale * scale3d[2]
+    rm = ue3_rotator_to_matrix4x4(rotation)
+    return (
+        rm[0] * sx, rm[1] * sx, rm[2] * sx, 0.0,
+        rm[4] * sy, rm[5] * sy, rm[6] * sy, 0.0,
+        rm[8] * sz, rm[9] * sz, rm[10] * sz, 0.0,
+        location[0], location[1], location[2], 1.0,
+    )
+
+
+def mul_ue3_row_matrices(a: Sequence[float], b: Sequence[float]) -> Tuple[float, ...]:
+    """Multiply two UE3 4x4 row-major matrices (a * b)."""
+    out = [0.0] * 16
+    for r in range(4):
+        r4 = r * 4
+        a0, a1, a2, a3 = a[r4], a[r4 + 1], a[r4 + 2], a[r4 + 3]
+        for c in range(4):
+            out[r4 + c] = a0 * b[c] + a1 * b[4 + c] + a2 * b[8 + c] + a3 * b[12 + c]
+    return tuple(out)
+
+
+@dataclass(slots=True)
+class StaticMeshInstance:
+    name: str
+    mesh_pkg: ME3Package
+    mesh_export: ExportEntry
+    local_to_world: Tuple[float, ...]  # 16 floats (UE3 row-major)
+    material_overrides: List[Optional[Tuple[ME3Package, ExportEntry]]] = field(default_factory=list)
+    hidden: bool = False
+    override_vertex_colors: Optional[np.ndarray] = None
+
+
+@dataclass(slots=True)
+class SkeletalMeshInstance:
+    name: str
+    mesh_pkg: ME3Package
+    mesh_export: ExportEntry
+    local_to_world: Tuple[float, ...]
+    material_overrides: List[Optional[Tuple[ME3Package, ExportEntry]]] = field(default_factory=list)
+    hidden: bool = False
+    component_uid: int = 0
+    parent_component_uid: int = 0
+
+
+@dataclass(slots=True)
+class LightInstance:
+    name: str
+    light_type: str  # "POINT" | "SPOT" | "DIRECTIONAL"
+    local_to_world: Tuple[float, ...]
+    color: Tuple[float, float, float]  # linear RGB [0..1]
+    brightness: float = 1.0
+    radius: float = 500.0
+    inner_cone_deg: float = 20.0
+    outer_cone_deg: float = 45.0
+    enabled: bool = True
+
+
+@dataclass(slots=True)
+class StreamingLevelRef:
+    package_name: str
+    offset: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+
+
+@dataclass(slots=True)
+class LevelData:
+    package_name: str
+    streaming_levels: List[StreamingLevelRef] = field(default_factory=list)
+    static_instances: List[StaticMeshInstance] = field(default_factory=list)
+    skeletal_instances: List[SkeletalMeshInstance] = field(default_factory=list)
+    lights: List[LightInstance] = field(default_factory=list)
+
+
+def _prop_ci(props: PropertyCollection, *names: str, default=None):
+    for n in names:
+        if n in props:
+            return props.get(n)
+    low_map = {it.name.lower(): it.value for it in props.items if it.array_index == 0}
+    for n in names:
+        if n.lower() in low_map:
+            return low_map[n.lower()]
+    return default
+
+
+def _actor_matrix(props: PropertyCollection) -> Tuple[float, ...]:
+    loc = _prop_ci(props, "location", "Location", default=(0.0, 0.0, 0.0))
+    rot = _prop_ci(props, "Rotation", default=(0, 0, 0))
+    ds = float(_prop_ci(props, "DrawScale", default=1.0) or 1.0)
+    ds3 = _prop_ci(props, "DrawScale3D", default=(1.0, 1.0, 1.0))
+    if not isinstance(loc, tuple) or len(loc) != 3:
+        loc = (0.0, 0.0, 0.0)
+    if not isinstance(rot, tuple) or len(rot) != 3:
+        rot = (0, 0, 0)
+    if not isinstance(ds3, tuple) or len(ds3) != 3:
+        ds3 = (1.0, 1.0, 1.0)
+    base_mat = compose_ue3_matrix(loc, rot, ds, ds3)
+    pre_pivot = _prop_ci(props, "PrePivot", default=None)
+    if isinstance(pre_pivot, tuple) and len(pre_pivot) == 3 and any(abs(v) > 1e-6 for v in pre_pivot):
+        pre_mat = (
+            1.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+            -pre_pivot[0], -pre_pivot[1], -pre_pivot[2], 1.0,
+        )
+        return mul_ue3_row_matrices(pre_mat, base_mat)
+    return base_mat
+
+
+def _component_local_matrix(props: PropertyCollection) -> Optional[Tuple[float, ...]]:
+    trans = props.get("Translation")
+    rot = props.get("Rotation")
+    sc = props.get("Scale")
+    sc3 = props.get("Scale3D")
+    if trans is None and rot is None and sc is None and sc3 is None:
+        return None
+    t = trans if isinstance(trans, tuple) and len(trans) == 3 else (0.0, 0.0, 0.0)
+    r = rot if isinstance(rot, tuple) and len(rot) == 3 else (0, 0, 0)
+    s = float(sc) if isinstance(sc, (int, float)) else 1.0
+    s3 = sc3 if isinstance(sc3, tuple) and len(sc3) == 3 else (1.0, 1.0, 1.0)
+    return compose_ue3_matrix(t, r, s, s3)
+
+
+def _component_local_matrix_from_dict(props: Dict[str, object]) -> Optional[Tuple[float, ...]]:
+    trans = props.get("Translation")
+    rot = props.get("Rotation")
+    sc = props.get("Scale")
+    sc3 = props.get("Scale3D")
+    if trans is None and rot is None and sc is None and sc3 is None:
+        return None
+    t = trans if isinstance(trans, tuple) and len(trans) == 3 else (0.0, 0.0, 0.0)
+    r = rot if isinstance(rot, tuple) and len(rot) == 3 else (0, 0, 0)
+    s = float(sc) if isinstance(sc, (int, float)) else 1.0
+    s3 = sc3 if isinstance(sc3, tuple) and len(sc3) == 3 else (1.0, 1.0, 1.0)
+    return compose_ue3_matrix(t, r, s, s3)
+
+
+def _parse_smc_override_vertex_colors(r: BinaryReader) -> Optional[np.ndarray]:
+    """Parse StaticMeshComponent LODData[0].OverrideVertexColors into float32 (N, 4) RGBA."""
+    try:
+        if r.remaining() < 16:
+            return None
+        lod_cnt = r.read_i32()
+        if lod_cnt <= 0 or lod_cnt > 8:
+            return None
+        sm_cnt = r.read_i32()
+        if sm_cnt < 0 or sm_cnt > 4096:
+            return None
+        r.skip(sm_cnt * 4)
+        svb_cnt = r.read_i32()
+        if svb_cnt < 0 or svb_cnt > 4096:
+            return None
+        r.skip(svb_cnt * 4)
+        lm_type = r.read_i32()
+        if lm_type == 0:
+            pass
+        elif lm_type == 2:
+            g_cnt = r.read_i32()
+            if g_cnt < 0 or g_cnt > 4096:
+                return None
+            r.skip(g_cnt * 16 + 64)
+        elif lm_type == 1:
+            g_cnt = r.read_i32()
+            if g_cnt < 0 or g_cnt > 4096:
+                return None
+            r.skip(g_cnt * 16 + 4)
+            fl, _cnt, sz, _off = r.unpack("<4i")
+            if not (fl & BULKDATA_UNUSED) and not (fl & BULKDATA_STORE_IN_SEPARATE_FILE) and sz > 0:
+                r.skip(sz)
+            r.skip(36)
+            fl, _cnt, sz, _off = r.unpack("<4i")
+            if not (fl & BULKDATA_UNUSED) and not (fl & BULKDATA_STORE_IN_SEPARATE_FILE) and sz > 0:
+                r.skip(sz)
+        else:
+            return None
+        if r.remaining() < 1:
+            return None
+        has_vc = r.read_u8()
+        if not has_vc or r.remaining() < 16:
+            return None
+        stride, num_v, es, ec = r.unpack("<4i")
+        if stride != 4 or es != 4 or num_v != ec or ec <= 0 or r.remaining() < ec * 4:
+            return None
+        raw = r.read_bytes(ec * 4)
+        bgra = np.frombuffer(raw, dtype=np.uint8).reshape(ec, 4).astype(np.float32) / 255.0
+        return np.ascontiguousarray(bgra[:, [2, 1, 0, 3]])
+    except Exception:
+        return None
+
+
+def _resolve_component_props_with_archetype(
+    pkg: ME3Package,
+    c_exp: ExportEntry,
+    resolver: Optional[AssetResolver],
+) -> Tuple[PropertyCollection, BinaryReader, Dict[str, Tuple[ME3Package, object]]]:
+    """Parse component properties and inherit missing mesh/material/transform keys along archetype chain."""
+    cprops, c_rem = parse_export_properties(pkg, c_exp)
+    merged: Dict[str, Tuple[ME3Package, object]] = {}
+    track_keys = ("StaticMesh", "SkeletalMesh", "Materials", "Translation", "Rotation", "Scale", "Scale3D", "HiddenGame")
+    for k in track_keys:
+        if k in cprops:
+            merged[k] = (pkg, cprops.get(k))
+
+    cur_pkg, cur_exp = pkg, c_exp
+    for _ in range(4):
+        if all(k in merged for k in ("StaticMesh", "Materials", "Translation")):
+            break
+        arch_uid = cur_exp.archetype_index
+        if arch_uid == 0:
+            break
+        ares = (
+            resolver.resolve_object(cur_pkg, arch_uid)
+            if resolver
+            else ((cur_pkg, cur_pkg.get_export(arch_uid)) if arch_uid > 0 else None)
+        )
+        if ares is None or ares[1] is None:
+            break
+        cur_pkg, cur_exp = ares
+        try:
+            aprops, _ = parse_export_properties(cur_pkg, cur_exp)
+        except Exception:
+            break
+        for k in track_keys:
+            if k not in merged and k in aprops:
+                merged[k] = (cur_pkg, aprops.get(k))
+
+    return cprops, c_rem, merged
+
+
+def _resolve_material_overrides_scoped(
+    pkg: ME3Package,
+    mats: object,
+    resolver: Optional[AssetResolver],
+) -> List[Optional[Tuple[ME3Package, ExportEntry]]]:
+    if not isinstance(mats, list) or not mats:
+        return []
+    out: List[Optional[Tuple[ME3Package, ExportEntry]]] = []
+    for uid in mats:
+        if not isinstance(uid, int) or uid == 0:
+            out.append(None)
+            continue
+        res = resolver.resolve_object(pkg, uid) if resolver else ((pkg, pkg.get_export(uid)) if uid > 0 else None)
+        if res is not None and res[1] is not None:
+            out.append((res[0], res[1]))
+        else:
+            out.append(None)
+    return out
+
+
+def _resolve_material_overrides(
+    pkg: ME3Package,
+    cprops: PropertyCollection,
+    resolver: Optional[AssetResolver],
+) -> List[Optional[Tuple[ME3Package, ExportEntry]]]:
+    mats = cprops.get("Materials", [])
+    if not isinstance(mats, list) or not mats:
+        return []
+    out: List[Optional[Tuple[ME3Package, ExportEntry]]] = []
+    for uid in mats:
+        if not isinstance(uid, int) or uid == 0:
+            out.append(None)
+            continue
+        res = resolver.resolve_object(pkg, uid) if resolver else ((pkg, pkg.get_export(uid)) if uid > 0 else None)
+        if res is not None and res[1] is not None:
+            out.append((res[0], res[1]))
+        else:
+            out.append(None)
+    return out
+
+
+def _extract_light_from_component(
+    name: str,
+    comp_cls: str,
+    cprops: PropertyCollection,
+    l2w: Tuple[float, ...],
+) -> Optional[LightInstance]:
+    enabled = bool(cprops.get("bEnabled", True))
+    col_raw = cprops.get("LightColor", (255, 255, 255, 255))
+    if isinstance(col_raw, tuple) and len(col_raw) >= 3:
+        color = (col_raw[0] / 255.0, col_raw[1] / 255.0, col_raw[2] / 255.0)
+    else:
+        color = (1.0, 1.0, 1.0)
+    brightness = float(cprops.get("Brightness", 1.0) or 1.0)
+    radius = float(cprops.get("Radius", 500.0) or 500.0)
+
+    low = comp_cls.lower()
+    if "spot" in low:
+        ltype = "SPOT"
+    elif "directional" in low:
+        ltype = "DIRECTIONAL"
+    elif "point" in low:
+        ltype = "POINT"
+    else:
+        return None
+
+    return LightInstance(
+        name=name,
+        light_type=ltype,
+        local_to_world=l2w,
+        color=color,
+        brightness=brightness,
+        radius=radius,
+        inner_cone_deg=float(cprops.get("InnerConeAngle", 20.0) or 20.0),
+        outer_cone_deg=float(cprops.get("OuterConeAngle", 45.0) or 45.0),
+        enabled=enabled,
+    )
+
+
+def parse_level(
+    pkg: ME3Package,
+    resolver: Optional[AssetResolver] = None,
+    include_hidden: bool = False,
+) -> LevelData:
+    """Parse World streaming levels, StaticMesh/Light CollectionActors, Actors, and Lights from a PCC."""
+    level_data = LevelData(package_name=pkg.name)
+
+    # 1. StreamingLevels from BioWorldInfo / WorldInfo
+    for w_cls in ("BioWorldInfo", "WorldInfo"):
+        for w_exp in pkg.find_exports_by_class(w_cls):
+            try:
+                wprops, _ = parse_export_properties(pkg, w_exp)
+            except Exception:
+                continue
+            for sl_uid in wprops.get("StreamingLevels", []):
+                if not isinstance(sl_uid, int) or sl_uid <= 0:
+                    continue
+                sl_exp = pkg.get_export(sl_uid)
+                if sl_exp is None:
+                    continue
+                try:
+                    sl_props, _ = parse_export_properties(pkg, sl_exp)
+                except Exception:
+                    continue
+                pname = sl_props.get("PackageName")
+                if pname is None:
+                    continue
+                pname_str = str(pname)
+                if pname_str and pname_str != "None":
+                    off = sl_props.get("Offset", (0.0, 0.0, 0.0))
+                    if not isinstance(off, tuple) or len(off) != 3:
+                        off = (0.0, 0.0, 0.0)
+                    level_data.streaming_levels.append(StreamingLevelRef(package_name=pname_str, offset=off))
+
+    # 2. Collect actor exports (prefer Level.Actors binary list if present, plus any CollectionActors)
+    actor_exps: List[ExportEntry] = []
+    seen_uids: set[int] = set()
+    for lvl_exp in pkg.find_exports_by_class("Level"):
+        try:
+            _lprops, lr = parse_export_properties(pkg, lvl_exp)
+            if lr.remaining() >= 8:
+                _self_uid = lr.read_i32()
+                cnt = lr.read_i32()
+                if 0 < cnt <= lr.remaining() // 4:
+                    for _ in range(cnt):
+                        uid = lr.read_i32()
+                        if uid > 0 and uid not in seen_uids:
+                            exp = pkg.get_export(uid)
+                            if exp is not None:
+                                seen_uids.add(uid)
+                                actor_exps.append(exp)
+        except Exception:
+            pass
+
+    # Also ensure any CollectionActors or Mesh/Light actors in exports are included if Level list missed them
+    for cls_name in (
+        "StaticMeshCollectionActor",
+        "StaticLightCollectionActor",
+        "StaticMeshActor",
+        "InterpActor",
+        "SkeletalMeshActor",
+        "SkeletalMeshActorMAT",
+    ):
+        for exp in pkg.find_exports_by_class(cls_name):
+            if exp.uindex not in seen_uids:
+                seen_uids.add(exp.uindex)
+                actor_exps.append(exp)
+
+    # Pre-index child mesh components by outer_index for actors that don't expose StaticMeshComponent directly
+    mesh_comps_by_outer: Dict[int, List[ExportEntry]] = {}
+    for comp_cls in ("StaticMeshComponent", "SkeletalMeshComponent"):
+        for c_exp in pkg.find_exports_by_class(comp_cls):
+            if c_exp.outer_index > 0 and not c_exp.object_name.startswith("Default__"):
+                mesh_comps_by_outer.setdefault(c_exp.outer_index, []).append(c_exp)
+
+    # 3. Process every actor
+    for a_exp in actor_exps:
+        cls = a_exp.class_name
+        if cls in ("BioWorldInfo", "WorldInfo", "BlockingVolume", "TriggerVolume", "WwiseEnvironmentVolume", "CameraActor", "PrefabInstance"):
+            continue
+
+        try:
+            aprops, ar = parse_export_properties(pkg, a_exp)
+        except Exception:
+            continue
+
+        if not include_hidden and (
+            bool(aprops.get("bHidden", False))
+            or bool(aprops.get("bHiddenEd", False))
+            or bool(aprops.get("bOnlyOwnerSee", False))
+        ):
+            continue
+
+        # A. StaticMeshCollectionActor
+        if cls == "StaticMeshCollectionActor":
+            comps = aprops.get("StaticMeshComponents", [])
+            if not isinstance(comps, list) or not comps:
+                continue
+            rem = ar.remaining()
+            if rem == len(comps) * 64:
+                matrices = [ar.read_matrix() for _ in range(len(comps))]
+                pairs = list(zip(comps, matrices))
+            else:
+                nz_comps = [c for c in comps if isinstance(c, int) and c > 0]
+                if rem == len(nz_comps) * 64:
+                    matrices = [ar.read_matrix() for _ in range(len(nz_comps))]
+                    pairs = list(zip(nz_comps, matrices))
+                else:
+                    continue
+
+            for c_uid, l2w in pairs:
+                if not isinstance(c_uid, int) or c_uid <= 0:
+                    continue
+                c_exp = pkg.get_export(c_uid)
+                if c_exp is None:
+                    continue
+                try:
+                    cprops, c_rem = parse_export_properties(pkg, c_exp)
+                except Exception:
+                    continue
+                hidden = bool(cprops.get("HiddenGame", False))
+                if hidden and not include_hidden:
+                    continue
+                sm_uid = cprops.get("StaticMesh", 0)
+                if not isinstance(sm_uid, int) or sm_uid == 0:
+                    continue
+                m_res = resolver.resolve_object(pkg, sm_uid) if resolver else ((pkg, pkg.get_export(sm_uid)) if sm_uid > 0 else None)
+                if m_res is None or m_res[1] is None or m_res[1].class_name != "StaticMesh":
+                    continue
+                comp_local = _component_local_matrix(cprops)
+                inst_l2w = mul_ue3_row_matrices(comp_local, l2w) if comp_local is not None else l2w
+                overrides = _resolve_material_overrides(pkg, cprops, resolver)
+                vcols = _parse_smc_override_vertex_colors(c_rem)
+                level_data.static_instances.append(
+                    StaticMeshInstance(
+                        name=f"{c_exp.object_name}_{c_exp.uindex}",
+                        mesh_pkg=m_res[0],
+                        mesh_export=m_res[1],
+                        local_to_world=inst_l2w,
+                        material_overrides=overrides,
+                        hidden=hidden,
+                        override_vertex_colors=vcols,
+                    )
+                )
+            continue
+
+        # B. StaticLightCollectionActor
+        if cls == "StaticLightCollectionActor":
+            comps = aprops.get("LightComponents", [])
+            if not isinstance(comps, list) or not comps:
+                continue
+            rem = ar.remaining()
+            if rem == len(comps) * 64:
+                matrices = [ar.read_matrix() for _ in range(len(comps))]
+                pairs = list(zip(comps, matrices))
+            else:
+                nz_comps = [c for c in comps if isinstance(c, int) and c > 0]
+                if rem == len(nz_comps) * 64:
+                    matrices = [ar.read_matrix() for _ in range(len(nz_comps))]
+                    pairs = list(zip(nz_comps, matrices))
+                else:
+                    continue
+
+            for c_uid, l2w in pairs:
+                if not isinstance(c_uid, int) or c_uid <= 0:
+                    continue
+                c_exp = pkg.get_export(c_uid)
+                if c_exp is None:
+                    continue
+                try:
+                    cprops, _ = parse_export_properties(pkg, c_exp)
+                except Exception:
+                    continue
+                comp_local = _component_local_matrix(cprops)
+                inst_l2w = mul_ue3_row_matrices(comp_local, l2w) if comp_local is not None else l2w
+                light = _extract_light_from_component(f"{c_exp.object_name}_{c_exp.uindex}", c_exp.class_name, cprops, inst_l2w)
+                if light is not None:
+                    level_data.lights.append(light)
+            continue
+
+        # C. Individual Actors with StaticMeshComponent, SkeletalMeshComponent, or LightComponent
+        actor_mat = _actor_matrix(aprops)
+
+        cand_comp_uids: List[int] = []
+        seen_comp_uids: Set[int] = set()
+        for prop_key in ("StaticMeshComponent", "SkeletalMeshComponent"):
+            uid = aprops.get(prop_key, 0)
+            if isinstance(uid, int) and uid > 0 and uid not in seen_comp_uids:
+                seen_comp_uids.add(uid)
+                cand_comp_uids.append(uid)
+        for uid in aprops.get("Components", []):
+            if isinstance(uid, int) and uid > 0 and uid not in seen_comp_uids:
+                seen_comp_uids.add(uid)
+                cand_comp_uids.append(uid)
+        for child_exp in mesh_comps_by_outer.get(a_exp.uindex, ()):
+            if child_exp.uindex not in seen_comp_uids:
+                seen_comp_uids.add(child_exp.uindex)
+                cand_comp_uids.append(child_exp.uindex)
+
+        for c_uid in cand_comp_uids:
+            c_exp = pkg.get_export(c_uid)
+            if c_exp is None:
+                continue
+            if c_exp.class_name == "StaticMeshComponent":
+                try:
+                    _cprops, c_rem, merged = _resolve_component_props_with_archetype(pkg, c_exp, resolver)
+                    hidden_entry = merged.get("HiddenGame")
+                    hidden = bool(hidden_entry[1]) if hidden_entry else False
+                    if not include_hidden and hidden:
+                        continue
+                    sm_entry = merged.get("StaticMesh")
+                    if sm_entry is None:
+                        continue
+                    sm_src_pkg, sm_uid = sm_entry
+                    if not isinstance(sm_uid, int) or sm_uid == 0:
+                        continue
+                    m_res = resolver.resolve_object(sm_src_pkg, sm_uid) if resolver else ((sm_src_pkg, sm_src_pkg.get_export(sm_uid)) if sm_uid > 0 else None)
+                    if m_res is None or m_res[1] is None or m_res[1].class_name != "StaticMesh":
+                        continue
+                    local_dict = {k: merged[k][1] for k in ("Translation", "Rotation", "Scale", "Scale3D") if k in merged}
+                    comp_local = _component_local_matrix_from_dict(local_dict)
+                    l2w = mul_ue3_row_matrices(comp_local, actor_mat) if comp_local is not None else actor_mat
+                    mat_entry = merged.get("Materials")
+                    overrides = (
+                        _resolve_material_overrides_scoped(mat_entry[0], mat_entry[1], resolver)
+                        if mat_entry is not None
+                        else []
+                    )
+                    vcols = _parse_smc_override_vertex_colors(c_rem)
+                    level_data.static_instances.append(
+                        StaticMeshInstance(
+                            name=f"{a_exp.object_name}_{a_exp.uindex}",
+                            mesh_pkg=m_res[0],
+                            mesh_export=m_res[1],
+                            local_to_world=l2w,
+                            material_overrides=overrides,
+                            hidden=hidden,
+                            override_vertex_colors=vcols,
+                        )
+                    )
+                except Exception:
+                    pass
+            elif c_exp.class_name == "SkeletalMeshComponent":
+                try:
+                    _cprops, _c_rem, merged = _resolve_component_props_with_archetype(pkg, c_exp, resolver)
+                    hidden_entry = merged.get("HiddenGame")
+                    hidden = bool(hidden_entry[1]) if hidden_entry else False
+                    if not include_hidden and hidden:
+                        continue
+                    sk_entry = merged.get("SkeletalMesh")
+                    if sk_entry is None:
+                        continue
+                    sk_src_pkg, sk_uid = sk_entry
+                    if not isinstance(sk_uid, int) or sk_uid == 0:
+                        continue
+                    m_res = resolver.resolve_object(sk_src_pkg, sk_uid) if resolver else ((sk_src_pkg, sk_src_pkg.get_export(sk_uid)) if sk_uid > 0 else None)
+                    if m_res is None or m_res[1] is None or m_res[1].class_name != "SkeletalMesh":
+                        continue
+                    local_dict = {k: merged[k][1] for k in ("Translation", "Rotation", "Scale", "Scale3D") if k in merged}
+                    comp_local = _component_local_matrix_from_dict(local_dict)
+                    l2w = mul_ue3_row_matrices(comp_local, actor_mat) if comp_local is not None else actor_mat
+                    mat_entry = merged.get("Materials")
+                    overrides = (
+                        _resolve_material_overrides_scoped(mat_entry[0], mat_entry[1], resolver)
+                        if mat_entry is not None
+                        else []
+                    )
+                    pac_raw = _cprops.get("ParentAnimComponent", 0)
+                    pac_uid = pac_raw if isinstance(pac_raw, int) and pac_raw > 0 else 0
+                    inst_name = f"{a_exp.object_name}_{a_exp.uindex}_{c_exp.object_name}" if pac_uid > 0 else f"{a_exp.object_name}_{a_exp.uindex}"
+                    level_data.skeletal_instances.append(
+                        SkeletalMeshInstance(
+                            name=inst_name,
+                            mesh_pkg=m_res[0],
+                            mesh_export=m_res[1],
+                            local_to_world=l2w,
+                            material_overrides=overrides,
+                            hidden=hidden,
+                            component_uid=c_exp.uindex,
+                            parent_component_uid=pac_uid,
+                        )
+                    )
+                except Exception:
+                    pass
+
+        lc_uid = aprops.get("LightComponent", 0)
+        if isinstance(lc_uid, int) and lc_uid > 0:
+            c_exp = pkg.get_export(lc_uid)
+            if c_exp is not None:
+                try:
+                    cprops, _ = parse_export_properties(pkg, c_exp)
+                    comp_local = _component_local_matrix(cprops)
+                    l2w = mul_ue3_row_matrices(comp_local, actor_mat) if comp_local is not None else actor_mat
+                    light = _extract_light_from_component(f"{a_exp.object_name}_{a_exp.uindex}", c_exp.class_name, cprops, l2w)
+                    if light is not None:
+                        level_data.lights.append(light)
+                except Exception:
+                    pass
+
+    return level_data
