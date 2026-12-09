@@ -1,0 +1,173 @@
+# Roadmap: `io_scene_me3` after 1.0.0
+
+**Date:** 2026-12-09 · **Commit reviewed:** `6a65f01` (branch `audit-fixes`) · **Builds on:** [AUDIT.md](AUDIT.md)
+
+This roadmap has three parts. It checks which [audit](AUDIT.md) findings are still open after the two fix commits. It records new gaps found in this review. Then it orders all of the work into releases. Effort: **S** = under a day, **M** = a few days, **L** = a week or more.
+
+---
+
+## 1. Audit status
+
+| Audit item | Status | Notes |
+| --- | --- | --- |
+| 3.1 Virtual `BioT_*` texture imports | ✅ Fixed | Lazy object-path index over the level's hint packages; hints are part of the cache key |
+| 3.2 Generic tint picks emissive/specular | ✅ Fixed | Non-diffuse names are skipped, and so are near-black tints over a texture |
+| 3.3 Models import buries characters | ✅ Fixed | Static meshes go into an excluded `_EffectMeshes` collection |
+| 3.4 SFAR uncompressed tail block | ✅ Fixed | |
+| 3.5 Hard-coded install path | ✅ Fixed | Lookup order: scene → preference → auto-detect |
+| 3.6 "Norm" in diffuse names | ✅ Fixed | Whole-word token matching |
+| 3.7 DLC TFC reads decompress the whole TFC | ❌ Open | `AssetResolver.read_tfc_slice` still calls `sfar.read_file()` and slices the result |
+| 3.8 Silent errors | ✅ Mostly | `IssueLog` and operator guards exist. A few `except Exception: pass` blocks remain (`level.py` Level actor list, `material.py` FMaterialResource, override vertex colours) |
+| 3.9 Animation timing | ❌ Open | `RateScale` is unused; scene fps and frame range are overwritten by every action. See also N1 and N2 below |
+| 3.10 Duplicate assets, memory | ✅ Fixed | `BioP_Nor`: ~8 s / 1.6 GB (was 494 s / 6 GB). Sub-item 4 is still open: `_RESOLVER_CACHE` is never cleared on unregister |
+| 3.11 a, b, c, d, f, g, h, j, k | ❌ Open | Dead `unpack_packed_normal`, rambling comments in `coords.py`, duplicate helpers in `level.py`, untested LZO, empty skeletal meshes not skipped, "Full Resolution" label, `include_hidden` not in the UI, weights not renormalised, per-instance mesh copies for vertex colours |
+| 3.11 e, i | ✅ Fixed | |
+| 3.12 Portable tests | ❌ Open | Both test files still hard-code `I:\ARCHIVEPAGE\ME3`; the Blender test still saves into a leftover `.gemini` scratch folder |
+
+---
+
+## 2. New findings from this review
+
+### N1 [High] Imported animations are lost when the file is saved (verified)
+
+`blender_import/anim_builder.py` assigns each new Action to the armature, which unassigns the previous one. Nothing gives the earlier Actions a user, so Blender drops them on save.
+
+**Evidence** (Blender 5.2.2, real operators): imported `BioH_Liara_00` models, then **Import Animations** with *Max Sequences = 3*:
+
+```
+actions (users, fake_user): {'CB_CoverNeutral': (0, False), 'CB_CoverNeutral.001': (1, False), 'CB_CoverNeutral_Nav': (0, False)}
+after save + reload: ['CB_CoverNeutral.001']
+```
+
+Only 1 of 3 Actions survives. A user who imports a full AnimSet and saves keeps only the last sequence.
+
+**Fix (S):** set `action.use_fake_user = True` on every imported Action. Optionally also push each Action to an NLA track (muted) so they can be browsed and blended.
+
+### N2 [Medium] Action names collide and lose their AnimSet
+
+Actions are named after `SequenceName` only. The run above produced `CB_CoverNeutral` and `CB_CoverNeutral.001` from different AnimSets, and the user can't tell which is which.
+
+**Fix (S):** name Actions `<AnimSet>.<SequenceName>` (or store the AnimSet in a custom property and in the action's slot name).
+
+### N3 [Medium] Materials and textures are rebuilt on every import in the same session
+
+`MaterialBuilder` and `MeshBuilder` are created per operator call, so their caches start empty every time. Importing two characters, or a level and then a sub-level, decodes and packs every shared texture again (`Image.001`, `Material.001`, …).
+
+**Fix (M):** store the canonical object key (`ME3Package.canonical_object_key`) as a custom property on every Image, Material and Mesh, and look it up in `bpy.data` before building. That also makes re-imports into an existing `.blend` reuse assets.
+
+### N4 [Medium] Light colours are not linearised, and attenuation is ignored
+
+- `level.py: _extract_light_from_component` divides `LightColor` (an 8-bit sRGB `FColor`) by 255 and uses it as linear RGB. UE3 converts it with the sRGB curve. Saturated light colours come out washed out.
+- `Radius` only drives `shadow_soft_size`. It should set the light's cutoff distance (`use_custom_distance` / `cutoff_distance`) so lights stop where they stop in game. `FalloffExponent` is ignored.
+- `SkyLightComponent` returns `None` and is dropped, so levels have no ambient term. That's one reason interiors look darker than in game.
+
+**Fix (S-M):** sRGB→linear on `LightColor`; map `Radius` to the cutoff distance; turn `SkyLight` (`LightColor`, `Brightness`, `LowerColor`) into a World background colour.
+
+### N5 [Medium] All streaming sub-levels are imported at once
+
+A `BioP_*` import takes every streaming sub-level (minus `_LOC_` and `BioS_*`), with only a BioD on/off switch. ME3 hubs stream sub-levels in and out by plot state, so some sub-levels are alternative versions of the same space and probably overlap when all are loaded. There's no way to pick a subset without importing BioA levels one by one.
+
+**Fix (M):** after selecting a `BioP_*` level, list its streaming levels as a checklist in the sidebar, with their names and kinds, so users can pick them.
+
+### N6 [Low] Smaller gaps
+
+| # | Location | Issue |
+| --- | --- | --- |
+| a | `anim_builder.py: _interp_*_at_frame` | Linear scan of all keys for every frame (O(frames × keys)) in pure Python. Use `bisect`, or vectorise with NumPy. |
+| b | `anim_builder.py` | Per-frame samples are inserted with the default Bézier interpolation. Set `LINEAR` so curves match the sampled data exactly. |
+| c | `static_mesh.py`, `skeletal_mesh.py` | Tangents are parsed and then discarded, along with the bitangent sign in `TangentZ.w`. Blender recomputes MikkTSpace tangents, which can show seams on mirrored UVs. Low priority, but worth a visual check on a mirrored character. |
+| d | `blender_manifest.toml` | No `[permissions]` (the add-on reads the game folder directly, so it needs `files = "…"`), no `tags`, no `website`. Required or recommended before publishing on extensions.blender.org. |
+| e | `ui/panels.py` | The level list shows lower-cased index keys (`biop_nor`) instead of the real file names. |
+| f | `tests/test_blender_import.py` | Only one Action is ever built, which is why N1 went unnoticed. |
+
+---
+
+## 3. Releases
+
+### 1.0.1: Data safety and hygiene (≈ 2-3 days)
+
+Fixes that are small, local and protect user work.
+
+| Item | Effort | Done when |
+| --- | --- | --- |
+| N1 fake user on Actions | S | Import 3 sequences, save, reload: 3 Actions present |
+| N2 Action naming | S | No `.001` suffixes when importing a full `BioH_*` package |
+| 3.9 Per-action frame range; stop overwriting scene fps/range; apply `RateScale` | S | `action.frame_range` set per Action; playback speed matches the game for `RateScale ≠ 1` sequences |
+| 3.12 Tests read `ME3_ROOT` / `ME3_TEST_OUT` from the environment and skip if unset; use `PKG_NAME` | S | Tests run on a second machine without edits |
+| Add a multi-action and save/reload check to `test_blender_import.py` | S | Test catches N1 if it regresses |
+| 3.11 a, b, c: remove `unpack_packed_normal`, rewrite the `coords.py` comments, merge the duplicate `level.py` helpers | S | |
+| 3.11 f: skip SkeletalMeshes with 0 vertices | S | `Camera_World_MDL` etc. produce nothing instead of empty objects |
+| 3.10 item 4: clear `_RESOLVER_CACHE` in `unregister()` | S | |
+| N6 d: manifest `permissions`, `tags = ["Import-Export"]`, `website` | S | `blender --command extension validate` passes |
+
+### 1.1: Animation and characters (≈ 1-2 weeks)
+
+The character workflow (model, then animations) is the most common use and has the most visible gaps.
+
+| Item | Effort | Notes |
+| --- | --- | --- |
+| Correct sequence timing | S | Place source frame `i` at `i × SequenceLength / (NumFrames − 1) / RateScale` seconds, converted to scene frames, rather than one key per source frame at a fixed FPS |
+| N6 a, b: faster sampling, linear interpolation | S | |
+| AnimSet picker | M | Operator lists AnimSets/sequences in the package (with frame counts) and lets the user tick which to import, instead of a substring filter |
+| Push imported Actions to NLA (optional) | S | Makes a batch import browsable and blendable |
+| Dedicated character master material builder(s) | M | All 82 character MICs sampled in the audit go through the generic path. Cover skin, hair (alpha-tested, two-sided), eyes and armour tint masks |
+| SkeletalMesh sockets as empties / bones | S | `Sockets` property on SkeletalMesh; useful for attaching weapons |
+| Renormalise skin weights (3.11 j) | S | |
+| Morph targets as shape keys | L | `MorphTargetSet` on heads; prerequisite for facial animation |
+
+### 1.2: Level fidelity (≈ 2 weeks)
+
+| Item | Effort | Notes |
+| --- | --- | --- |
+| N4 light colour, cutoff distance, SkyLight → World | S-M | Cheapest visible improvement for levels |
+| N5 streaming sub-level checklist | M | |
+| N3 cross-import asset reuse via custom properties | M | Also lets users import more sub-levels into the same scene later without duplicates |
+| 3.7 Block-level SFAR reads with a small LRU of decompressed blocks | M | DLC texture reads currently take ~1.4 s each for a 73 MB TFC |
+| **Baked lighting mode** (lightmaps) | L | Levels ship with `LightMap2D` textures, and the lightmap UV channel is already imported as `UVMap_1`. `level.py` already walks past the lightmap data in `StaticMeshComponent` LODData. Importing it and multiplying it into the material (behind an option) would give the in-game look without re-lighting. This is the largest single quality win for levels. |
+| Expose `include_hidden` (3.11 h) | S | |
+| Decals (`DecalActor` / `DecalComponent`) | M | Projected geometry or shrink-wrapped planes |
+| Per-instance vertex colours without full mesh copies (3.11 k) | M | Geometry Nodes, or accept and document the cost |
+
+### 1.3: Geometry completeness (≈ 1-2 weeks)
+
+| Item | Effort | Notes |
+| --- | --- | --- |
+| Optional LOD1+ import | M | Separate collection, or as an alternative mesh on the object |
+| Simple collision | M | `BodySetup` convex elements, or the kDOP tree triangles already skipped in `parse_static_mesh`, as hidden wireframe objects |
+| BSP / `Model` geometry | L | Only if a survey shows cooked ME3 levels still carry meaningful BSP. Check before committing |
+| Use game tangents (N6 c) | M | Only if the visual check shows seams |
+
+### 1.4: Infrastructure (in parallel with the above)
+
+| Item | Effort | Notes |
+| --- | --- | --- |
+| Game-free pytest suite | M | BC1/BC3/BC5 decoders and the DDS green flip (round-trip against the decoder), coordinate/quaternion maths, SFAR block logic with synthetic archives, property-tag parsing from synthetic bytes, LZO against known vectors (or remove LZO, 3.11 d) |
+| CI (GitHub Actions) | S | Run the game-free suite on push, plus `blender --command extension validate` |
+| Optional game-data test tier | S | Same tests as today, gated on `ME3_ROOT`; record timings for `BioP_Nor` to catch performance regressions |
+| Release zip build in CI | S | Attach `io_scene_me3-<version>.zip` to tags |
+| Remove the remaining silent `except Exception: pass` blocks (3.8) | S | Route them to `note_issue` |
+
+---
+
+## 4. Longer-term directions
+
+These are bigger bets. Each needs a short spike before it's scheduled.
+
+1. **Material graph translation.** Today seven master materials have hand-built Blender graphs and everything else gets a guessed Principled BSDF. Cooked materials still contain their `MaterialExpression*` objects (the parser already walks `Expressions`), so a translator from common expression nodes (TextureSample, Multiply, Lerp, Add, ComponentMask, VectorParameter, ScalarParameter, TexCoord, Panner, VertexColor, StaticSwitch) to Blender nodes could replace most of the hand-written builders and the generic fallback. Start with an expression-class histogram across the game to see what coverage is realistic.
+2. **Cinematics.** `InterpData` / Matinee groups hold camera tracks, actor movement and the animation sequence each actor plays. Importing a conversation or cutscene as a camera plus animated, placed characters would be a distinctive feature. Depends on 1.1 (timing, AnimSet handling).
+3. **Facial animation.** FaceFX (`FaceFXAnimSet`) drives morph targets and face bones. It depends on morph-target import and is a large reverse-engineering job.
+4. **Mass Effect Legendary Edition.** This is where most current modding happens, but it's a different engine build: different package versions, different serialisation details, and Oodle-compressed packages. Oodle decompression needs a proprietary library that can't be bundled. Treat it as a separate investigation, not an extension of the current reader.
+
+**Non-goals:** writing back to game files, and exporting to `.pcc`. The README already says the add-on is import-only, and this roadmap keeps that scope.
+
+---
+
+## 5. Suggested order
+
+1. 1.0.1 in full. N1 is data loss and should ship first.
+2. N4 (lights) and correct animation timing: small changes with visible results.
+3. Character materials and the AnimSet picker (1.1).
+4. Game-free tests and CI (1.4), before the larger refactors below.
+5. Cross-import asset reuse (N3), the sub-level checklist (N5) and SFAR block reads (3.7).
+6. Baked lighting mode.
+7. A spike on material graph translation to decide whether it replaces the hand-built builders.
