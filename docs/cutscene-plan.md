@@ -9,27 +9,20 @@ A cutscene comes in with:
 - its cameras, whether they ride a `Camera_World` boom or are keyed with their own Move track, with field-of-view keys and the director's cuts as camera markers;
 - the characters and skeletal props it animates, playing their sequences on NLA strips, with a stand-in for the player wearing the default Shepard's head or a save's face, and the NPCs' morph heads;
 - a key, fill and rim lamp per character from the cinematic light rigs;
-- the ships, props, emitters and lens flares it moves, shows or switches, with the actors attached to them.
+- the ships, props, emitters and lens flares it moves, shows or switches, with the actors attached to them;
+- the material parameters and level lights it keys.
 
 The data layouts are in [file-formats](file-formats.md) 3.7 and 3.8, and the builders in [importer-architecture](importer-architecture.md) 3.8.
 
 ## Planned steps
 
-The roadmap names the keyed materials and lights as next. It sets no order for the other three.
+The roadmap names depth of field and then the sidebar list as next.
 
 | Step | Effort | Depends on |
 | --- | --- | --- |
-| Keyed materials and lights | M | Material parameters exposed as node values; finding the level import's lights |
 | Depth of field | S | Reading `BioEvtSysTrackDOF` |
 | Conversations | L | `BioConversation` parsing; gesture AnimSets |
 | Sidebar list | S | Nothing new |
-
-### Keyed materials and lights (M)
-
-Two kinds of track are not read yet.
-
-- **Material parameters.** `InterpTrackFloatMaterialParam` (413 tracks) and `InterpTrackVectorMaterialParam` (72) key a parameter by `ParamName` on a `MaterialInstanceActor`: hologram glitches, barrier colours, emissive pulses. The material builder has to expose the parameter as a node value before a track can key it.
-- **Level lights.** About 160 `InterpTrackFloatProp` / `InterpTrackColorProp` tracks key `PointLightComponent0.Brightness` and `LightColor` on level lights, and Toggle tracks switch them. The cutscene has to find the light objects the level import made.
 
 ### Depth of field (S)
 
@@ -74,6 +67,13 @@ This is the gap that shows most: the shots that depend on these actors still sho
 - The face masters' make-up, scars and `HED_Addn` stubble layer are not built.
 - Accessory meshes and `SFXSeqAct_SetMorphHead` (faces Kismet gives to decorator crowds) are not read.
 
+### Keyed materials and lights
+
+- A keyed parameter changes the look only where the material graph uses it. The masters translated from the shader cache use theirs (`Flicker_Club`, `LightOpac`, `Emissive_Switch`, `Emiss_Intensity`), as do the parameters the family builders already read (tints, emissive colours, glow-shell colour and opacity). Others get a node labelled *(keyed, not wired)*: `Mechanized_MASTER_MAT`'s `Emissive_Scalar` (its default of 10 would change the static look) and the hologram `Glitch_Depth` (a texkill and vertex-colour pattern) among them.
+- About 246 material tracks sit in sub-sequences (the Geth Consensus) whose variables the parent sequence passes in through `SeqVar_External`. Those bindings are not followed, so the tracks are reported as unbound.
+- A material or light keyed by two cutscenes keeps the Action of the last import.
+- Lights the cutscene moves (`SpotLightMovable`, `PointLightMovable`) get their brightness and colour, not their Move track. Fog, bloom (`BloomTint`) and other post-process tracks are not keyed.
+
 ### Light rigs
 
 - The key / fill split is rebuilt from the rig's data; the game's own split is native code.
@@ -84,7 +84,7 @@ This is the gap that shows most: the shots that depend on these actors still sho
 
 ## Tracks not read yet
 
-Besides the tracks named in the steps above, the parser skips:
+Besides the tracks named above, the parser skips:
 
 - BioWare's `BioEvtSysTrack*` classes for subtitles and look-ats, and the `SFXInterpTrack*` classes;
 - `InterpTrackEvent`;

@@ -1,17 +1,19 @@
-# Mass Effect 3 Importer for Blender (`io_scene_me3`)
+# Mass Explorer
 
-A Blender 5.x extension that reads **Mass Effect 3 (PC, 2012)** and **Mass Effect Legendary Edition** (Mass Effect 1, 2 and 3) game data directly from an installed copy of the game and builds native Blender scenes from it:
+**Mass Explorer** is a Blender 5.x extension that reads **Mass Effect 3 (PC, 2012)** and **Mass Effect Legendary Edition** (Mass Effect 1, 2 and 3) game data directly from an installed copy of the game and builds native Blender scenes from it:
 
 - **Static meshes** with UVs, custom split normals, vertex colours and material slots
-- **Skeletal meshes** (characters, creatures, weapons) with armatures and vertex weights. Head, hair and headgear parts are bound to the body armature
+- **Skeletal meshes** (characters, creatures, weapons) with armatures and vertex weights. Head, hair and headgear parts are bound to the body armature. Characters placed in levels and cutscenes get their customised faces (morph heads), and a cutscene's Shepard can wear the face from one of your saves
 - **Materials and textures**: Principled BSDF node graphs with textures packed into the `.blend` as DDS (DXT1/3/5, BC5/3Dc and the Legendary Edition's BC7 stay block-compressed; V8U8, G8, A8R8G8B8 and FloatRGBA are decoded)
 - **Animations**: AnimSets/AnimSequences converted into Blender 5 layered Actions (one action per sequence), picked from a list in the sidebar or imported in bulk
 - **Levels**: `BioP_*` persistent levels with their `BioA_*`/`BioD_*` streaming sub-levels, mesh instances, collection actors, skeletal actors and lights, organised into collections. Characters are left out by default. The first game names its levels differently (`BIOA_NOR00` with `_ART`, `_LAY` and `_DSG` sub-levels); see [Games](#games)
-- **Cutscenes**: a Matinee cutscene's cameras (animated with their field of view, whether they ride an imported camera boom or are keyframed in Matinee, the director's cuts as camera markers on the timeline), the characters and props it animates, playing their sequences on NLA strips, the characters' cinematic light rigs, and the ships, props and emitters it moves, shows and switches
+- **Cutscenes**: a Matinee cutscene's cameras (animated with their field of view, whether they ride an imported camera boom or are keyframed in Matinee, the director's cuts as camera markers on the timeline), the characters and props it animates, playing their sequences on NLA strips, the characters' cinematic light rigs, the ships, props and emitters it moves, shows and switches, and the material parameters and level lights it keys
 
 Everything is parsed in pure Python and NumPy. You don't need any external tools, converters or ME3Explorer/Legendary Explorer exports.
 
 > **Scope:** This add-on reads the **original Mass Effect 3** PC release (2012) and the three games of **Mass Effect Legendary Edition** (2021). The original 2007 and 2010 PC releases of Mass Effect 1 and 2 are not supported; their packages are refused with a message that names the game. It only imports; nothing is ever written back to game files.
+
+> **Name:** The add-on was called *Mass Effect 3 Importer* until it read all three games. Its extension id (`io_scene_me3`), operator names (`import_scene.me3_level`...), node groups (`ME3 Baked Light`) and custom properties (`me3_*`) keep their old names, so existing installs, scripts and `.blend` files keep working. It is not related to the community modding tools ME3Explorer and Legendary Explorer, and it doesn't need them.
 
 ---
 
@@ -34,7 +36,7 @@ Legendary Edition packages and textures are compressed with Oodle. The add-on do
 
 1. Get `io_scene_me3-<version>.zip` (see [Building](#building-the-extension-zip) to make one yourself).
 2. In Blender: **Edit → Preferences → Get Extensions → ⌄ (top-right) → Install from Disk…** and pick the zip.
-3. Enable **Mass Effect 3 Importer** if it isn't enabled automatically.
+3. Enable **Mass Explorer** if it isn't enabled automatically.
 
 ### For development
 
@@ -51,10 +53,10 @@ New-Item -ItemType SymbolicLink `
 
 Point the add-on at your game folder: the Mass Effect 3 folder (the one containing `BIOGame`), or the `Mass Effect Legendary Edition` folder (the one containing `Game`):
 
-- **3D Viewport → Sidebar (N) → ME3 tab → Game Directory**, or
-- **Edit → Preferences → Add-ons → Mass Effect 3 Importer → Game Installation Path**
+- **3D Viewport → Sidebar (N) → Mass Explorer tab → Game Directory**, or
+- **Edit → Preferences → Add-ons → Mass Explorer → Game Installation Path**
 
-> The ME3 tab's per-scene **Game Directory** field takes priority over the preference. Leave it empty to use the preference. If neither is set, the add-on looks in the standard Steam, Origin and EA App install folders under `C:\Program Files` and `C:\Program Files (x86)`: first for Mass Effect 3, then for the Legendary Edition.
+> The Mass Explorer tab's per-scene **Game Directory** field takes priority over the preference. Leave it empty to use the preference. If neither is set, the add-on looks in the standard Steam, Origin and EA App install folders under `C:\Program Files` and `C:\Program Files (x86)`: first for Mass Effect 3, then for the Legendary Edition.
 
 `…\Mass Effect 3`, `…\Mass Effect 3\BIOGame`, `…\Mass Effect Legendary Edition`, and one game's folder inside it (`…\Game\ME1`) all work as the root.
 
@@ -89,9 +91,9 @@ What to expect per game:
 
 ## Usage
 
-### 1. Browse and import levels (ME3 sidebar tab)
+### 1. Browse and import levels (Mass Explorer sidebar tab)
 
-1. Open the **ME3** tab in the 3D Viewport sidebar.
+1. Open the **Mass Explorer** tab in the 3D Viewport sidebar.
 2. Click **Scan Game Installation**. This indexes every `.pcc` and `.tfc` in `CookedPCConsole` and in the DLC (`.sfar` archives, or the Legendary Edition's DLC folders), then lists all persistent levels (`BioP_*`; Mass Effect 1's `BIOA_<map>`) followed by their sub-levels. The report names the game that was scanned.
 3. Select a level, choose options, then click **Import Selected Level**.
 
@@ -104,7 +106,7 @@ Selecting a persistent level lists its streaming sub-levels under the level list
 | Static Meshes / Skeletal Meshes / Lights | Toggle each actor type |
 | Mesh Names | On by default. Names static mesh objects after their mesh (`Water_RetinerWall02.003`) instead of their actor (`StaticMeshActor_SMC_1399`). Every static mesh object keeps its actor name in the `me3_actor` custom property, for finding it in the game files |
 | Hide Lights | Off by default. Hides point and spot lights in the viewport: their eye is off in the Outliner, and Alt+H shows them again. Hidden lights don't light Material Preview or Rendered shading, but final renders still use them. Suns stay visible |
-| Ignore Characters | On by default. Leaves out characters (pawns, and cinematic stunt actors with a character rig) along with their heads, hair, headgear and held props. Skeletal props such as doors, bed sheets and vehicles are still imported. Turn it off to get the characters placed in their cutscene positions |
+| Ignore Characters | On by default. Leaves out characters (pawns, and cinematic stunt actors with a character rig) along with their heads, hair, headgear and held props. Skeletal props such as doors, bed sheets and vehicles are still imported. Turn it off to get the characters placed in their cutscene positions, with their morph heads |
 | Hidden Actors | Off by default. Also imports actors and meshes hidden when the level starts (mostly props and characters that scripted scenes show, and alternative states of a room). They go into a `<level>_Hidden` collection that is excluded from the view layer; tick it in the Outliner to show them |
 | Cinematic Stages | Hide by default. `BioStage` actors are the rigs cutscenes play on (`BioStage_104`, mesh `ST_Cat002_shuttle_ride_mesh`). *Hide* puts them, and anything attached to them, in a `<level>_Stages` collection excluded from the view layer (tick it in the Outliner to show them). *Skip* leaves them out, and *Import* treats them like any skeletal prop |
 | Materials & Textures | Build node materials and pack textures |
@@ -154,7 +156,7 @@ Then adjust to taste:
 | Mass Effect Level (.pcc) | `import_scene.me3_level` | Same as the sidebar level import, but for a `.pcc` you pick on disk |
 | Mass Effect Models (.pcc) | `import_scene.me3_models` | Every `StaticMesh` and/or `SkeletalMesh` in the package, into a `<package>_Models` collection |
 | Mass Effect Animations (.pcc) | `import_scene.me3_animset` | Every `AnimSequence` in the package's AnimSets, as Actions on the **active armature** |
-| Mass Effect Cutscene (.pcc) | `import_scene.me3_cutscene` | A Matinee cutscene's cameras, camera cuts, characters, props, light rigs, moved actors and emitters (see below) |
+| Mass Effect Cutscene (.pcc) | `import_scene.me3_cutscene` | A Matinee cutscene's cameras, camera cuts, characters, props, light rigs, moved actors, emitters, keyed materials and lights (see below) |
 
 Each entry reads the picked file with the game install it lies in (base game, DLC and texture caches of that game), so a Legendary Edition Mass Effect 1 package imports correctly while the sidebar is set to another game. A `.pcc` outside any install is read with the configured game directory when it holds that file's game.
 
@@ -166,7 +168,7 @@ Each entry reads the picked file with the game install it lies in (base game, DL
 
 > ME3 animations are sampled at 30 fps. They are resampled to the scene's frame rate, which the import never changes. Set the scene to 30 fps first if you want one key per game frame.
 
-**Cutscene options:** *Cutscene* (name or part of it; leave empty when the package has a single cutscene with cameras), *Fit Scene Frame Range*, *Camera Cuts as Markers*, *Characters*, *Props*, *Player* (*Male*, *Female* or *None*: which Shepard stand-in to add), *Shepard's Face From Save*, *Moved Actors*, *Emitters*, *Hide the Level's Copies*, *Light Rigs*, *Materials & Textures*, *Max Texture Size*. Pick the cutscene's `BioD_*` package, for example `BioD_ProEar_140Invasion` (the Earth trial). The System Console lists the package's cutscenes with their length, cameras and cuts. When a package has several, type one of those names; cutscenes from two prefabs that would share a name get the prefab's name in front (`Shuttle_CineInterior.PrefabSequence_5.InterpData_0`). The import adds a collection named after the cutscene (`ANIMCUTSCENE_proear_trial_reapers`) with one camera per camera the cutscene cuts to:
+**Cutscene options:** *Cutscene* (name or part of it; leave empty when the package has a single cutscene with cameras), *Fit Scene Frame Range*, *Camera Cuts as Markers*, *Characters*, *Props*, *Player* (*Male*, *Female* or *None*: which Shepard stand-in to add), *Shepard's Face From Save*, *Moved Actors*, *Emitters*, *Hide the Level's Copies*, *Light Rigs*, *Keyed Materials*, *Keyed Lights*, *Materials & Textures*, *Max Texture Size*. Pick the cutscene's `BioD_*` package, for example `BioD_ProEar_140Invasion` (the Earth trial). The System Console lists the package's cutscenes with their length, cameras and cuts. When a package has several, type one of those names; cutscenes from two prefabs that would share a name get the prefab's name in front (`Shuttle_CineInterior.PrefabSequence_5.InterpData_0`). The import adds a collection named after the cutscene (`ANIMCUTSCENE_proear_trial_reapers`) with one camera per camera the cutscene cuts to:
 
 - Each camera is keyed on every scene frame and its focal length follows the cutscene's field of view (sensor fit *Horizontal*, as in the game). Cinematics made in an animation package (the Earth trial) move the camera with camera sequences on a boom; cutscenes made in the game's editor key the camera in Matinee, in world space (`BioD_ProEar_440Escape`, the Normandy's arrival), relative to the camera's own starting place (`BioD_Cat002_100Intro`, the shuttle landing) or relative to an anchor point (`BioD_ProEar_210Child`). Both kinds are imported; a Matinee camera records how it is keyed in its `me3_move_frame` property and, when relative, the actor in `me3_relative_to`. A camera that aims itself at another group (Matinee's *look at*) follows that group.
 - A cut back to the gameplay camera (to the player, or to the director's own group) gets no marker, so the previous camera stays live. Cameras placed relative to the player, or to an actor the cutscene is only given while the game runs (the shuttle prefabs' interior camera), are left out; the console lists them with the reason.
@@ -181,14 +183,16 @@ Each entry reads the picked file with the game install it lies in (base game, DL
 - **Hide the Level's Copies** (on by default): when a level import already made an object for an actor the cutscene builds, that object is hidden (viewport and render, tagged `me3_hidden_by_cutscene`), so the moving actor isn't doubled by the one standing in the level.
 - **Light Rigs** (on by default): the game lights each cutscene character with its own rig, changed from shot to shot. Each lit character gets a `<name>.LightRig` empty that follows its chest, in a `<cutscene>_LightRigs` collection, with up to three sun lamps under it: `<name>.Key`, `<name>.Fill` and `<name>.Rim`. The lamps light only that character, and only the character shadows them (the key lamp alone casts a shadow), so the room's walls and ceiling don't block them. Their direction, colour and strength step at each of the cutscene's lighting keys. For the Earth trial that is 18 lamps on six characters over 47 keys: a warm key from above with a cooler fill, then an orange rim from the fires once the Reaper attacks.
 - A rig replaces the level's light on its character in the game. Level lights already in the scene therefore stop lighting the rig-lit characters (light linking), so **import the level before the cutscene**. Characters without a lighting track (the guard in the Earth trial) and props stay lit by the level.
+- **Keyed Materials** (on by default): cutscenes change material parameters while they play: a panel's glow when a power switch is thrown, a barrier's colour, a club's flickering lights. The material builder gives each parameter it uses a node named `ME3 Param <parameter>` (an RGB node for a colour, a Value node for a number). The import keys that node on every material in the scene built from the instance the cutscene changes, light-map variants included, in a layered Action named after the cutscene. A parameter the graph doesn't use still gets a node, labelled *(keyed, not wired)*, so its keys are there to wire by hand. The material gets `me3_keyed_by_cutscene`.
+- **Keyed Lights** (on by default): the level's lights that the cutscene brightens, dims, recolours or switches follow its keys: *Power* from the light's brightness (as the level import converts it), *Color* from its light colour, and visibility from its on / off keys. The lights must already be in the scene, so **import the level, and the package that holds the lights, before the cutscene** (the Kro power switch's lights are in `BioD_Kro001_605FourthPaths`). Keyed lights get `me3_keyed_by_cutscene`. The console lists the lights and materials it could not find.
 - Shepard is chosen by the game at run time, so the player group gets a stand-in in the casual outfit. *Player* picks the male (`HMM_PC_`) or female (`HMF_PC_`) group. By default the stand-in has the default Shepard's own head (and, for the female Shepard, her red hair). To use your own Shepard, set *Shepard's Face From Save* to one of your saves (`.pcsav`): the stand-in then gets the character creator's head shaped like your Shepard, with your skin, eyes, hair and make-up colours. The save's Shepard must be the one *Player* picks; if not, or if the save has a default-face Shepard, the console says so and the default head stays. The save reader has only been tested on saves built for the tests, not on real saves yet.
 - Most human and alien NPCs have a customised face too (a morph head, applied by the game while it runs). The import applies it to their heads, along with its hair when the level gives them none: the judges and the guard in the Earth trial have their own faces instead of the base head.
 - When two groups drive the same actor (plot variants such as `AndersonPt2ASH` / `AndersonPt2Kai`, which depend on who survived Virmire), the first one is imported and the console lists the other.
 - Time 0 of the cutscene is frame 0; the scene frame rate is never changed. Set the scene to 30 fps for one key per game frame.
 
-Cameras and actors are in the level's own coordinates, so they line up with the level imported with the sidebar: for the Earth trial, import `BioA_ProEar_200` and `BioA_ProEar_210` (and `BioD_ProEar_130Trial` for the room's props). The split of a rig into key and fill light is rebuilt from the rig's data, not read from the game's code, and the rig's faint ambient rest is left out (see [file formats](docs/file-formats.md) 3.8), so expect the look to be close, not exact. Not imported yet: facial animation (FaceFX); gestures, so characters that only play them stand in their reference pose; actors the game spawns at runtime (the shuttles and husks in the Normandy's arrival), so some shots still frame empty sky; the particles of emitters, and material parameters and level lights keyed by the cutscene; sound and subtitles. Moved actors far from any level light (the Normandy in the sky) render dark: the game lights them with a light environment that isn't rebuilt for them. The import reports how many cameras it left out.
+Cameras and actors are in the level's own coordinates, so they line up with the level imported with the sidebar: for the Earth trial, import `BioA_ProEar_200` and `BioA_ProEar_210` (and `BioD_ProEar_130Trial` for the room's props). The split of a rig into key and fill light is rebuilt from the rig's data, not read from the game's code, and the rig's faint ambient rest is left out (see [file formats](docs/file-formats.md) 3.8), so expect the look to be close, not exact. Not imported yet: facial animation (FaceFX); gestures, so characters that only play them stand in their reference pose; actors the game spawns at runtime (the shuttles and husks in the Normandy's arrival), so some shots still frame empty sky; the particles of emitters; material parameters of instances the game hands the cutscene at runtime (the Geth Consensus), and lights' moves, fog, bloom and other post-process tracks; sound and subtitles. Moved actors far from any level light (the Normandy in the sky) render dark: the game lights them with a light environment that isn't rebuilt for them. The import reports how many cameras it left out.
 
-### 3. Pick animations (ME3 sidebar tab → Animations)
+### 3. Pick animations (Mass Explorer sidebar tab → Animations)
 
 To choose individual sequences instead of importing a whole package:
 
@@ -214,7 +218,7 @@ To choose individual sequences instead of importing a whole package:
 
 - Only LOD0 is imported for static and skeletal meshes.
 - Collision, kismet/sequence logic, particle systems, landscapes/terrain, decals and post-process volumes are not imported.
-- Morph targets and face morphs (`BioMorphFace`) are not applied.
+- Morph targets are not imported as shape keys. Morph heads (`BioMorphFace`) are applied to the head mesh itself, so a face can't be blended back to the base head.
 - The original 2007 and 2010 PC releases of Mass Effect 1 and 2 are not read, only their Legendary Edition versions. Legendary Edition needs Windows, for the game's Oodle DLL.
 - Cutscenes were built and checked against Mass Effect 3. In the first two games they import their cameras and the actors placed in the level, but more of their characters are handed to the cutscene while the game runs, and those are missing.
 - Light intensities are rough conversions; expect to re-balance lighting. Each light keeps its UE3 `me3_brightness`, `me3_radius` and `me3_falloff_exponent` as custom properties. Lights end at their UE3 radius in EEVEE (*Custom Distance*). Cycles ignores that setting. For the in-game look, use **Light-Maps** instead of re-balancing (see [Getting the in-game look](#getting-the-in-game-look)).
@@ -239,7 +243,7 @@ python tests\test_me3_parsers.py
 
 # End-to-end import tests inside Blender
 & "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" -b --factory-startup --python tests\test_blender_import.py
-# Cutscene import: cameras, characters, props, light rigs and effects (BioD_ProEar_140Invasion), then Matinee-keyed cameras and moved actors
+# Cutscene import: cameras, characters, props, light rigs and effects (BioD_ProEar_140Invasion), then Matinee-keyed cameras, moved actors, and keyed materials and lights (Kro)
 & "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" -b --factory-startup --python tests\test_blender_cutscene.py
 ```
 
@@ -276,7 +280,7 @@ python tests\test_legendary_parsers.py
 | `__init__.py` | Extension entry point: preferences, File → Import menu entries, registration |
 | `me3_io/` | Blender-independent readers: game profiles (`game.py`), `.pcc` packages, `.sfar` DLC archives, `.tfc` texture caches, UE3 properties, meshes, textures, materials, animations, levels, light-maps |
 | `blender_import/` | Scene construction: coordinate conversion, mesh/armature, material, animation, level and baked-lighting builders |
-| `ui/` | Operators and the ME3 sidebar panel |
+| `ui/` | Operators and the Mass Explorer sidebar panel |
 | `tests/` | `unit/`: game-free pytest suite. Parser and Blender integration scripts (need a game install) |
 | `docs/` | File-format notes and importer architecture |
 

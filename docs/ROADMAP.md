@@ -34,9 +34,10 @@ The first version and the shading pass are done (the *Light-Maps* option, shaded
 | CI (1.4) | `extension validate` is not in CI: download.blender.org refuses automated downloads, so CI can't fetch Blender reliably |
 | Cutscene light rigs (§4.1) | The key / fill split is rebuilt from the data (the game's is native code), the ambient rest is left out, the 18 camera-relative rims (`RLCT_Camera`) are placed from the key light, the 165 cinematic keys with no rig get only their rim light, and changes cut where the game blends over 0.3 s |
 | Morph heads (§4.1) | A save's morph head is found and read as the community save editors describe it, but only synthetic saves were at hand: check on real saves of both games' Shepards. The face masters' make-up, scars and `HED_Addn` stubble layer are not built, and the female base heads show a lighter patch on the right cheek with or without a morph (in the face graph, not the morph). Accessory meshes and `SFXSeqAct_SetMorphHead` (Kismet-set faces of decorator crowds) are not read. Normals stay the base head's |
+| Keyed materials and lights (§4.1) | A keyed parameter drives the graph only where a builder uses it: masters translated from the shader cache (the club flicker masters' `Flicker_Club` / `LightOpac`, `LD_Hardsurfaces`' `Emissive_Switch` and `Emiss_Intensity`) and the parameters the family builders already read. Others get an unwired node (`Mechanized_MASTER_MAT`'s `Emissive_Scalar`, whose default of 10 would change the static look; the hologram `Glitch_Depth`). About 246 material tracks are bound through `SeqVar_External` in sub-sequences (the Geth Consensus), which isn't followed. Two cutscenes that key one material or light: the later import's Action replaces the earlier one. Moving lights' Move tracks, fog, bloom and post-process tracks are not keyed |
 | Cutscene effects and toggles (§4.1) | 286 groups drive actors the game spawns or binds at runtime (squad mates, the arrival's shuttles and husks; the shuttle prefabs), so those shots still show empty sky; gestures; particles themselves; a one-shot trigger shows for a fixed 0.5 s; an actor hidden in the level and shown by Kismet, not by a Visibility track, shows for the whole cutscene (the Earth trial's fighter waits in the sky for a minute before its flyby); moved actors get no light environment and render dark away from level lights |
 
-The two cutscene rows are described at more length in the [cutscene plan](cutscene-plan.md).
+The cutscene rows are described at more length in the [cutscene plan](cutscene-plan.md).
 
 ---
 
@@ -119,7 +120,6 @@ Conversations (§4.1) are as common here as in the third game: 762 `BioSeqAct_St
 | --- | --- | --- | --- | --- |
 | L10 | Legendary Edition test tier | 1, 2, 3 | S | One whole map per game has been imported in Blender (`BIOA_NOR00`, `BioP_ProCer`), and parts of a few others. Import every persistent level headless (43 maps in Mass Effect 1, 77 `BioP_*` in Mass Effect 2), record failures and timings, and keep the list as a regression run |
 | L11 | Blender 5.0 and 5.1 | 1, 2, 3 | S | BC5 and BC7 textures are packed as DDS files with the DX10 header. Blender 5.2.2 and 5.3.0 read them; the manifest allows 5.0, which is untested |
-| L12 | Names | all | S | A decision, not work: the add-on is still called *Mass Effect 3 Importer*, its sidebar tab *ME3*, and its custom properties `me3_*`. Menu entries and the panel already say *Mass Effect* |
 | L13 | Oodle outside Windows | 1, 2, 3 | S | The game's `oo2core_8_win64.dll` loads on Windows only. `OODLE_DLL` can name another library; no Linux or macOS build has been tried |
 | L14 | `GuidCache` packages | 3 | S | The Legendary Edition's 14 `GuidCache*.pcc` files of Mass Effect 3 fail to open (`EOFError` in the header). No import uses them; find out what they are before deciding |
 
@@ -131,11 +131,10 @@ Conversations (§4.1) are as common here as in the third game: 762 `BioSeqAct_St
 
 These are bigger bets. Each needs a short spike before it's scheduled.
 
-1. **Cinematics.** ◐ Cutscene cameras, characters (with Shepard's face and the NPCs' morph heads), skeletal props, light rigs, moved actors and effects are imported (see [workdone.md](workdone.md) §4). The steps still planned:
+1. **Cinematics.** ◐ Cutscene cameras, characters (with Shepard's face and the NPCs' morph heads), skeletal props, light rigs, moved actors and effects, keyed material parameters and level lights are imported (see [workdone.md](workdone.md) §4). The steps still planned:
 
    | Step | Effort | Notes |
    | --- | --- | --- |
-   | Keyed materials and lights | M | `InterpTrackFloatMaterialParam` / `VectorMaterialParam` on `MaterialInstanceActor`s (485 tracks: hologram glitch, barrier colour, emissive pulses) need the material builder to expose the parameter as a node value; `InterpTrackFloatProp` / `ColorProp` on level lights (`PointLightComponent0.Brightness`, `LightColor`; about 160 tracks) and their Toggle tracks need the cutscene to find the level import's light objects |
    | Depth of field | S | `BioEvtSysTrackDOF` keys (focus distance, blur) onto the camera's DOF |
    | Conversations | L | One `InterpData` per line; cameras relative to the `BioStage`, gestures named in `BioEvtSysTrackGesture` from AnimSets loaded at runtime. Needs `BioConversation` parsing |
    | Sidebar list | S | Pick a cutscene from a list (length, cameras, cuts) as for animations |
@@ -152,7 +151,7 @@ Automatic translation of compiled material shaders to node graphs was checked an
 ## 5. Suggested order
 
 1. Baked lighting: the brightness check and the defaults under N7 (the shading itself is done).
-2. Cinematics (§4.1): keyed materials and lights.
+2. Cinematics (§4.1): depth of field, then the sidebar list.
 3. The armour tint master (`TNT_MASTER_MAT`, `TNT_ARM_MASTER_MAT`): one builder serves all three games (1.1 and §3, L5).
 4. Mass Effect 1 and 2: material names (L4) and the most used masters (L5), which change every level import; then terrain (L1).
 5. Morph targets (1.1), which facial animation waits on.
