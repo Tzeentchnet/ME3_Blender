@@ -1,0 +1,205 @@
+"""Headless Blender test of the importer on a Mass Effect Legendary Edition install.
+
+Set LE_ROOT to the Legendary Edition folder (the one containing Game/ME1, Game/ME2 and
+Game/ME3); the test is skipped when it is unset. It saves and reloads a .blend per game
+in ME3_TEST_OUT (default: the system temp folder).
+
+    blender -b --factory-startup --python tests/test_blender_legendary.py
+"""
+
+import importlib
+import os
+import sys
+import tempfile
+
+import bpy
+
+WORKSPACE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PARENT = os.path.dirname(WORKSPACE)
+PKG_NAME = os.path.basename(WORKSPACE)
+if PARENT not in sys.path:
+    sys.path.insert(0, PARENT)
+
+ext = importlib.import_module(PKG_NAME)
+
+LE_ROOT = os.environ.get("LE_ROOT", "")
+OUT_DIR = os.environ.get("ME3_TEST_OUT") or tempfile.gettempdir()
+
+# Per game: a persistent level, text that picks a few of its sub-levels, a character package and
+# a cutscene package (with the cutscene to import).
+CASES = {
+    "ME1": dict(key="LE1", level="BIOA_NOR00", persistent_kind="Map", subs=("nor10_01_", "nor10_02_"),
+                design_kinds=("DSG", "PLC"), character="BIOG_HMM_ARM_MED_R", anims="BIOG_Asari_Hench_C",
+                cutscene=("BIOA_ICE20_03_CIN", "")),
+    "ME2": dict(key="LE2", level="BioP_Nor", persistent_kind="BioP", subs=("bioa_nor_110", "bioa_nor_120"),
+                design_kinds=("BioD",), character="BioH_Vixen_00", anims="BioH_Vixen_00",
+                cutscene=("BioD_ProCer_100RezRoom", "ProCer_Waking")),
+    "ME3": dict(key="LE3", level="BioP_Cat002", persistent_kind="BioP", subs=("100intro", "200bridge"),
+                design_kinds=("BioD",), character="BioH_Liara_00", anims="BioH_Liara_00",
+                cutscene=("BioD_ProEar_440Escape", "InterpData_3")),
+}
+
+
+def _sub(module: str):
+    return importlib.import_module(f"{PKG_NAME}.{module}")
+
+
+def _cooked(game: str, package: str) -> str:
+    return os.path.join(LE_ROOT, "Game", game, "BioGame", "CookedPCConsole", f"{package}.pcc")
+
+
+def _image_nodes(mat):
+    return [n for n in mat.node_tree.nodes if n.type == "TEX_IMAGE" and n.image is not None] if mat.node_tree else []
+
+
+def run_game(game: str, case: dict) -> None:
+    operators = _sub("ui.operators")
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    props = scene.me3_props
+
+    # 1. Sidebar: the Legendary Edition folder plus the Game choice; Scan lists that game's levels
+    props.me3_root = LE_ROOT
+    props.game = game
+    assert bpy.ops.me3.scan_install() == {"FINISHED"}
+    resolver = operators.get_context_resolver(bpy.context)
+    assert resolver.game.key == case["key"], resolver.game
+    names = [it.name for it in props.level_items]
+    kinds = {it.kind for it in props.level_items}
+    assert case["level"] in names and case["persistent_kind"] in kinds, sorted(kinds)
+    assert not any("_LOC_" in n.upper() for n in names)
+    print(f"[PASS] {game} scan: {len(names)} levels of {resolver.game.title}, kinds {sorted(kinds)}")
+
+    # 2. The persistent level lists its sub-levels; design levels follow the Design Levels switch
+    props.active_level_index = names.index(case["level"])
+    subs = props.sublevel_items
+    assert props.sublevel_parent == case["level"].lower() and len(subs) > 20, len(subs)
+    assert all(s.found for s in subs), [s.name for s in subs if not s.found][:5]
+    assert any(s.kind in case["design_kinds"] for s in subs)
+    props.include_design_levels = False
+    bpy.ops.me3.list_sublevels()
+    assert not any(s.selected for s in subs if s.kind in case["design_kinds"])
+    assert any(s.selected for s in subs)
+    props.include_design_levels = True
+    bpy.ops.me3.list_sublevels()
+    print(f"[PASS] {game} sub-level checklist: {len(subs)} listed for {case['level']}")
+
+    # 3. Import a few ticked sub-levels with light-maps
+    for s in subs:
+        s.selected = any(t in s.name.lower() for t in case["subs"])
+    ticked = [s.name for s in subs if s.selected]
+    assert ticked, case["subs"]
+    props.baked_lighting = True
+    props.max_texture_size = "512"
+    assert bpy.ops.me3.import_selected_level() == {"FINISHED"}
+    root_col = bpy.data.collections[case["level"]]
+    built = {c.name for c in root_col.children_recursive}
+    assert all(t in built for t in ticked if not resolver.game.is_design_level(t)), sorted(built)
+    meshes = [o for o in scene.objects if o.type == "MESH"]
+    lights = [o for o in scene.objects if o.type == "LIGHT"]
+    assert len(meshes) > 50 and len(lights) > 0, (len(meshes), len(lights))
+    mats = [m for m in bpy.data.materials if m.node_tree]
+    textured = [m for m in mats if _image_nodes(m)]
+    assert len(textured) >= 0.6 * len(mats), (len(textured), len(mats))
+    images = [i for i in bpy.data.images if i.packed_file is not None]
+    assert len(images) > 20 and all(i.size[0] > 0 and i.size[1] > 0 for i in images)
+    lightmapped = sum(1 for o in meshes if any(
+        s.material is not None and s.material.get("me3_lightmap_base") for s in o.material_slots))
+    assert lightmapped > 0, "no light-mapped object"
+    print(f"[PASS] {game} level import: {ticked} -> {len(meshes)} meshes ({lightmapped} light-mapped), "
+          f"{len(lights)} lights, {len(textured)}/{len(mats)} materials textured, {len(images)} packed images")
+
+    # 4. A BC7 or BC5 texture (Legendary Edition formats) reads back with real pixels
+    import numpy as np
+
+    texture = _sub("me3_io.texture")
+    checked = {}
+    for pname in ticked:
+        pkg = resolver.get_package(pname)
+        for texp in pkg.find_exports_by_class("Texture2D"):
+            fmt = str(_sub("me3_io.properties").parse_export_properties(pkg, texp)[0].get("Format", ""))
+            if fmt not in ("PF_BC7", "PF_BC5") or fmt in checked:
+                continue
+            td = texture.parse_texture2d(pkg, texp, resolver=resolver, max_size=256, as_dds=True)
+            if td.dds is None:
+                continue
+            path = os.path.join(OUT_DIR, f"le_{game}_{fmt}.dds")
+            with open(path, "wb") as f:
+                f.write(td.dds)
+            img = bpy.data.images.load(path)
+            px = np.empty(img.size[0] * img.size[1] * 4, dtype=np.float32)
+            img.pixels.foreach_get(px)
+            ref = texture.parse_texture2d(pkg, texp, resolver=resolver, max_size=256).rgba
+            assert tuple(img.size) == (td.width, td.height) and ref is not None
+            diff = np.abs(px.reshape(td.height, td.width, 4)[..., :2] - ref[..., :2]).max()
+            assert diff <= 10.0 / 255.0, (texp.object_name, fmt, float(diff))
+            checked[fmt] = texp.object_name
+            bpy.data.images.remove(img)
+    assert checked, "no BC5/BC7 texture in the imported levels"
+    print(f"[PASS] {game} Blender reads the pass-through DDS like the decoder: {checked}")
+
+    # 5. Save and reload
+    out_blend = os.path.join(OUT_DIR, f"me3_blender_legendary_{game}.blend")
+    def _counts():
+        used = {s.material.name for o in bpy.context.scene.objects for s in o.material_slots if s.material}
+        packed = sum(1 for m in used for n in _image_nodes(bpy.data.materials[m]) if n.image.packed_file)
+        return len(bpy.context.scene.objects), len(used), packed
+
+    before = _counts()
+    bpy.ops.wm.save_as_mainfile(filepath=out_blend)
+    bpy.ops.wm.open_mainfile(filepath=out_blend)
+    assert _counts() == before, (before, _counts())
+    print(f"[PASS] {game} saved and reloaded ({os.path.getsize(out_blend):,} bytes): {out_blend}")
+
+    # 6. File > Import > Models and Animations for a .pcc picked on disk. The sidebar is left on
+    #    another game: the file's own install decides.
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    scene.me3_props.me3_root = LE_ROOT
+    scene.me3_props.game = "ME2" if game != "ME2" else "ME1"
+    path = _cooked(game, case["character"])
+    assert operators.resolver_for_file(bpy.context, path).game.key == case["key"]
+    assert bpy.ops.import_scene.me3_models(filepath=path) == {"FINISHED"}
+    arms = [o for o in scene.objects if o.type == "ARMATURE"]
+    skinned = [o for o in scene.objects if o.type == "MESH" and o.find_armature() is not None]
+    assert arms and skinned
+    arm = max(arms, key=lambda a: len(a.data.bones))
+    assert len(arm.data.bones) > 40, len(arm.data.bones)
+    bpy.context.view_layer.objects.active = arm
+    before = len(bpy.data.actions)
+    assert bpy.ops.import_scene.me3_animset(filepath=_cooked(game, case["anims"]), max_sequences=4) == {"FINISHED"}
+    actions = list(bpy.data.actions)[before:]
+    assert actions, "no Action imported"
+    print(f"[PASS] {game} models + animations: {len(arms)} armatures ({len(arm.data.bones)} bones), "
+          f"{len(skinned)} skinned meshes, Actions {[a.name for a in actions]}")
+
+    # 7. File > Import > Cutscene: cameras, cuts and the frame range
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    package, name = case["cutscene"]
+    assert bpy.ops.import_scene.me3_cutscene(filepath=_cooked(game, package), cutscene=name) == {"FINISHED"}
+    cams = [o for o in scene.objects if o.type == "CAMERA"]
+    assert cams and scene.timeline_markers and scene.frame_end > scene.frame_start + 24
+    assert scene.camera is not None
+    print(f"[PASS] {game} cutscene {package}: {len(cams)} cameras, {len(scene.timeline_markers)} cuts, "
+          f"frames {scene.frame_start}-{scene.frame_end}")
+
+
+def run_blender_tests() -> None:
+    ext.register()
+    for game, case in CASES.items():
+        run_game(game, case)
+    # The original game's kind of error for the 2007 / 2010 releases is clear, not a crash
+    game_mod = _sub("me3_io.game")
+    try:
+        game_mod.profile_for_versions(491, 1008)
+    except game_mod.UnsupportedGameError as ex:
+        assert "Legendary Edition" in str(ex)
+    print("[PASS] Legendary Edition: Mass Effect 1, 2 and 3")
+
+
+if __name__ == "__main__":
+    if not LE_ROOT or not os.path.isdir(os.path.join(LE_ROOT, "Game")):
+        print("[SKIP] Set LE_ROOT to a Mass Effect Legendary Edition install (the folder containing Game) to run these tests.")
+    else:
+        run_blender_tests()

@@ -1,4 +1,4 @@
-"""Blender 5.2 View3D N-Panel and property group for Mass Effect 3 Importer."""
+"""Blender 5.2 View3D N-Panel and property group for the Mass Effect importer."""
 
 from __future__ import annotations
 
@@ -9,11 +9,13 @@ from .operators import (
     BAKED_LIGHTING_DESC,
     CINEMATIC_STAGES_DESC,
     CINEMATIC_STAGES_ITEMS,
+    GAME_ITEMS,
     HIDE_LIGHTS_DESC,
     HIDE_VOLUMETRICS_DESC,
     IGNORE_CHARACTERS_DESC,
     INCLUDE_HIDDEN_DESC,
     MESH_NAMES_DESC,
+    PERSISTENT_KINDS,
     PUSH_TO_NLA_DESC,
     TEX_SIZE_ITEMS,
     refresh_sublevel_list,
@@ -41,6 +43,13 @@ def _on_active_level_changed(self, context):
     refresh_sublevel_list(context)
 
 
+def _on_game_changed(self, context):
+    """The scanned level list belongs to one game of one folder: drop it when either changes."""
+    self.level_items.clear()
+    self.sublevel_items.clear()
+    self.sublevel_parent = ""
+
+
 class ME3AnimSequenceItem(bpy.types.PropertyGroup):
     name: StringProperty(name="Action")  # <AnimSet>.<Sequence>, what the list filter searches
     anim_set: StringProperty(name="AnimSet")
@@ -54,10 +63,19 @@ class ME3AnimSequenceItem(bpy.types.PropertyGroup):
 
 class ME3SceneProperties(bpy.types.PropertyGroup):
     me3_root: StringProperty(
-        name="ME3 Directory",
-        description="Root Mass Effect 3 installation folder containing BIOGame. Leave empty to use the add-on preference",
+        name="Game Directory",
+        description="Mass Effect 3 folder (the one containing BIOGame), or a Mass Effect Legendary Edition "
+        "folder. Leave empty to use the add-on preference",
         subtype="DIR_PATH",
         default="",
+        update=_on_game_changed,
+    )
+    game: EnumProperty(
+        name="Game",
+        description="Which game to read from a Legendary Edition folder",
+        items=GAME_ITEMS,
+        default="AUTO",
+        update=_on_game_changed,
     )
     level_items: CollectionProperty(type=ME3LevelListItem)
     active_level_index: IntProperty(name="Active Level", default=0, update=_on_active_level_changed)
@@ -75,8 +93,8 @@ class ME3SceneProperties(bpy.types.PropertyGroup):
     import_streaming_levels: BoolProperty(name="Streaming Sub-Levels", default=True)
     include_design_levels: BoolProperty(
         name="Design Levels (BioD_*)",
-        description="Import BioD_* design sub-levels. With a BioP level selected, this sets which "
-        "sub-levels start ticked",
+        description="Import design sub-levels (BioD_*; the first game's _DSG, _PLC and _CIN levels): props, "
+        "characters and set dressing. With a persistent level selected, this sets which sub-levels start ticked",
         default=True,
     )
     import_static_meshes: BoolProperty(name="Static Meshes", default=True)
@@ -127,7 +145,7 @@ class ME3_UL_level_list(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
         if self.layout_type in {"DEFAULT", "COMPACT"}:
             row = layout.row(align=True)
-            row.label(text=item.name, icon="WORLD" if item.kind == "BioP" else "OUTLINER_COLLECTION")
+            row.label(text=item.name, icon="WORLD" if item.kind in PERSISTENT_KINDS else "OUTLINER_COLLECTION")
             row.label(text=item.kind)
         elif self.layout_type == "GRID":
             layout.alignment = "CENTER"
@@ -135,7 +153,7 @@ class ME3_UL_level_list(bpy.types.UIList):
 
 
 class ME3_UL_sublevel_list(bpy.types.UIList):
-    """Streaming sub-levels of the selected BioP level, with a tick box each."""
+    """Streaming sub-levels of the selected persistent level, with a tick box each."""
 
     def filter_items(self, context, data, propname):
         items = getattr(data, propname)
@@ -177,7 +195,7 @@ class ME3_UL_anim_list(bpy.types.UIList):
 
 
 class VIEW3D_PT_me3_importer(bpy.types.Panel):
-    bl_label = "Mass Effect 3 Importer"
+    bl_label = "Mass Effect Importer"
     bl_idname = "VIEW3D_PT_me3_importer"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
@@ -189,6 +207,7 @@ class VIEW3D_PT_me3_importer(bpy.types.Panel):
 
         box = layout.box()
         box.prop(props, "me3_root")
+        box.prop(props, "game")
         box.operator("me3.scan_install", icon="FILE_REFRESH")
 
         if len(props.level_items) > 0:
@@ -196,7 +215,7 @@ class VIEW3D_PT_me3_importer(bpy.types.Panel):
             col = box.column(align=True)
             col.prop(props, "import_streaming_levels")
             item = props.level_items[props.active_level_index] if 0 <= props.active_level_index < len(props.level_items) else None
-            listed = item is not None and item.kind == "BioP" and props.sublevel_parent == item.name.lower()
+            listed = item is not None and item.kind in PERSISTENT_KINDS and props.sublevel_parent == item.name.lower()
             if listed and props.import_streaming_levels:
                 self._draw_sublevels(box, props)
                 col = box.column(align=True)

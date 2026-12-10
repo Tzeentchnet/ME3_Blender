@@ -1,4 +1,4 @@
-"""Mass Effect 3 Importer Blender 5.2 Extension."""
+"""Mass Effect 3 Importer Blender 5.2 Extension (Mass Effect 3, and the Legendary Edition's three games)."""
 
 from __future__ import annotations
 
@@ -36,8 +36,9 @@ class ME3AddonPreferences(bpy.types.AddonPreferences):
     bl_idname = __package__
 
     me3_root: StringProperty(
-        name="ME3 Installation Path",
-        description="Root Mass Effect 3 directory containing BIOGame. Used when the scene's ME3 Directory is empty",
+        name="Game Installation Path",
+        description="Mass Effect 3 folder (the one containing BIOGame), or a Mass Effect Legendary Edition folder. "
+        "Used when the scene's Game Directory is empty",
         subtype="DIR_PATH",
         default="",
     )
@@ -47,10 +48,10 @@ class ME3AddonPreferences(bpy.types.AddonPreferences):
 
 
 def _menu_func_import(self, context):
-    self.layout.operator(IMPORT_SCENE_OT_me3_level.bl_idname, text="Mass Effect 3 Level (.pcc)")
-    self.layout.operator(IMPORT_SCENE_OT_me3_models.bl_idname, text="Mass Effect 3 Models (.pcc)")
-    self.layout.operator(IMPORT_SCENE_OT_me3_animset.bl_idname, text="Mass Effect 3 Animations (.pcc)")
-    self.layout.operator(IMPORT_SCENE_OT_me3_cutscene.bl_idname, text="Mass Effect 3 Cutscene (.pcc)")
+    self.layout.operator(IMPORT_SCENE_OT_me3_level.bl_idname, text="Mass Effect Level (.pcc)")
+    self.layout.operator(IMPORT_SCENE_OT_me3_models.bl_idname, text="Mass Effect Models (.pcc)")
+    self.layout.operator(IMPORT_SCENE_OT_me3_animset.bl_idname, text="Mass Effect Animations (.pcc)")
+    self.layout.operator(IMPORT_SCENE_OT_me3_cutscene.bl_idname, text="Mass Effect Cutscene (.pcc)")
 
 
 _CLASSES = (

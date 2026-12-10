@@ -418,13 +418,12 @@ def level_hint_packages(root_pkg: ME3Package, resolver: AssetResolver, streaming
     streaming levels.
     """
     hints: List[str] = []
-    low = root_pkg.name.lower()
-    if low.startswith("biop_"):
+    game = resolver.game
+    if game.is_persistent_level(root_pkg.name):
         hints.append(root_pkg.name)
     else:
-        parts = root_pkg.name.split("_")
-        parent_name = f"BioP_{parts[1]}" if len(parts) > 1 and parts[0].lower() in ("bioa", "biod", "bios") else ""
-        parent = resolver.get_package(parent_name) if parent_name and parent_name.lower() in resolver.pcc_index else None
+        parent_name = resolver.persistent_parent(root_pkg.name)
+        parent = resolver.get_package(parent_name) if parent_name else None
         if parent is not None:
             hints.append(parent.name)
             try:
@@ -436,7 +435,7 @@ def level_hint_packages(root_pkg: ME3Package, resolver: AssetResolver, streaming
     out = []
     for h in hints:
         hl = h.lower()
-        if hl in seen or "_loc_" in hl:
+        if hl in seen or game.is_skipped_level(hl):
             continue
         seen.add(hl)
         out.append(h)
@@ -571,6 +570,7 @@ def _import_level_tree(
             include_design_levels=options.include_design_levels,
             only=options.streaming_level_filter,
             max_levels=options.max_streaming_levels,
+            game=resolver.game,
         )
 
     total = 1 + len(todo)

@@ -48,7 +48,7 @@ _ALPHA_FORMATS = ("PF_DXT5", "PF_DXT3", "PF_A8R8G8B8")
 _ADDRESS_EXTENSION = {"TA_Wrap": "REPEAT", "TA_Clamp": "EXTEND", "TA_Mirror": "MIRROR"}
 # Bump when material graphs change: it is part of the reuse key of materials and meshes, so
 # a new import into an older .blend builds the new graphs instead of reusing the old ones.
-MATERIAL_GRAPH_VERSION = 8
+MATERIAL_GRAPH_VERSION = 9
 
 
 def _texture_has_alpha(ref: TextureRef) -> bool:
@@ -1040,6 +1040,10 @@ class MaterialBuilder:
         facing ** Falloff. Multiply Texture and Falloff Mask (one channel each, picked by
         their mixers) multiply in only when their static switches are on. Panning,
         FadeNear/FadeFar and depth-biased alpha are not reproduced.
+
+        LAG_MM_FalloffSphere glow spheres take the same graph with their FalloffExponent and
+        Opacity; their Density and Distance feed the depth fade, so Density is not multiplied in
+        (instances set it to 0 and still glow).
         """
         col = _get_vec_ci(mdata, "Color") or (1.0, 1.0, 1.0, 1.0)
         bsdf.inputs["Base Color"].default_value = (0.0, 0.0, 0.0, 1.0)
@@ -1063,10 +1067,12 @@ class MaterialBuilder:
         powr = nodes.new("ShaderNodeMath")
         powr.operation = "POWER"
         powr.location = (-400, 420)
-        powr.inputs[1].default_value = max(0.0, _get_scalar_ci(mdata, "Falloff", default=3.0))
+        powr.inputs[1].default_value = max(0.0, _get_scalar_ci(mdata, "Falloff", "FalloffExponent", default=3.0))
         links.new(absn.outputs[0], powr.inputs[0])
 
-        opacity = _get_scalar_ci(mdata, "Opacity", default=1.0) * _get_scalar_ci(mdata, "Density", default=1.0)
+        opacity = _get_scalar_ci(mdata, "Opacity", default=1.0)
+        if "falloffsphere" not in mdata.root_material.lower():
+            opacity *= _get_scalar_ci(mdata, "Density", default=1.0)
         alpha = nodes.new("ShaderNodeMath")
         alpha.operation = "MULTIPLY"
         alpha.use_clamp = True

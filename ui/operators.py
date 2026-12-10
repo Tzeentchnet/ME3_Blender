@@ -1,4 +1,4 @@
-"""Blender 5.2 operators for importing Mass Effect 3 Levels, Models, Animations and Cutscenes."""
+"""Blender 5.2 operators for importing Mass Effect Levels, Models, Animations and Cutscenes."""
 
 from __future__ import annotations
 
@@ -24,13 +24,34 @@ from ..blender_import.material_builder import MaterialBuilder
 from ..blender_import.mesh_builder import EmptyMeshError, MeshBuilder
 from ..me3_io.animation import list_anim_sets, parse_anim_set
 from ..me3_io.asset_resolver import AssetResolver
+from ..me3_io import oodle
 from ..me3_io.diagnostics import IssueLog, note_issue
+from ..me3_io.game import (
+    UnsupportedGameError,
+    find_installs,
+    install_containing,
+    pick_install,
+    profile_for_versions,
+    read_header_versions,
+)
 from ..me3_io.level import parse_streaming_levels, select_streaming_levels
 from ..me3_io.matinee import find_cutscene, list_cutscenes, parse_cutscene
 from ..me3_io.skeletal_mesh import resolve_skeletal_mesh_parents
 
 
-_RESOLVER_CACHE: dict[str, AssetResolver] = {}
+_RESOLVER_CACHE: dict[tuple[str, str], AssetResolver] = {}
+
+# Which game of a Legendary Edition folder to use; a folder with one game needs no choice
+GAME_ITEMS = (
+    ("AUTO", "Auto", "The game in the folder. A Legendary Edition folder holds three: Mass Effect 3 is used"),
+    ("ME1", "Mass Effect 1", "Mass Effect 1 from a Legendary Edition folder"),
+    ("ME2", "Mass Effect 2", "Mass Effect 2 from a Legendary Edition folder"),
+    ("ME3", "Mass Effect 3", "Mass Effect 3: the 2012 release, or the one in a Legendary Edition folder"),
+)
+
+# Level list kinds that are a whole map with streaming sub-levels: BioP_* packages, and the
+# first game's BIOA_<map>00
+PERSISTENT_KINDS = ("BioP", "Map")
 
 
 _COMMON_INSTALL_DIRS = (
@@ -40,26 +61,38 @@ _COMMON_INSTALL_DIRS = (
     r"C:\Program Files\Origin Games\Mass Effect 3",
     r"C:\Program Files\EA Games\Mass Effect 3",
     r"C:\Program Files (x86)\EA Games\Mass Effect 3",
+    r"C:\Program Files (x86)\Steam\steamapps\common\Mass Effect Legendary Edition",
+    r"C:\Program Files\Steam\steamapps\common\Mass Effect Legendary Edition",
+    r"C:\Program Files\EA Games\Mass Effect Legendary Edition",
+    r"C:\Program Files (x86)\EA Games\Mass Effect Legendary Edition",
+    r"C:\Program Files (x86)\Origin Games\Mass Effect Legendary Edition",
 )
 
 
 def _looks_like_me3_root(path: str) -> bool:
-    return bool(path) and (
-        os.path.isdir(os.path.join(path, "BIOGame", "CookedPCConsole"))
-        or os.path.isdir(os.path.join(path, "CookedPCConsole"))
-    )
+    """`path` holds a game the importer reads: a game folder, or a Legendary Edition folder."""
+    return bool(path) and bool(find_installs(path))
 
 
-def detect_me3_root() -> str:
-    """Return the first standard Steam/Origin/EA App install that exists, or ''."""
+def detect_me3_root(game: str = "") -> str:
+    """Return the first standard Steam/Origin/EA App install that exists (and has `game`), or ''."""
     for cand in _COMMON_INSTALL_DIRS:
-        if _looks_like_me3_root(cand):
+        if os.path.isdir(cand) and pick_install(cand, game) is not None:
             return cand
     return ""
 
 
+def get_game(context: Optional[bpy.types.Context] = None) -> str:
+    """The game picked in the sidebar: 'ME1', 'ME2', 'ME3', or '' for Auto."""
+    ctx = context or bpy.context
+    if ctx and hasattr(ctx, "scene") and ctx.scene and hasattr(ctx.scene, "me3_props"):
+        game = ctx.scene.me3_props.game
+        return "" if game == "AUTO" else game
+    return ""
+
+
 def get_me3_root(context: Optional[bpy.types.Context] = None) -> str:
-    """Resolve the ME3 install folder: scene setting, then add-on preference, then auto-detect.
+    """Resolve the game install folder: scene setting, then add-on preference, then auto-detect.
 
     Returns '' when nothing is configured or found.
     """
@@ -74,22 +107,59 @@ def get_me3_root(context: Optional[bpy.types.Context] = None) -> str:
             p = getattr(addon.preferences, "me3_root", "").strip()
             if p:
                 return bpy.path.abspath(p)
-    return detect_me3_root()
+    return detect_me3_root(get_game(ctx))
 
 
 _NO_ROOT_MSG = (
-    "Mass Effect 3 folder not set. Set 'ME3 Directory' in the ME3 sidebar panel "
-    "or 'ME3 Installation Path' in the add-on Preferences."
+    "Game folder not set. Set 'Game Directory' in the ME3 sidebar panel "
+    "or 'Game Installation Path' in the add-on Preferences."
 )
 
 
-def get_resolver(me3_root: str) -> AssetResolver:
+def get_resolver(me3_root: str, game: str = "") -> AssetResolver:
+    """The cached resolver of the game under `me3_root`; `game` picks one of a Legendary
+    Edition folder's three ('' for the default, see me3_io.game.pick_install)."""
     norm = os.path.normpath(me3_root) if me3_root else ""
-    res = _RESOLVER_CACHE.get(norm)
+    inst = pick_install(norm, game) if norm else None
+    key = (norm, inst.profile.key if inst is not None else (game or "").upper())
+    res = _RESOLVER_CACHE.get(key)
     if res is None:
-        res = AssetResolver(norm)
-        _RESOLVER_CACHE[norm] = res
+        res = AssetResolver(norm, game=key[1])
+        _RESOLVER_CACHE[key] = res
     return res
+
+
+def get_context_resolver(context: Optional[bpy.types.Context] = None) -> AssetResolver:
+    """The resolver of the game folder and game picked in the sidebar / preferences."""
+    return get_resolver(get_me3_root(context), get_game(context))
+
+
+def resolver_for_file(context: Optional[bpy.types.Context], filepath: str) -> AssetResolver:
+    """The resolver for a .pcc picked on disk.
+
+    A file inside a game install is read with that install, whatever the sidebar says.
+    A loose file is read with the configured folder's game of the file's own version
+    (its header says which game wrote it), or with no install when the folder lacks it.
+    """
+    inst = install_containing(filepath)
+    if inst is not None:
+        return get_resolver(inst.game_dir)
+    root = get_me3_root(context)
+    game = get_game(context)
+    versions = read_header_versions(filepath)
+    if versions is not None:
+        try:
+            game = profile_for_versions(*versions).key
+        except UnsupportedGameError:
+            pass  # opening the package reports it
+    if root and pick_install(root, game) is not None:
+        return get_resolver(root, game)
+    # No install of that game: the file's own directory is all there is. The Legendary
+    # Edition's Oodle library can still come from another of the folder's games.
+    for other in find_installs(root) if root else ():
+        if other.profile.legendary and not oodle.is_available():
+            oodle.register_game_dir(other.game_dir)
+    return get_resolver("", game)
 
 
 def clear_resolver_cache() -> None:
@@ -141,20 +211,31 @@ TEX_SIZE_ITEMS = (
 
 class ME3_OT_scan_install(bpy.types.Operator):
     bl_idname = "me3.scan_install"
-    bl_label = "Scan ME3 Installation"
-    bl_description = "Index CookedPCConsole and DLC packages/TFCs from the ME3 directory"
+    bl_label = "Scan Game Installation"
+    bl_description = "Index CookedPCConsole and DLC packages/TFCs from the game directory"
 
     def execute(self, context):
         me3_root = get_me3_root(context)
         if not me3_root:
             self.report({"ERROR"}, _NO_ROOT_MSG)
             return {"CANCELLED"}
-        if not _looks_like_me3_root(me3_root):
-            self.report({"ERROR"}, f"No BIOGame/CookedPCConsole folder found under {me3_root}")
+        found = find_installs(me3_root)
+        if not found:
+            self.report({"ERROR"}, f"No BIOGame/CookedPCConsole folder of a supported game found under {me3_root}")
+            return {"CANCELLED"}
+        game = get_game(context)
+        inst = pick_install(me3_root, game)
+        if inst is None:
+            have = ", ".join(i.profile.title for i in found)
+            self.report({"ERROR"}, f"No Mass Effect {game[2:]} under {me3_root} (it holds {have})")
+            return {"CANCELLED"}
+        if inst.profile.legendary and not os.path.isfile(inst.oodle_path) and not oodle.is_available():
+            self.report({"ERROR"}, f"{oodle.OODLE_DLL} not found at {inst.oodle_path}: the Legendary Edition's "
+                        "packages can't be decompressed without it")
             return {"CANCELLED"}
         norm = os.path.normpath(me3_root)
-        _RESOLVER_CACHE.pop(norm, None)
-        res = get_resolver(norm)
+        _RESOLVER_CACHE.pop((norm, inst.profile.key), None)
+        res = get_resolver(norm, game)
         biop, subs = res.list_level_packages()
 
         props = context.scene.me3_props
@@ -164,14 +245,17 @@ class ME3_OT_scan_install(bpy.types.Operator):
         for name in biop:
             it = props.level_items.add()
             it.name = res.display_name(name)
-            it.kind = "BioP"
+            it.kind = res.game.level_kind(name)
         for name in subs:
             it = props.level_items.add()
             it.name = res.display_name(name)
-            it.kind = "BioA" if name.startswith("bioa_") else "BioD"
+            it.kind = res.game.level_kind(name)
         props.active_level_index = 0
         refresh_sublevel_list(context)
-        self.report({"INFO"}, f"Indexed {len(res.pcc_index)} PCCs, {len(biop)} BioP levels, {len(subs)} sub-levels")
+        self.report(
+            {"INFO"},
+            f"{res.game.title}: indexed {len(res.pcc_index)} PCCs, {len(biop)} persistent levels, {len(subs)} sub-levels",
+        )
         return {"FINISHED"}
 
 
@@ -217,15 +301,16 @@ def _active_level_item(props):
 
 
 def refresh_sublevel_list(context, force: bool = False) -> None:
-    """Fill the sub-level checklist with the active BioP level's streaming levels.
+    """Fill the sub-level checklist with the active persistent level's streaming levels.
 
     Runs when the active level changes. The list is kept when it already belongs to the
-    active level, so ticks survive re-selecting it. BioD_* levels start ticked only when
-    'Design Levels' is on; levels missing from the install start unticked.
+    active level, so ticks survive re-selecting it. Design levels (BioD_*; the first game's
+    _DSG, _PLC, _CIN) start ticked only when 'Design Levels' is on; levels missing from the
+    install start unticked.
     """
     props = context.scene.me3_props
     item = _active_level_item(props)
-    if item is None or item.kind != "BioP":
+    if item is None or item.kind not in PERSISTENT_KINDS:
         return
     if props.sublevel_parent == item.name.lower() and not force:
         return
@@ -236,9 +321,13 @@ def refresh_sublevel_list(context, force: bool = False) -> None:
     if not me3_root:
         return
     try:
-        resolver = get_resolver(me3_root)
+        resolver = get_resolver(me3_root, get_game(context))
         pkg = resolver.get_package(item.name)
-        refs = select_streaming_levels(parse_streaming_levels(pkg), pkg.name) if pkg is not None else []
+        refs = (
+            select_streaming_levels(parse_streaming_levels(pkg), pkg.name, game=resolver.game)
+            if pkg is not None
+            else []
+        )
     except Exception as ex:
         print(f"[ME3] Could not list streaming levels of {item.name}: {type(ex).__name__}: {ex}")
         return
@@ -246,14 +335,14 @@ def refresh_sublevel_list(context, force: bool = False) -> None:
         low = ref.package_name.lower()
         sub = props.sublevel_items.add()
         sub.name = resolver.display_name(ref.package_name)
-        sub.kind = ref.package_name.split("_", 1)[0] if "_" in ref.package_name else ""
+        sub.kind = resolver.game.level_kind(ref.package_name)
         sub.found = low in resolver.pcc_index
-        sub.selected = sub.found and (props.include_design_levels or not low.startswith("biod_"))
+        sub.selected = sub.found and (props.include_design_levels or not resolver.game.is_design_level(low))
 
 
 def sublevel_filter_for(props, item) -> Optional[frozenset]:
     """Ticked sub-levels for an import of `item`, or None when the checklist doesn't apply."""
-    if item.kind != "BioP" or props.sublevel_parent != item.name.lower() or not props.sublevel_items:
+    if item.kind not in PERSISTENT_KINDS or props.sublevel_parent != item.name.lower() or not props.sublevel_items:
         return None
     return frozenset(s.name.lower() for s in props.sublevel_items if s.selected)
 
@@ -261,20 +350,20 @@ def sublevel_filter_for(props, item) -> Optional[frozenset]:
 class ME3_OT_import_selected_level(bpy.types.Operator):
     bl_idname = "me3.import_selected_level"
     bl_label = "Import Selected Level"
-    bl_description = "Import the selected BioP/BioA/BioD level and its streaming sub-levels"
+    bl_description = "Import the selected level and its streaming sub-levels"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
         props = context.scene.me3_props
         item = _active_level_item(props)
         if item is None:
-            self.report({"ERROR"}, "No level selected; click Scan ME3 Installation first.")
+            self.report({"ERROR"}, "No level selected; click Scan Game Installation first.")
             return {"CANCELLED"}
         me3_root = get_me3_root(context)
         if not me3_root:
             self.report({"ERROR"}, _NO_ROOT_MSG)
             return {"CANCELLED"}
-        resolver = get_resolver(me3_root)
+        resolver = get_resolver(me3_root, get_game(context))
         opts = LevelImportOptions(
             import_streaming_levels=props.import_streaming_levels,
             include_design_levels=props.include_design_levels,
@@ -298,15 +387,18 @@ class ME3_OT_import_selected_level(bpy.types.Operator):
 
 class IMPORT_SCENE_OT_me3_level(bpy.types.Operator, ImportHelper):
     bl_idname = "import_scene.me3_level"
-    bl_label = "Import Mass Effect 3 Level (.pcc)"
-    bl_description = "Import an ME3 level PCC (BioP_*/BioA_*/BioD_*) with streaming levels, instances, materials, and lights"
+    bl_label = "Import Mass Effect Level (.pcc)"
+    bl_description = (
+        "Import a level PCC (BioP_*/BioA_*/BioD_*; the first game's BIOA_*) with streaming levels, instances, "
+        "materials, and lights"
+    )
     bl_options = {"REGISTER", "UNDO"}
 
     filename_ext = ".pcc"
     filter_glob: StringProperty(default="*.pcc", options={"HIDDEN"})
 
     import_streaming_levels: BoolProperty(name="Import Streaming Sub-Levels", default=True)
-    include_design_levels: BoolProperty(name="Include Design Sub-Levels (BioD_*)", default=True)
+    include_design_levels: BoolProperty(name="Include Design Sub-Levels (BioD_*, *_DSG)", default=True)
     import_static_meshes: BoolProperty(name="Import Static Meshes", default=True)
     import_skeletal_meshes: BoolProperty(name="Import Skeletal Meshes", default=True)
     import_lights: BoolProperty(name="Import Lights", default=True)
@@ -327,7 +419,11 @@ class IMPORT_SCENE_OT_me3_level(bpy.types.Operator, ImportHelper):
     max_texture_size: EnumProperty(name="Max Texture Size", items=TEX_SIZE_ITEMS, default="1024")
 
     def execute(self, context):
-        resolver = get_resolver(get_me3_root(context))
+        try:
+            resolver = resolver_for_file(context, self.filepath)
+        except Exception as ex:
+            self.report({"ERROR"}, f"{type(ex).__name__}: {ex}")
+            return {"CANCELLED"}
         opts = LevelImportOptions(
             import_streaming_levels=self.import_streaming_levels,
             include_design_levels=self.include_design_levels,
@@ -351,8 +447,8 @@ class IMPORT_SCENE_OT_me3_level(bpy.types.Operator, ImportHelper):
 
 class IMPORT_SCENE_OT_me3_models(bpy.types.Operator, ImportHelper):
     bl_idname = "import_scene.me3_models"
-    bl_label = "Import Mass Effect 3 Models (.pcc)"
-    bl_description = "Import all StaticMeshes and/or SkeletalMeshes from an ME3 .pcc package"
+    bl_label = "Import Mass Effect Models (.pcc)"
+    bl_description = "Import all StaticMeshes and/or SkeletalMeshes from a .pcc package"
     bl_options = {"REGISTER", "UNDO"}
 
     filename_ext = ".pcc"
@@ -388,7 +484,7 @@ class IMPORT_SCENE_OT_me3_models(bpy.types.Operator, ImportHelper):
         return _run_guarded(self, f"Importing {os.path.basename(self.filepath)}", lambda: self._import(context))
 
     def _import(self, context) -> set:
-        resolver = get_resolver(get_me3_root(context))
+        resolver = resolver_for_file(context, self.filepath)
         resolver.register_extra_dir(os.path.dirname(self.filepath))
         pkg = resolver.get_package(self.filepath)
         if pkg is None:
@@ -526,7 +622,11 @@ _NO_ARMATURE_MSG = "Select a target Armature object (or a mesh bound to one) bef
 
 
 def _open_anim_package(context, path_or_name: str):
-    resolver = get_resolver(get_me3_root(context))
+    """`path_or_name`: a .pcc on disk, or a package name of the scanned install."""
+    if os.path.isfile(path_or_name):
+        resolver = resolver_for_file(context, path_or_name)
+    else:
+        resolver = get_context_resolver(context)
     return resolver, resolver.get_package(path_or_name)
 
 
@@ -594,8 +694,8 @@ def _import_sequences(
 
 class IMPORT_SCENE_OT_me3_animset(bpy.types.Operator, ImportHelper):
     bl_idname = "import_scene.me3_animset"
-    bl_label = "Import Mass Effect 3 Animations (.pcc)"
-    bl_description = "Import AnimSets/AnimSequences from an ME3 .pcc onto the active Armature"
+    bl_label = "Import Mass Effect Animations (.pcc)"
+    bl_description = "Import AnimSets/AnimSequences from a .pcc onto the active Armature"
     bl_options = {"REGISTER", "UNDO"}
 
     filename_ext = ".pcc"
@@ -644,9 +744,9 @@ class IMPORT_SCENE_OT_me3_animset(bpy.types.Operator, ImportHelper):
 
 class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
     bl_idname = "import_scene.me3_cutscene"
-    bl_label = "Import Mass Effect 3 Cutscene (.pcc)"
+    bl_label = "Import Mass Effect Cutscene (.pcc)"
     bl_description = (
-        "Import a Matinee cutscene from an ME3 .pcc: animated cameras with their field of view, the director's "
+        "Import a Matinee cutscene from a .pcc: animated cameras with their field of view, the director's "
         "cuts as camera markers on the timeline, the animated characters and props, the characters' light rigs, "
         "and the ships, props and emitters the cutscene moves, shows and switches"
     )
@@ -739,7 +839,7 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
         return _run_guarded(self, f"Importing {os.path.basename(self.filepath)}", lambda: self._import(context))
 
     def _import(self, context) -> set:
-        resolver = get_resolver(get_me3_root(context))
+        resolver = resolver_for_file(context, self.filepath)
         pkg = resolver.get_package(self.filepath)
         if pkg is None:
             self.report({"ERROR"}, f"Failed to open {self.filepath}")
@@ -935,7 +1035,7 @@ class ME3_OT_select_sublevels(bpy.types.Operator):
 class ME3_OT_list_sublevels(bpy.types.Operator):
     bl_idname = "me3.list_sublevels"
     bl_label = "Reload Sub-Levels"
-    bl_description = "Re-read the selected BioP level's streaming sub-levels and reset the ticks"
+    bl_description = "Re-read the selected level's streaming sub-levels and reset the ticks"
     bl_options = {"INTERNAL"}
 
     def execute(self, context):
