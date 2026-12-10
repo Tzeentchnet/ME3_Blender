@@ -67,7 +67,23 @@ def run_tests() -> None:
     # 0. Helpers without game data
     assert abs(builder.fov_to_lens(90.0) - 18.0) < 1e-6 and abs(builder.fov_to_lens(22.9) - 18.0 / math.tan(math.radians(11.45))) < 1e-6
     assert builder.cut_frame(56 / 30, 30.0) == 56 and builder.cut_frame(1.867, 30.0) == 57 and builder.cut_frame(0.0, 30.0, 10) == 10
-    print("[PASS] Lens and cut-frame helpers")
+    # f-stop: the lens blur meets the game's far blur at s + max(R, s) or its near maximum at
+    # min(s / 2, 10 m), whichever gives less (k = kernel / 320 of the image width)
+    def blur_frac(n, fov, s, d):  # Blender's blur radius as a fraction of the image width, s and d in cm
+        t = math.tan(math.radians(fov) * 0.5)
+        return builder.SENSOR_WIDTH * 0.1 * abs(d - s) / (8.0 * n * d * s * t * t)
+
+    k = 2.9 / 320
+    for st, fov, d, want in (
+        (matinee.DofState(200.0, 450.0, 0.7, 0.6, 2.9), 22.9, 100.0, 0.7 * k),  # close-up: near limit at 1 m
+        (matinee.DofState(200.0, 450.0, 0.0, 0.6, 2.9), 22.9, 650.0, 0.6 * k),  # far only
+        (matinee.DofState(7600.0, 7600.0, 0.4, 0.0, 2.9), 38.6, 1000.0, 0.4 * k),  # wide shot: near limit at 10 m
+        (matinee.DofState(1000.0, 300.0, 1.0, 0.25, 2.9), 30.0, 2000.0, 0.25 * k),  # far limit at 2s
+    ):
+        got = blur_frac(builder.dof_fstop(st, fov), fov, st.focus_distance, d)
+        assert abs(got - want) < 1e-9, (st, got, want)
+    assert builder.dof_fstop(matinee.DofState(100.0, 500.0, 0.0, 0.0, 2.9), 40.0) == builder.FSTOP_MAX
+    print("[PASS] Lens, cut-frame and f-stop helpers")
 
     # Two stand-ins for level lights (the level import tags its lights with their channels): one
     # not light-linked yet, one that already leaves a mesh out. See 13.
@@ -205,6 +221,25 @@ def run_tests() -> None:
             want = builder.fov_to_lens(rig.fov_at(f / 30.0))
             assert abs(obj.data.lens - want) < 1e-3, (rig.name, f, obj.data.lens, want)
     print("[PASS] Lens keys follow FOVAngle")
+
+    # 5b. Depth of field: the director's BioEvtSysTrackDOF keys every camera (32 keys, mostly on cuts)
+    dof = cs.dof_track
+    assert dof is not None and dof is cs.director.dof_track and len(dof.dof_keys) == 32, dof
+    checked = 0
+    for rig in cs.camera_rigs():
+        cam = cam_by_group[rig.camera_group.name].data
+        assert cam.animation_data.action.name.endswith(".Lens")
+        for f in (0, 30, 57, 147, 450, 900, 1500, 2300):
+            scene.frame_set(f)
+            st = matinee.dof_at(dof.dof_keys, f / 30.0)
+            assert cam.dof.use_dof == st.on, (rig.name, f, st)
+            if st.on:
+                want = builder.dof_fstop(st, rig.fov_at(f / 30.0))
+                assert abs(cam.dof.aperture_fstop - want) < 1e-3 * want, (rig.name, f, cam.dof.aperture_fstop, want)
+                assert abs(cam.dof.focus_distance - max(st.focus_distance, 10.0) * 0.01) < 1e-4, (rig.name, f)
+                checked += 1
+    assert checked >= 8, checked
+    print(f"[PASS] Depth of field follows {len(dof.dof_keys)} DOF keys on every camera ({checked} checks)")
 
     # 6. Actors: one armature per animated group. The player group gets the stand-in (male by
     #    default; HMF_PC_ is skipped) and AndersonPt2Kai, a plot variant bound to the same stunt

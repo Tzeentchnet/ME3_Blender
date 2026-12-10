@@ -12,7 +12,8 @@ authored cutscenes are imported from an external tool and baked to world space:
 * cutscenes made in the editor key the camera group itself with an InterpTrackMove, in world
   space, on top of the camera actor's own placement or on top of the SeqAct_Interp's Anchor
   actor (MoveCamera); a cut to the player's group hands the view back to the game;
-* the director group's CutTrack says which camera group is live from when;
+* the director group's CutTrack says which camera group is live from when, and its
+  BioEvtSysTrackDOF keys the depth of field (focus distance, in-focus radius, blur), mostly per shot;
 * a character's group may carry a BioEvtSysTrackLighting: the light rig that lights it, per shot
   (light_rig.py);
 * any other group moves its actor with an InterpTrackMove (ships, rockets, emitters, characters
@@ -194,6 +195,77 @@ class SwitchKey:
 
 
 @dataclass(slots=True)
+class DofKey:
+    """One BioEvtSysTrackDOF key: a BioDOFTrackData paired with its m_aTrackKeys time.
+
+    The game's depth of field is UE3's: a pixel at depth d is blurred by
+    min(saturate(|d - focus_distance| / inner_radius) ^ falloff, near_blur or far_blur) times a
+    kernel of `kernel` pixels. Distances are in UE3 units (cm). A key blends from the state it
+    finds to its own over `blend` seconds (fInterpolateSeconds)."""
+
+    time: float
+    enabled: bool = False
+    focus_distance: float = 0.0
+    inner_radius: float = 0.0
+    near_blur: float = 0.0
+    far_blur: float = 0.0
+    kernel: float = 0.0
+    falloff: float = 2.0
+    blend: float = 0.0
+
+
+@dataclass(slots=True, frozen=True)
+class DofState:
+    """The depth of field at one moment (see DofKey). Off is no blur on either side."""
+
+    focus_distance: float
+    inner_radius: float
+    near_blur: float
+    far_blur: float
+    kernel: float
+
+    @property
+    def on(self) -> bool:
+        return self.kernel > 0.0 and max(self.near_blur, self.far_blur) > 1e-4
+
+
+def _dof_target(key: DofKey, cur: DofState) -> DofState:
+    """What `key` blends to: its own values, or, when it switches DOF off, the current ones without blur."""
+    if not key.enabled:
+        return DofState(cur.focus_distance, cur.inner_radius, 0.0, 0.0, cur.kernel)
+    return DofState(key.focus_distance, key.inner_radius, key.near_blur, key.far_blur, key.kernel)
+
+
+def _dof_blend(frm: DofState, to: DofState, start: float, blend: float, t: float) -> DofState:
+    if blend <= 0.0 or t >= start + blend:
+        return to
+    a = max(t - start, 0.0) / blend
+    return DofState(*(x + (y - x) * a for x, y in zip(
+        (frm.focus_distance, frm.inner_radius, frm.near_blur, frm.far_blur, frm.kernel),
+        (to.focus_distance, to.inner_radius, to.near_blur, to.far_blur, to.kernel),
+    )))
+
+
+def dof_at(keys: Sequence[DofKey], t: float) -> Optional[DofState]:
+    """The depth of field at time `t` from a BioEvtSysTrackDOF's keys, or None without keys.
+
+    Before the first key DOF is off, so a first key with a blend time fades in. Each key blends
+    linearly from the state at its time (mid-blend, if the previous one hasn't finished) to its
+    own; the game's blend is native code, so the linear ramp is an assumption."""
+    if not keys:
+        return None
+    first = keys[0]
+    frm = to = DofState(first.focus_distance, first.inner_radius, 0.0, 0.0, first.kernel)
+    start, blend = 0.0, 0.0
+    for k in keys:
+        if k.time > t + TIME_EPS:
+            break
+        cur = _dof_blend(frm, to, start, blend, k.time)
+        frm, to, start, blend = cur, _dof_target(k, cur), k.time, k.blend
+    return _dof_blend(frm, to, start, blend, t)
+
+
+@dataclass(slots=True)
 class InterpTrack:
     uindex: int
     class_name: str
@@ -216,6 +288,8 @@ class InterpTrack:
     cuts: List[CutKey] = field(default_factory=list)
     # BioEvtSysTrackLighting
     lighting_keys: List[LightingKey] = field(default_factory=list)
+    # BioEvtSysTrackDOF
+    dof_keys: List[DofKey] = field(default_factory=list)
     # InterpTrackToggle (particle systems on and off) / InterpTrackVisibility (the actor's bHidden)
     toggle_keys: List[SwitchKey] = field(default_factory=list)
     visibility_keys: List[SwitchKey] = field(default_factory=list)
@@ -344,6 +418,11 @@ class InterpGroup:
         return self.track(lambda t: bool(t.lighting_keys))
 
     @property
+    def dof_track(self) -> Optional[InterpTrack]:
+        """The group's BioEvtSysTrackDOF, when it has keys."""
+        return self.track(lambda t: bool(t.dof_keys))
+
+    @property
     def toggle_track(self) -> Optional[InterpTrack]:
         return self.track(lambda t: bool(t.toggle_keys))
 
@@ -427,6 +506,21 @@ class Cutscene:
             if not t.disabled:
                 out.extend(t.cuts)
         return sorted(out, key=lambda c: c.time)
+
+    def dof_tracks(self) -> List[InterpTrack]:
+        """Every keyed BioEvtSysTrackDOF, the director's first. 290 of the 293 in the BioD_ packages
+        sit on a director; one Kro cutscene keeps two on plain groups named DOF and DOF1."""
+        d = self.director
+        out = [d.dof_track] if d is not None and d.dof_track is not None else []
+        out += [g.dof_track for g in self.groups if g is not d and not g.is_director and g.dof_track is not None]
+        return out
+
+    @property
+    def dof_track(self) -> Optional[InterpTrack]:
+        """The depth-of-field track the cameras follow: the director's (the one the cuts come from),
+        else the first other group's."""
+        tracks = self.dof_tracks()
+        return tracks[0] if tracks else None
 
     def is_gameplay_cut(self, cut: CutKey) -> bool:
         """True for a cut that hands the view back to the game's own camera: to the player's group
@@ -626,6 +720,35 @@ def group_toggle(group: "InterpGroup", auto_activate: bool = True, pulse: float 
     return switch_states(track.toggle_keys, auto_activate and not one_shot, pulse)
 
 
+def _dof_keys(props: PropertyCollection) -> List[DofKey]:
+    """BioEvtSysTrackDOF keys: m_aDOFData paired with m_aTrackKeys' times by index, sorted by time.
+    The game's packages spell out every field; vFocusPosition is zero in all 1,419 keys, so the
+    focus is always a distance."""
+    datas = [d for d in (props.get("m_aDOFData", []) or []) if isinstance(d, PropertyCollection)]
+    times = [k for k in (props.get("m_aTrackKeys", []) or []) if isinstance(k, PropertyCollection)]
+
+    def f(pc: PropertyCollection, name: str, default: float = 0.0) -> float:
+        v = pc.get(name, default)
+        return float(v) if isinstance(v, (int, float)) else default
+
+    out = [
+        DofKey(
+            time=f(tk, "fTime"),
+            enabled=bool(d.get("bEnableDOF", False)),
+            focus_distance=f(d, "fFocusDistance"),
+            inner_radius=f(d, "fFocusInnerRadius"),
+            near_blur=f(d, "fMaxNearBlurAmount"),
+            far_blur=f(d, "fMaxFarBlurAmount"),
+            kernel=f(d, "fBlurKernelSize"),
+            falloff=f(d, "fFalloffExponent", 2.0),
+            blend=f(d, "fInterpolateSeconds"),
+        )
+        for d, tk in zip(datas, times)
+    ]
+    out.sort(key=lambda k: k.time)
+    return out
+
+
 def parse_track(pkg: ME3Package, exp: ExportEntry) -> InterpTrack:
     props, _ = parse_export_properties(pkg, exp)
     tr = InterpTrack(
@@ -653,6 +776,8 @@ def parse_track(pkg: ME3Package, exp: ExportEntry) -> InterpTrack:
         tr.vector_curve = parse_curve(props.get("VectorTrack"), vector=True)
     if "m_aLightingKeys" in props:
         tr.lighting_keys = parse_lighting_keys(props)
+    if "m_aDOFData" in props:
+        tr.dof_keys = _dof_keys(props)
     tr.toggle_keys = _switch_keys(props.get("ToggleTrack"), "ToggleAction", "ETTA_Off")
     tr.visibility_keys = _switch_keys(props.get("VisibilityTrack"), "Action", "EVTA_Hide")
     if exp.class_name == "InterpTrackFade" and not tr.property_name:

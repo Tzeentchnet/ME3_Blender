@@ -748,7 +748,7 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
     bl_idname = "import_scene.me3_cutscene"
     bl_label = "Import Mass Effect Cutscene (.pcc)"
     bl_description = (
-        "Import a Matinee cutscene from a .pcc: animated cameras with their field of view, the director's "
+        "Import a Matinee cutscene from a .pcc: animated cameras with their field of view and depth of field, the director's "
         "cuts as camera markers on the timeline, the animated characters and props, the characters' light rigs, "
         "the ships, props and emitters the cutscene moves, shows and switches, and the material parameters and "
         "level lights it keys"
@@ -775,6 +775,14 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
     camera_markers: BoolProperty(
         name="Camera Cuts as Markers",
         description="Add a timeline marker bound to the live camera at each director cut, so playback and renders follow the edit",
+        default=True,
+    )
+    depth_of_field: BoolProperty(
+        name="Depth of Field",
+        description=(
+            "Key each camera's focus distance and f-stop from the cutscene's depth-of-field track. The game's "
+            "blur model differs from a lens: the f-stop is matched to its blur one in-focus radius past the focus"
+        ),
         default=True,
     )
     characters: BoolProperty(
@@ -892,6 +900,7 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
             stats = build_cutscene_cameras(
                 pkg, cs, resolver, scene=context.scene,
                 fit_scene_range=self.fit_scene_range, add_markers=self.camera_markers,
+                depth_of_field=self.depth_of_field,
             )
             actors = None
             effects = None
@@ -943,6 +952,10 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
                 )
         issues.print_report(f"{pkg.name} cutscene import")
         msg = f"Imported {cs.name}: {stats.cameras} cameras, {stats.markers} cuts, {stats.frames} frames"
+        if stats.dof_keys:
+            msg += f", {stats.dof_keys} depth-of-field keys"
+            if stats.dof_tracks_left_out:
+                print(f"    {stats.dof_tracks_left_out} more depth-of-field tracks left out: the cameras follow the first")
         if actors is not None:
             msg += f", {len(actors.characters) + len(actors.stand_ins)} characters, {len(actors.props)} props"
             for group, source in actors.player_faces.items():

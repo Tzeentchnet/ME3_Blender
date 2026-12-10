@@ -3,9 +3,9 @@
 Each camera the director cuts to becomes a Blender camera. Its transform is baked on every
 scene frame from the boom's Camera_World sequences (the one "Root" bone is the camera's world
 transform), or from the camera group's own Move track (matinee.resolve_move_camera), its lens
-from the FOVAngle track. The director's cuts become timeline markers
-bound to those cameras, Blender's own camera switching, so playback and renders follow the
-edit. Time 0 of the cutscene is `frame_start`; the scene frame rate is never changed.
+from the FOVAngle track, its depth of field from the director's BioEvtSysTrackDOF. The
+director's cuts become timeline markers bound to those cameras, Blender's own camera switching,
+so playback and renders follow the edit. Time 0 of the cutscene is `frame_start`; the scene frame rate is never changed.
 
 Characters and skeletal props are built from their bound actors and play their keys on NLA
 strips (build_cutscene_actors). Characters with a lighting track get their own key, fill and
@@ -48,9 +48,11 @@ from ..me3_io.matinee import (
     TIME_EPS,
     CameraRig,
     Cutscene,
+    DofState,
     InterpGroup,
     actor_placement,
     anchor_matrix,
+    dof_at,
     euler_to_rotator,
     group_toggle,
     group_visibility,
@@ -68,7 +70,7 @@ from ..me3_io.morph_face import (
 )
 from ..me3_io.package import ME3Package
 from .anim_builder import _sample_positions, _sample_rotations, build_action_on_armature
-from .coords import ue3_matrix_to_blender, ue3_quat_to_blender, ue3_vec_to_blender
+from .coords import UE3_TO_BLENDER_SCALE, ue3_matrix_to_blender, ue3_quat_to_blender, ue3_vec_to_blender
 from .level_builder import _apply_material_overrides, order_skeletal_instances
 from .lightmap_builder import exclude_from_light
 from .mesh_builder import EmptyMeshError, MeshBuilder
@@ -97,6 +99,60 @@ def fov_to_lens(fov_deg: float, sensor_width: float = SENSOR_WIDTH) -> float:
     return (sensor_width * 0.5) / math.tan(math.radians(fov) * 0.5)
 
 
+# UE3 blurs depth of field on a quarter-size copy of the frame, so a kernel of k pixels is taken to
+# span 4k full-size pixels of a 1280-pixel-wide view: full blur is k / 320 of the image width.
+# An assumption, not checked against the game.
+DOF_KERNEL_WIDTH = 320.0
+DOF_NEAR_ANCHOR = 1000.0  # cm: see dof_fstop
+FSTOP_MIN = 0.1  # Blender's soft minimum
+FSTOP_MAX = 1000.0
+
+
+def dof_lens_blur(state: DofState) -> float:
+    """Far limit of the Blender lens blur that stands in for the game's `state`, as a fraction of
+    the image width (0: no depth of field).
+
+    The game blurs a pixel at depth d by min(saturate(|d - s| / R) ^ falloff, max near or far
+    blur) x kernel, for focus s and in-focus radius R: it is capped on both sides. A lens has one
+    aperture, and its blur at d is C x |d - s| / d: it tends to C far away and grows without
+    limit near the camera. C is the smaller of
+    * the game's far blur, met at d = s + max(R, s), so far blur stays within twice the game's;
+    * the game's near maximum, met at d = min(s / 2, 10 m): from there out to the focus the lens
+      is no blurrier than the game, which keeps wide shots focused far away from smearing the
+      people in front.
+    A side with no blur sets no limit. Close-ups lose the game's sharp band around the focus
+    (the falloff), and the foreground nearer than the anchor blurs more than in the game.
+    """
+    k = state.kernel / DOF_KERNEL_WIDTH
+    s = max(state.focus_distance, 10.0)  # cm; at least the near plane
+    limits = []
+    if state.far_blur > 0.0:
+        r = max(state.inner_radius, s)
+        limits.append(state.far_blur * k * (s + r) / r)
+    if state.near_blur > 0.0:
+        d = min(s * 0.5, DOF_NEAR_ANCHOR)
+        limits.append(state.near_blur * k * d / (s - d))
+    return max(min(limits), 0.0) if limits else 0.0
+
+
+def dof_fstop(state: DofState, fov_deg: float, sensor_width: float = SENSOR_WIDTH) -> float:
+    """The f-stop that gives a Blender camera with horizontal field of view `fov_deg` the lens
+    blur of dof_lens_blur.
+
+    The blur of a Blender lens, as a fraction of the image width, is
+    sensor * |d - s| / (8 N d s tan^2(fov / 2)) for focus s and f-stop N (aperture radius
+    lens / 2N, measured on the focus plane); its far limit C is sensor / (8 N s tan^2(fov / 2)).
+    """
+    c = dof_lens_blur(state)
+    if c <= 0.0:
+        return FSTOP_MAX
+    s = max(state.focus_distance, 10.0)
+    tan_h = math.tan(math.radians(min(max(fov_deg, 1e-3), 179.0)) * 0.5)
+    # The sensor width goes from mm to cm, the unit of the distances
+    n = (sensor_width * 0.1) / (8.0 * c * s * tan_h * tan_h)
+    return min(max(n, FSTOP_MIN), FSTOP_MAX)
+
+
 def cut_frame(time: float, fps: float, frame_start: int = 0) -> int:
     """First whole scene frame at or after `time` seconds (the frame the cut is live on).
 
@@ -115,6 +171,8 @@ class CutsceneImportStats:
     missing_sequences: List[str] = field(default_factory=list)
     collection: Optional[bpy.types.Collection] = None
     camera_objects: List[bpy.types.Object] = field(default_factory=list)
+    dof_keys: int = 0  # keys of the depth-of-field track the cameras follow
+    dof_tracks_left_out: int = 0  # other groups' depth-of-field tracks
 
 
 @dataclass
@@ -259,6 +317,19 @@ def _bake(
     return action
 
 
+def _key_dof(cam: bpy.types.Camera, frames: Sequence[float], states: Sequence[Optional[DofState]], fovs: Sequence[float]) -> None:
+    """Key the camera's depth of field on every frame: focus distance and f-stop, and use_dof
+    stepped (off where the cutscene has no blur). Added to the camera's lens Action."""
+    on = [st is not None and st.on for st in states]
+    focus = [max(st.focus_distance, 10.0) * UE3_TO_BLENDER_SCALE if st is not None else 10.0 for st in states]
+    fstop = [dof_fstop(st, f) if st is not None else FSTOP_MAX for st, f in zip(states, fovs)]
+    cam.dof.use_dof = on[0]
+    cam.dof.focus_distance = focus[0]
+    cam.dof.aperture_fstop = fstop[0]
+    _bake(cam, "CAMERA", "", frames, {("dof.focus_distance", 0): focus, ("dof.aperture_fstop", 0): fstop})
+    _bake(cam, "CAMERA", "", frames, {("dof.use_dof", 0): [float(v) for v in on]}, interpolation=_CONSTANT)
+
+
 def build_cutscene_cameras(
     pkg: ME3Package,
     cs: Cutscene,
@@ -268,8 +339,12 @@ def build_cutscene_cameras(
     frame_start: int = 0,
     fit_scene_range: bool = True,
     add_markers: bool = True,
+    depth_of_field: bool = True,
 ) -> CutsceneImportStats:
-    """Create `cs`'s cameras in a new collection named after the cutscene and bind the cuts to markers."""
+    """Create `cs`'s cameras in a new collection named after the cutscene and bind the cuts to markers.
+
+    With `depth_of_field`, every camera follows the cutscene's BioEvtSysTrackDOF (see dof_fstop):
+    the director's keys apply to whichever camera is live."""
     scene = scene or bpy.context.scene
     fps = scene.render.fps / scene.render.fps_base
     n_frames = int(math.ceil(cs.length * fps - 1e-4)) + 1
@@ -277,6 +352,13 @@ def build_cutscene_cameras(
     times = [k / fps for k in range(n_frames)]
 
     stats = CutsceneImportStats(frames=n_frames)
+    dof_states: List[Optional[DofState]] = []
+    if depth_of_field:
+        dof_tracks = cs.dof_tracks()
+        if dof_tracks:
+            stats.dof_keys = len(dof_tracks[0].dof_keys)
+            stats.dof_tracks_left_out = len(dof_tracks) - 1
+            dof_states = [dof_at(dof_tracks[0].dof_keys, t) for t in times]
     col = bpy.data.collections.new(cs.name)
     scene.collection.children.link(col)
     col["me3_cutscene"] = cs.name
@@ -334,6 +416,8 @@ def build_cutscene_cameras(
             **{("rotation_quaternion", i): [q[i] for q in rots] for i in range(4)},
         })
         _bake(cam, "CAMERA", f"{cs.name}.{rig.name}.Lens", frames, {("lens", 0): [fov_to_lens(f) for f in fovs]})
+        if dof_states:
+            _key_dof(cam, frames, dof_states, fovs)
         cam_objs[rig.camera_group.name.lower()] = obj
         stats.camera_objects.append(obj)
         stats.cameras += 1

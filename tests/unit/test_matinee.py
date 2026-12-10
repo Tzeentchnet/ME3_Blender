@@ -9,10 +9,13 @@ from me3_io.matinee import (
     AnimKey,
     CurvePoint,
     CutKey,
+    DofKey,
+    DofState,
     InterpCurve,
     InterpTrack,
     SwitchKey,
     anchor_matrix,
+    dof_at,
     euler_to_rotator,
     find_cutscene,
     find_tagged_actor,
@@ -678,3 +681,84 @@ def test_material_instance_of(keyed_pkg):
 def test_light_color():
     assert light_color((0.41, 0.0, 0.0)) == pytest.approx((0.41, 0.0, 0.0))
     assert light_color((2.0, -0.5, 0.5, 1.0)) == (1.0, 0.0, 0.5)
+
+
+@pytest.fixture(scope="module")
+def dof_pkg():
+    """A cutscene whose director keys depth of field (stored out of time order), with a second DOF
+    track on a plain group named DOF, as BioD_Kro001_702AtlasIntro has."""
+    b = PccBuilder()
+    cls = {n: b.add_import("Engine", "Class", n) for n in (
+        "Sequence", "InterpData", "InterpGroup", "InterpGroupDirector", "InterpTrackDirector", "BioEvtSysTrackDOF")}
+    net = struct.pack("<i", 0)
+
+    def export(cls_name, name, props, outer=0, number=0):
+        return b.add_export(cls[cls_name], name, data=net + props, outer=outer, number=number)
+
+    def data(enable, focus, radius, near, far, blend=0.0):
+        return (Props(b).struct("vFocusPosition", "Vector", struct.pack("<3f", 0.0, 0.0, 0.0))
+                .float("fFalloffExponent", 2.0).float("fBlurKernelSize", 2.9).float("fMaxNearBlurAmount", near)
+                .float("fMaxFarBlurAmount", far).struct("cModulateBlurColor", "Color", bytes((128, 128, 128, 255)))
+                .float("fFocusInnerRadius", radius).float("fFocusDistance", focus).float("fInterpolateSeconds", blend)
+                .bool("bEnableDOF", enable).end())
+
+    def track(keys):
+        times = [Props(b).name("KeyName", "DOF").float("fTime", t).end() for t, _ in keys]
+        return (Props(b).array("m_aDOFData", len(keys), b"".join(d for _, d in keys))
+                .array("m_aTrackKeys", len(keys), b"".join(times)).end())
+
+    SEQ, DATA, DIRG, GRP, T_CUT, T_DOF, T_DOF2 = range(1, 8)
+    export("Sequence", "Main_Sequence", Props(b).end())
+    export("InterpData", "InterpData", Props(b).array("InterpGroups", 2, _objs(GRP, DIRG)).float("InterpLength", 6.0).end(), outer=SEQ)
+    export("InterpGroupDirector", "InterpGroupDirector", Props(b).array("InterpTracks", 2, _objs(T_CUT, T_DOF)).end(), outer=DATA)
+    export("InterpGroup", "InterpGroup", Props(b).array("InterpTracks", 1, _objs(T_DOF2)).name("GroupName", "DOF").end(), outer=DATA)
+    export("InterpTrackDirector", "Director", Props(b).array("CutTrack", 1, Props(b).name("TargetCamGroup", "Cam").end()).end(), outer=DIRG)
+    export("BioEvtSysTrackDOF", "BioEvtSysTrackDOF", track([
+        (2.0, data(True, 600.0, 300.0, 0.5, 1.0, blend=1.0)),
+        (0.0, data(True, 200.0, 600.0, 1.0, 1.0)),
+        (4.0, data(False, 0.0, 0.0, 0.0, 0.0)),
+    ]), outer=DIRG)
+    export("BioEvtSysTrackDOF", "BioEvtSysTrackDOF", track([(0.0, data(True, 100.0, 50.0, 1.0, 1.0))]), outer=GRP, number=2)
+    return ME3Package("BioD_Dof.pcc", raw_bytes=b.build())
+
+
+def test_dof_track_keys(dof_pkg):
+    cs = parse_cutscenes(dof_pkg)[0]
+    tracks = cs.dof_tracks()
+    # The director's track comes first even though the DOF group is listed before it
+    assert len(tracks) == 2 and cs.dof_track is tracks[0] is cs.director.dof_track
+    keys = cs.dof_track.dof_keys
+    assert [k.time for k in keys] == [0.0, 2.0, 4.0]
+    first = keys[0]
+    assert (first.enabled, first.focus_distance, first.inner_radius, first.near_blur, first.far_blur) == (True, 200.0, 600.0, 1.0, 1.0)
+    assert first.kernel == pytest.approx(2.9) and first.falloff == 2.0 and first.blend == 0.0
+    assert keys[1].blend == 1.0 and not keys[2].enabled
+    assert tracks[1].dof_keys[0].focus_distance == 100.0
+
+
+def test_dof_at():
+    keys = [
+        DofKey(0.0, True, 200.0, 600.0, 1.0, 1.0, 2.9),
+        DofKey(2.0, True, 600.0, 300.0, 0.5, 1.0, 2.0, blend=1.0),
+        DofKey(4.0, False),
+    ]
+    assert dof_at([], 1.0) is None
+    st = dof_at(keys, 1.0)
+    assert st == DofState(200.0, 600.0, 1.0, 1.0, 2.9) and st.on
+    # Half way through the second key's one-second blend
+    mid = dof_at(keys, 2.5)
+    assert (mid.focus_distance, mid.inner_radius, mid.near_blur, mid.far_blur) == pytest.approx((400.0, 450.0, 0.75, 1.0))
+    assert mid.kernel == pytest.approx(2.45)
+    assert dof_at(keys, 3.0) == DofState(600.0, 300.0, 0.5, 1.0, 2.0)
+    # Switched off: the blur goes, the focus stays
+    off = dof_at(keys, 4.0)
+    assert not off.on and off.focus_distance == 600.0
+    # Off before a first key that comes later, and a first key's blend fades in from no blur
+    late = [DofKey(1.0, True, 300.0, 300.0, 1.0, 1.0, 2.0, blend=2.0)]
+    assert not dof_at(late, 0.5).on
+    assert dof_at(late, 2.0).far_blur == pytest.approx(0.5)
+    # A key arriving mid-blend starts from where the blend has got to
+    chain = [DofKey(0.0, True, 100.0, 100.0, 0.0, 0.0, 2.0), DofKey(0.0, True, 100.0, 100.0, 1.0, 1.0, 2.0, blend=2.0),
+             DofKey(1.0, True, 100.0, 100.0, 0.0, 0.0, 2.0, blend=1.0)]
+    assert dof_at(chain, 1.0).far_blur == pytest.approx(0.5)
+    assert dof_at(chain, 1.5).far_blur == pytest.approx(0.25)
