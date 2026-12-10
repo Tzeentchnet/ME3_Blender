@@ -167,6 +167,41 @@ def run_blender_tests() -> None:
     assert counts() == before, (before, counts())
     print(f"[PASS] Cross-import reuse: second import added nothing; a 256 px import built its own copies")
 
+    # 3a2. Packed-sheet and texture-less masters (shuttle + Thessia facades). Their textures and
+    # parents live in BioP_Cat002, so build them under the level's hint packages.
+    def _src(sock):
+        return sock.links[0].from_node if sock.links else None
+
+    with resolver.hint_scope(level_builder.level_hint_packages(shuttle, resolver, [])):
+        def _shuttle_mat(name, pkg=shuttle):
+            return mat_builder.get_or_create_material(pkg, next(e for e in pkg.exports if e.object_name == name and "Material" in e.class_name))
+
+        ld = _shuttle_mat("SDetail_White09_Inst").node_tree.nodes["Principled BSDF"]
+        seps = [n for n in ld.id_data.nodes if n.type == "SEPARATE_COLOR"]
+        assert any(n.inputs[0].links[0].from_node.image.name.startswith("LD_Hardsurfaces_Sheet01") for n in seps), "LD sheet not split into masks"
+        assert _src(ld.inputs["Base Color"]).type == "MIX", "LD sheet used as a colour map"
+        assert _src(ld.inputs["Emission Color"]).type == "VECT_MATH"
+        screens = _shuttle_mat("Shuttle_Interior_Screens").node_tree.nodes["Principled BSDF"]
+        assert screens.inputs["Roughness"].default_value < 0.2 and max(screens.inputs["Base Color"].default_value[:3]) < 0.1
+        light = _shuttle_mat("Shuttle_Interior_Light").node_tree.nodes["Principled BSDF"]
+        assert light.inputs["Emission Strength"].default_value > 0 and min(light.inputs["Emission Color"].default_value[:3]) == 1.0
+        cat = resolver.get_package("BioP_Cat002")
+        fw = _shuttle_mat("FrameWindow_INST01", cat).node_tree.nodes["Principled BSDF"]
+        assert _src(fw.inputs["Base Color"]).type == "SEPARATE_COLOR" and fw.inputs["Emission Color"].links
+        bridge = resolver.get_package("BioA_Cat002_200Bridge")
+        water = _shuttle_mat("Water_LitTrans_Optomized", bridge)
+        wb = water.node_tree.nodes["Principled BSDF"]
+        assert water.surface_render_method == "BLENDED" and not wb.inputs["Base Color"].links, "water sheet used as colour"
+        assert any(n.type == "FRESNEL" for n in water.node_tree.nodes) and wb.inputs["Alpha"].links
+        # Masked foliage with a DXT1 diffuse cuts out with R of its separate mask texture
+        branch = _shuttle_mat("Branch_Move_inst", bridge).node_tree.nodes["Principled BSDF"]
+        clip = _src(branch.inputs["Alpha"])
+        assert clip is not None and clip.type == "MATH" and clip.operation == "GREATER_THAN"
+        sep = clip.inputs[0].links[0].from_node
+        assert sep.type == "SEPARATE_COLOR" and clip.inputs[0].links[0].from_socket.name == "Red"
+        assert sep.inputs[0].links[0].from_node.image.name.startswith("Pres_Branch_01_Mask")
+    print("[PASS] Packed-sheet materials: LD_Hardsurfaces masks tinted, FrameWindow facade, flat screen/light, water, foliage mask")
+
     # 3b. Character materials: hair/lash/eye/visor families, skin transmission is not a tint,
     # spec-map emissive masks use one channel, and alpha is a packed channel
     ash = resolver.get_package("BioH_Ashley_00")
@@ -443,13 +478,35 @@ def run_blender_tests() -> None:
     assert stats.lights > 10
     spot = next(l for l in bpy.data.lights if l.type == "SPOT" and "me3_radius" in l)
     assert spot.use_custom_distance and abs(spot.cutoff_distance - spot["me3_radius"] * 0.01) < 1e-4
+    # Hide Volumetrics (default on): glow shells / fog sheets lose their viewport eye, nothing else does
+    cat_objs = [o for o in bpy.data.collections["BioP_Cat002"].all_objects if o.type == "MESH"]
+    vol_objs = [o for o in cat_objs if level_builder.is_volumetric_object(o)]
+    assert stats.volumetrics_hidden > 0 and stats.volumetrics_hidden == sum(o.hide_get() for o in vol_objs), stats.volumetrics_hidden
+    assert not any(o.hide_get() for o in cat_objs if o not in vol_objs)
+    shell = next(o.material_slots[0].material for o in vol_objs if o.material_slots[0].material["me3_volumetric"] == "shell")
+    assert any(n.type == "NEW_GEOMETRY" for n in shell.node_tree.nodes), shell.name
+    print(f"[PASS] Hide Volumetrics: {stats.volumetrics_hidden} volumetric objects hidden in the viewport")
+    # Mesh Names (default on): static objects are named after their mesh, the actor is kept
+    import re
+    _base = lambda n: re.sub(r"\.\d{3,}$", "", n)
+    static_objs = [o for o in cat_objs if "me3_actor" in o]
+    assert len(static_objs) == stats.static_instances, (len(static_objs), stats.static_instances)
+    assert all(_base(o.name) == _base(o.data.name) for o in static_objs), [o.name for o in static_objs if _base(o.name) != _base(o.data.name)][:5]
+    assert all(o["me3_actor"].rsplit("_", 1)[-1].isdigit() for o in static_objs)
+    # Hide Lights is off by default
+    cat_lights = [o for o in bpy.data.collections["BioP_Cat002"].all_objects if o.type == "LIGHT"]
+    assert stats.lights_hidden == 0 and not any(o.hide_get() for o in cat_lights)
+    print(f"[PASS] Mesh Names: {len(static_objs)} static objects named after their mesh, actor kept in me3_actor")
     print(f"[PASS] Level assembly BioP_Cat002 (5 streaming): sublevels={stats.sublevels_loaded}, static={stats.static_instances} ({stats.unique_static_meshes} unique), skel={stats.skeletal_instances}, lights={stats.lights}")
 
     # 7a. Override vertex colours (5 instances in BioA_MPNov_000_BG) keep the shared mesh
     import_level_package("BioA_MPNov_000_BG", resolver, options=LevelImportOptions(
-        import_streaming_levels=False, import_materials=False, import_lights=False, import_skeletal_meshes=False))
+        import_streaming_levels=False, import_materials=False, import_lights=False, import_skeletal_meshes=False,
+        mesh_names=False))
     vcol_objs = [o for o in bpy.data.collections["BioA_MPNov_000_BG"].all_objects if o.modifiers.get("ME3 Color")]
     assert len(vcol_objs) == 5, len(vcol_objs)
+    # Mesh Names off: actor names, as before
+    assert all(o.name == o["me3_actor"] for o in bpy.data.collections["BioA_MPNov_000_BG"].all_objects if "me3_actor" in o)
     for o in vcol_objs:
         _check_vertex_data(o, "Color")
     assert all(o.data.get("me3_key") for o in vcol_objs)
@@ -457,8 +514,13 @@ def run_blender_tests() -> None:
 
     # 7b. Baked lighting: BioA_Nor_200 has vertex (type 1) and texture (type 2) light-maps
     lm_stats = import_level_package("BioA_Nor_200", resolver, options=LevelImportOptions(
-        import_streaming_levels=False, max_texture_size=512, baked_lighting=True))
+        import_streaming_levels=False, max_texture_size=512, baked_lighting=True, hide_lights=True))
     lm_col = bpy.data.collections["BioA_Nor_200"]
+    # Hide Lights: point and spot lights lose their viewport eye, suns don't
+    nor_lights = [o for o in lm_col.all_objects if o.type == "LIGHT"]
+    ps = [o for o in nor_lights if o.data.type in ("POINT", "SPOT")]
+    assert ps and lm_stats.lights_hidden == len(ps) and all(o.hide_get() for o in ps), (lm_stats.lights_hidden, len(ps))
+    assert not any(o.hide_get() for o in nor_lights if o not in ps)
     lit = [o for o in lm_col.all_objects if o.type == "MESH"
            and any(s.material is not None and s.material.get("me3_lightmap_base") for s in o.material_slots)]
     vert_lit = [o for o in lit if o.modifiers.get("ME3 me3_lightmap") is not None]

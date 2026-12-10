@@ -30,6 +30,10 @@ class LevelImportOptions:
     import_static_meshes: bool = True
     import_skeletal_meshes: bool = True
     import_lights: bool = True
+    # Turn off the viewport eye of point and spot lights (final renders still use them).
+    hide_lights: bool = False
+    # Name static mesh objects after their mesh rather than their actor (kept in me3_actor).
+    mesh_names: bool = True
     ignore_characters: bool = True  # leave out pawns/stunt actors and their attached parts
     import_materials: bool = True
     import_textures: bool = True
@@ -37,6 +41,8 @@ class LevelImportOptions:
     # Show the game's baked light-maps (needs materials); lights already baked into them
     # are light-linked away from light-mapped objects.
     baked_lighting: bool = False
+    # Turn off the viewport eye of light shafts, glow shells and fog sheets (they still render).
+    hide_volumetrics: bool = True
     max_streaming_levels: int = 0  # 0 = all
     # Lower-case names of the streaming levels to import (the sidebar checklist). None: all,
     # with BioD_* levels following include_design_levels.
@@ -51,6 +57,8 @@ class LevelImportStats:
     skeletal_instances: int = 0
     lights: int = 0
     lightmapped_instances: int = 0
+    volumetrics_hidden: int = 0
+    lights_hidden: int = 0
     skipped_characters: int = 0
     missing_packages: List[str] = field(default_factory=list)
     issues: IssueLog = field(default_factory=IssueLog)
@@ -84,6 +92,54 @@ def exclude_from_view_layer(col: bpy.types.Collection, context=None) -> bool:
         return False
     lc.exclude = True
     return True
+
+
+def is_volumetric_object(obj: bpy.types.Object) -> bool:
+    """True for a mesh object whose materials are all volumetric (tagged me3_volumetric)."""
+    mats = [slot.material for slot in obj.material_slots if slot.material is not None]
+    return bool(mats) and all(m.get("me3_volumetric") for m in mats)
+
+
+def hide_volumetric_objects(objects, view_layer=None) -> int:
+    """Hide volumetric objects in the viewport (the outliner's eye; Alt+H shows them again).
+
+    Rendering is unchanged. Objects outside the view layer (e.g. in an excluded _Hidden
+    collection) are skipped. Returns how many were hidden.
+    """
+    view_layer = view_layer or getattr(bpy.context, "view_layer", None)
+    if view_layer is None:
+        return 0
+    hidden = 0
+    for obj in objects:
+        if obj.type != "MESH" or not is_volumetric_object(obj):
+            continue
+        try:
+            obj.hide_set(True, view_layer=view_layer)
+            hidden += 1
+        except RuntimeError:  # not in this view layer
+            pass
+    return hidden
+
+
+def hide_lights(light_objects, view_layer=None) -> int:
+    """Hide point and spot lights in the viewport (the outliner's eye; Alt+H shows them again).
+
+    Final renders still use them; Material Preview and Rendered shading don't. Suns stay
+    visible. Returns how many were hidden.
+    """
+    view_layer = view_layer or getattr(bpy.context, "view_layer", None)
+    if view_layer is None:
+        return 0
+    hidden = 0
+    for lobj in light_objects:
+        if lobj.type != "LIGHT" or lobj.data.type not in ("POINT", "SPOT"):
+            continue
+        try:
+            lobj.hide_set(True, view_layer=view_layer)
+            hidden += 1
+        except RuntimeError:  # not in this view layer
+            pass
+    return hidden
 
 
 class _HiddenCollection:
@@ -156,7 +212,8 @@ def _import_single_level_data(
                 note_issue(mesh_builder.resolver, "static mesh", f"{inst.mesh_pkg.name}.{inst.mesh_export.object_name}", ex)
                 continue
 
-            obj = bpy.data.objects.new(name=inst.name, object_data=mesh_data)
+            obj = bpy.data.objects.new(name=inst.mesh_export.object_name if options.mesh_names else inst.name, object_data=mesh_data)
+            obj["me3_actor"] = inst.name
             vcols = inst.override_vertex_colors
             if vertex_data is not None and vcols is not None and len(vcols) == len(mesh_data.vertices):
                 vertex_data.add(obj, "Color", vcols)
@@ -377,11 +434,16 @@ def import_level_package(
         vertex_data.finish()
         if lm_builder is not None:
             _link_baked_lights(lm_builder, light_objs, f"{root_pkg.name}_Lightmapped")
+        if options.hide_volumetrics and mat_builder is not None:
+            stats.volumetrics_hidden = hide_volumetric_objects(root_col.all_objects)
+        if options.hide_lights:
+            stats.lights_hidden = hide_lights(lobj for lobj, _guid in light_objs)
     stats.issues = issues
     print(
         f"[ME3] Imported {root_pkg.name}: {stats.sublevels_loaded} level(s), {stats.static_instances} static "
         f"({stats.unique_static_meshes} unique, {stats.lightmapped_instances} light-mapped), "
-        f"{stats.skeletal_instances} skeletal, {stats.lights} lights, "
+        f"{stats.skeletal_instances} skeletal, {stats.lights} lights ({stats.lights_hidden} hidden), "
+        f"{stats.volumetrics_hidden} volumetric hidden, "
         f"{stats.skipped_characters} characters skipped in {time.perf_counter() - t0:.1f}s"
     )
     if stats.missing_packages:

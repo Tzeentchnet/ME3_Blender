@@ -39,6 +39,13 @@ class MaterialData:
     scalars: Dict[str, float] = field(default_factory=dict)
     static_switches: Dict[str, bool] = field(default_factory=dict)
     referenced_textures: List[TextureRef] = field(default_factory=list)
+    # Cube-map sample parameters (names) on the root material; cubes never fill a 2D slot.
+    cube_params: List[str] = field(default_factory=list)
+    # Root material inputs that have something connected (DiffuseColor, EmissiveColor, ...).
+    # Cooking strips the expressions behind them, but the inputs stay listed.
+    material_inputs: List[str] = field(default_factory=list)
+    # Channels an input reads from its (stripped) source, e.g. {"OpacityMask": "R"}.
+    input_channels: Dict[str, str] = field(default_factory=dict)
 
 
 _SELECTOR_VEC_KEYWORDS = ("chooser", "mixer", "picker")
@@ -48,27 +55,52 @@ _NON_DIFFUSE_VEC_KEYWORDS = (
     "tmission", "transmission", "subsurface", "sss", "tmis", "tclr", "highlight", "aniso",
 )
 _GENERIC_TINT_NAMES = ("Diff_tint", "Diffuse_Tint", "Base_Color", "Color1", "Color/Bright", "Color")
+# Material properties for its inputs (FExpressionInput structs).
+_MATERIAL_INPUTS = (
+    "DiffuseColor", "SpecularColor", "SpecularPower", "Normal", "EmissiveColor",
+    "Opacity", "OpacityMask", "CustomLighting",
+)
 
 
 def is_near_black(col: Tuple[float, ...]) -> bool:
     return max(float(col[0]), float(col[1]), float(col[2])) < 0.02
 
 
+def vector_switched_off(vec_name: str, switches: Optional[Dict[str, bool]]) -> bool:
+    """True when a static switch named '<vec_name>_Switch' exists and is off.
+
+    Masters gate optional inputs this way (Diffuse_Tint / Diffuse_Tint_Switch on Opaque_MM):
+    with the switch off the vector is unused in-game, and its default is often a debug colour
+    such as pure red.
+    """
+    if not switches:
+        return False
+    want = vec_name.lower() + "_switch"
+    for name, val in switches.items():
+        if name.lower() == want:
+            return not val
+    return False
+
+
 def pick_generic_tint(
     vectors: Dict[str, Tuple[float, float, float, float]],
     has_diffuse_texture: bool,
+    switches: Optional[Dict[str, bool]] = None,
 ) -> Optional[Tuple[float, float, float, float]]:
     """Choose a diffuse tint for the generic material path, or None.
 
     Explicit tint names win. Otherwise the first vector whose name suggests a diffuse
     colour, skipping emissive/specular/rim/etc. colours and selector masks. When there
     is a diffuse texture a (near) black tint is ignored: multiplying by it would only
-    blacken the texture (e.g. Emis_Color = 0 on character heads).
+    blacken the texture (e.g. Emis_Color = 0 on character heads). A vector whose
+    '<name>_Switch' static switch is off is ignored too.
     """
     low_map = {k.lower(): v for k, v in vectors.items()}
 
     def usable(name: str, val) -> bool:
         if any(tok in name for tok in _SELECTOR_VEC_KEYWORDS + _NON_DIFFUSE_VEC_KEYWORDS):
+            return False
+        if vector_switched_off(name, switches):
             return False
         return not (has_diffuse_texture and is_near_black(val))
 
@@ -99,6 +131,108 @@ def character_family(mdata: MaterialData) -> Optional[str]:
         return "eye"
     if "vsr_colour_01" in vec:
         return "visor"
+    return None
+
+
+# Masters of light shafts, glow shells and fog: Volumetric_MM / _1SIDE_MM / _MM1sided and
+# their Afterlife variants, LAG_MM_Volumetric, Fogsheet_MM, VolumeLight_Mat,
+# FlashLight_Volumetric, Transporter_Pad_LightShaft, Engine FogVolumeMaterial.
+_VOLUMETRIC_ROOT_TOKENS = ("volumetric", "fogsheet", "lightshaft", "volumelight", "fogvolume")
+
+
+def volumetric_kind(mdata: MaterialData) -> Optional[str]:
+    """Classify volumetric (light shaft / glow / fog) materials, or None.
+
+    'shell': the Volumetric_MM parameter layout (Color, Falloff, Density, Falloff Mask and
+    Multiply Texture behind static switches). 'sheet': the Fogsheet_MM layout (FalloffTexture,
+    MultiplyTexture1, 'Color (A is luminosity)'), also used by LAG_MM_Volumetric. 'other':
+    the remaining volumetric masters, recognised by name only.
+    """
+    sw = {k.lower() for k in mdata.static_switches}
+    vec = {k.lower() for k in mdata.vectors}
+    if "falloff mask switch" in sw or "texture multiply mixer (r g b)" in vec:
+        return "shell"
+    root = mdata.root_material.lower()
+    if not any(tok in root for tok in _VOLUMETRIC_ROOT_TOKENS):
+        return None
+    if root == "fogsheet_mm" or "color (a is luminosity)" in vec:
+        return "sheet"
+    return "other"
+
+
+def is_ld_hardsurfaces(mdata: MaterialData) -> bool:
+    """The LD_Hardsurfaces_MM family (and variants such as LD_HardsurfacesShuttle_MM).
+
+    They share one colour-coded mask sheet (LD_Hardsurfaces_Sheet01) tinted by
+    Mat_Tint_White / _Black / Mat_Accent_Tint; see MaterialBuilder._build_ld_hardsurfaces.
+    """
+    if mdata.root_material.lower().startswith("ld_hardsurfaces"):
+        return True
+    vec = {k.lower() for k in mdata.vectors}
+    return "mat_tint_white" in vec and any(
+        ref.export.object_name.lower().startswith("ld_hardsurfaces_sheet") for ref in mdata.referenced_textures
+    )
+
+
+_OPACITY_MASK_TOKENS = ("mask", "msk", "opac", "alpha")
+
+
+def _ref_key(ref: TextureRef) -> Tuple[str, int]:
+    return (ref.pkg.name.lower(), ref.export.uindex)
+
+
+def opacity_mask_source(mdata: MaterialData, exclude=()) -> Optional[Tuple[TextureRef, str]]:
+    """(texture, channel) that a masked material's stripped OpacityMask most likely read.
+
+    Cooked masters keep which channel the input took (OpacityMask.MaskR -> 'R') but not the
+    texture. When the diffuse has no alpha, the cut-out lives in a separate mask texture
+    (Pres_Branch_01_Mask, ShuttleDecals_02_Mask: R is the silhouette). Returns the first
+    referenced texture whose name says mask/opacity, with that channel. Only when the
+    input records a channel: without one the source was a computed value, and guessing a
+    mask texture then picks spec packs and head masks (Msk3, HED_PRO_MASK1).
+    """
+    chans = mdata.input_channels.get("OpacityMask")
+    if mdata.opacity_tex is not None or not chans:
+        return None
+    skip = {_ref_key(r) for r in exclude if r is not None}
+    for ref in mdata.referenced_textures:
+        if _ref_key(ref) in skip:
+            continue
+        name = ref.export.object_name.lower()
+        if is_placeholder_texture(name) or name_suggests_normal_map(ref.export.object_name):
+            continue
+        if any(tok in name for tok in _OPACITY_MASK_TOKENS):
+            return ref, chans[0]
+    return None
+
+
+def is_water(mdata: MaterialData) -> bool:
+    """Translucent water surfaces (Water_LitTrans_Optomized and similar masters)."""
+    return "water" in mdata.root_material.lower() and mdata.blend_mode in ("BLEND_Translucent", "BLEND_AlphaComposite")
+
+
+def is_frame_window(mdata: MaterialData) -> bool:
+    """FrameWindow_Mat (Thessia facades): a packed facade sheet with lit windows ('lightson')."""
+    return mdata.root_material.lower() == "framewindow_mat" or "lightson" in {k.lower() for k in mdata.vectors}
+
+
+def flat_material_kind(mdata: MaterialData) -> Optional[str]:
+    """Materials with no 2D textures and no parameters: their whole look was a stripped graph.
+
+    'emissive': only EmissiveColor is connected (light panels such as Shuttle_Interior_Light).
+    'glossy': a cube-map reflection over a stripped diffuse (screens and glass such as
+    Shuttle_Interior_Screens). None: anything else, including translucent and additive
+    materials (lens-flare halos are emissive-only too).
+    """
+    if mdata.referenced_textures or mdata.all_textures or mdata.vectors:
+        return None
+    if mdata.blend_mode not in ("BLEND_Opaque", "BLEND_Masked"):
+        return None
+    inputs = set(mdata.material_inputs)
+    if "EmissiveColor" in inputs and "DiffuseColor" not in inputs:
+        return "emissive"
+    if mdata.cube_params:
+        return "glossy"
     return None
 
 
@@ -343,6 +477,15 @@ def _gather_material_recursive(
     elif exp.class_name in ("Material", "DecalMaterial"):
         if not mat.root_material:
             mat.root_material = exp.object_name
+            # Cooking zeroes Expression on connected inputs; unconnected ones lack the key.
+            for name in _MATERIAL_INPUTS:
+                inp = props.get(name)
+                if not isinstance(inp, PropertyCollection) or "Expression" not in inp:
+                    continue
+                mat.material_inputs.append(name)
+                chans = "".join(c for c in "RGBA" if inp.get(f"Mask{c}"))
+                if inp.get("Mask") and chans:
+                    mat.input_channels[name] = chans
 
         bm = props.get("BlendMode")
         if bm is not None:
@@ -399,7 +542,11 @@ def _gather_material_recursive(
                 pname = str(eprops.get("ParameterName", ""))
                 if pname:
                     mat.static_switches.setdefault(pname, bool(eprops.get("DefaultValue", False)))
-            elif "TextureSample" in eexp.class_name and "Cube" not in eexp.class_name:
+            elif "TextureSample" in eexp.class_name and "Cube" in eexp.class_name:
+                pname = str(eprops.get("ParameterName", eexp.object_name))
+                if pname not in mat.cube_params:
+                    mat.cube_params.append(pname)
+            elif "TextureSample" in eexp.class_name:
                 t_res = _resolve_tex2d(epkg, eprops.get("Texture", 0), resolver)
                 if t_res is None:
                     continue

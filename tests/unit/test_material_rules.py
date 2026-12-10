@@ -1,13 +1,21 @@
 """Name-based material rules: slot classification, tint choice and character families."""
 
+from types import SimpleNamespace
+
 import pytest
 
 from me3_io.material import (
     MaterialData,
     _classify_texture_slot,
     character_family,
+    flat_material_kind,
+    is_frame_window,
+    is_ld_hardsurfaces,
     is_placeholder_texture,
+    is_water,
+    opacity_mask_source,
     pick_generic_tint,
+    volumetric_kind,
 )
 
 
@@ -44,6 +52,14 @@ def test_generic_tint_skips_non_diffuse_vectors():
     assert pick_generic_tint({"Diffuse_Tint": (0.0, 0.0, 0.0, 1.0)}, False) == (0.0, 0.0, 0.0, 1.0)
 
 
+def test_generic_tint_respects_its_static_switch():
+    # Opaque_MM's Diffuse_Tint defaults to pure red and is gated by Diffuse_Tint_Switch
+    red = {"Diffuse_Tint": (1.0, 0.0, 0.0, 1.0), "SSS_Color": (0.29, 0.0, 0.0, 1.0)}
+    assert pick_generic_tint(red, True, {"Diffuse_Tint_Switch": False}) is None
+    assert pick_generic_tint(red, True, {"diffuse_tint_switch": True}) == (1.0, 0.0, 0.0, 1.0)
+    assert pick_generic_tint(red, True, {}) == (1.0, 0.0, 0.0, 1.0)
+
+
 def _mat(root="", textures=(), vectors=()):
     m = MaterialData(name="m", full_path="m", root_material=root)
     m.all_textures = {t: None for t in textures}
@@ -66,3 +82,91 @@ def _mat(root="", textures=(), vectors=()):
 )
 def test_character_family(mat, family):
     assert character_family(mat) == family
+
+
+def test_volumetric_kind():
+    shell = _mat("Volumetric_1SIDE_MM", vectors=("Color", "Texture Multiply Mixer (R G B)"))
+    assert volumetric_kind(shell) == "shell"
+    # Recognised by layout even under an unusual master name
+    club = _mat("Club_Volumetric_1SIDEFlash_MM")
+    club.static_switches = {"Falloff Mask Switch": False}
+    assert volumetric_kind(club) == "shell"
+    assert volumetric_kind(_mat("Fogsheet_MM")) == "sheet"
+    assert volumetric_kind(_mat("LAG_MM_Volumetric", vectors=("Color (A is luminosity)",))) == "sheet"
+    assert volumetric_kind(_mat("Transporter_Pad_LightShaft")) == "other"
+    assert volumetric_kind(_mat("FogVolumeMaterial")) == "other"
+    # Glows and stickers on Volumetric_Plane01 meshes are not volumetric
+    assert volumetric_kind(_mat("Dot_Glow")) is None
+    assert volumetric_kind(_mat("Sticker_MM", vectors=("Color (A is luminosity)",))) is None
+
+
+def _ref(tex_name):
+    return SimpleNamespace(param_name=tex_name, export=SimpleNamespace(object_name=tex_name))
+
+
+def test_ld_hardsurfaces_family():
+    assert is_ld_hardsurfaces(_mat("LD_Hardsurfaces_MM"))
+    assert is_ld_hardsurfaces(_mat("LD_HardsurfacesShuttle_MM"))
+    # An instance whose parent did not resolve: recognised by tint names and the sheet
+    orphan = _mat("", vectors=("Mat_Tint_White", "Mat_Tint_Black"))
+    orphan.referenced_textures = [_ref("LD_Hardsurfaces_Sheet01")]
+    assert is_ld_hardsurfaces(orphan)
+    assert not is_ld_hardsurfaces(_mat("", vectors=("Mat_Tint_White",)))
+    assert not is_ld_hardsurfaces(_mat("ME3_OPAQUE_MM"))
+
+
+def test_frame_window():
+    assert is_frame_window(_mat("FrameWindow_Mat"))
+    assert is_frame_window(_mat("Other_Facade", vectors=("lightson", "ReflectionColor")))
+    assert not is_frame_window(_mat("Window_Glass_MM", vectors=("ReflectionColor",)))
+
+
+def test_flat_material_kind():
+    light = _mat("Shuttle_Interior_Light")
+    light.material_inputs = ["EmissiveColor"]
+    assert flat_material_kind(light) == "emissive"
+    screens = _mat("Shuttle_Interior_Screens")
+    screens.material_inputs = ["DiffuseColor", "SpecularColor", "SpecularPower"]
+    screens.cube_params = ["CubeMap"]
+    assert flat_material_kind(screens) == "glossy"
+    # Lens-flare halos are emissive-only but additive: left to the blend-mode handling
+    flare = _mat("Flare_Halo_Math_Offset")
+    flare.material_inputs = ["EmissiveColor", "Opacity"]
+    flare.blend_mode = "BLEND_Additive"
+    assert flat_material_kind(flare) is None
+    # Anything with textures or parameters has a real graph to build
+    textured = _mat("Shuttle_Interior_Light", textures=("Diffuse",))
+    textured.material_inputs = ["EmissiveColor"]
+    assert flat_material_kind(textured) is None
+    assert flat_material_kind(_mat("Plain")) is None
+
+
+def _pref(name, uindex):
+    return SimpleNamespace(param_name=name, pkg=SimpleNamespace(name="Pkg"), export=SimpleNamespace(object_name=name, uindex=uindex))
+
+
+def test_opacity_mask_source():
+    m = _mat("Branch_MM")
+    diff, norm, mask = _pref("Pres_Branch_01_Diff", 1), _pref("Pres_Branch_01_Norm", 2), _pref("Pres_Branch_01_Mask", 3)
+    m.referenced_textures = [norm, diff, mask]
+    # No channel recorded on OpacityMask: a computed value, nothing to guess
+    assert opacity_mask_source(m, exclude=(diff, norm)) is None
+    m.input_channels = {"OpacityMask": "R"}
+    assert opacity_mask_source(m, exclude=(diff, norm)) == (mask, "R")
+    m.input_channels = {"OpacityMask": "G"}
+    assert opacity_mask_source(m, exclude=(diff, norm)) == (mask, "G")
+    # An explicit opacity texture wins; no mask-named texture means nothing to guess
+    m.opacity_tex = mask
+    assert opacity_mask_source(m) is None
+    plain = _mat("Plain")
+    plain.input_channels = {"OpacityMask": "R"}
+    plain.referenced_textures = [diff, norm]
+    assert opacity_mask_source(plain, exclude=(diff,)) is None
+
+
+def test_is_water():
+    water = _mat("Water_LitTrans_Optomized")
+    water.blend_mode = "BLEND_Translucent"
+    assert is_water(water)
+    assert not is_water(_mat("Water_Opaque_Floor"))  # opaque: an ordinary surface
+    assert not is_water(_mat("Glass_MM"))

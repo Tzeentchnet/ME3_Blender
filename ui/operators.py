@@ -90,8 +90,20 @@ def clear_resolver_cache() -> None:
 
 
 BAKED_LIGHTING_DESC = (
-    "Show the game's baked light-maps on level meshes, for the in-game look without re-lighting. "
+    "Import the game's baked light-maps onto level meshes, for the in-game look without re-lighting. "
     "Lights already baked into them stop lighting light-mapped meshes (light linking). Needs materials"
+)
+HIDE_VOLUMETRICS_DESC = (
+    "Hide light shafts, glow shells and fog sheets in the viewport (the outliner's eye; Alt+H "
+    "shows them again). They still render"
+)
+HIDE_LIGHTS_DESC = (
+    "Hide point and spot lights in the viewport (the outliner's eye; Alt+H shows them again). "
+    "Hidden lights don't light Material Preview or Rendered shading, but still light final renders"
+)
+MESH_NAMES_DESC = (
+    "Name static mesh objects after their mesh (Water_RetinerWall02) instead of their actor "
+    "(StaticMeshActor_SMC_1399). The actor name is kept in the me3_actor custom property"
 )
 INCLUDE_HIDDEN_DESC = (
     "Also import actors hidden at level start (mostly props Kismet shows during scenes). "
@@ -256,6 +268,9 @@ class ME3_OT_import_selected_level(bpy.types.Operator):
             import_textures=props.import_materials,
             max_texture_size=int(props.max_texture_size),
             baked_lighting=props.baked_lighting,
+            hide_volumetrics=props.hide_volumetrics,
+            hide_lights=props.hide_lights,
+            mesh_names=props.mesh_names,
             streaming_level_filter=sublevel_filter_for(props, item),
         )
         return _run_guarded(self, f"Importing {item.name}", lambda: _import_level(self, item.name, resolver, opts))
@@ -275,6 +290,8 @@ class IMPORT_SCENE_OT_me3_level(bpy.types.Operator, ImportHelper):
     import_static_meshes: BoolProperty(name="Import Static Meshes", default=True)
     import_skeletal_meshes: BoolProperty(name="Import Skeletal Meshes", default=True)
     import_lights: BoolProperty(name="Import Lights", default=True)
+    hide_lights: BoolProperty(name="Hide Lights", description=HIDE_LIGHTS_DESC, default=False)
+    mesh_names: BoolProperty(name="Mesh Names", description=MESH_NAMES_DESC, default=True)
     ignore_characters: BoolProperty(
         name="Ignore Characters",
         description=IGNORE_CHARACTERS_DESC,
@@ -282,7 +299,8 @@ class IMPORT_SCENE_OT_me3_level(bpy.types.Operator, ImportHelper):
     )
     include_hidden: BoolProperty(name="Hidden Actors", description=INCLUDE_HIDDEN_DESC, default=False)
     import_materials: BoolProperty(name="Import Materials & Textures", default=True)
-    baked_lighting: BoolProperty(name="Baked Lighting", description=BAKED_LIGHTING_DESC, default=False)
+    baked_lighting: BoolProperty(name="Light-Maps", description=BAKED_LIGHTING_DESC, default=False)
+    hide_volumetrics: BoolProperty(name="Hide Volumetrics", description=HIDE_VOLUMETRICS_DESC, default=True)
     max_texture_size: EnumProperty(name="Max Texture Size", items=TEX_SIZE_ITEMS, default="1024")
 
     def execute(self, context):
@@ -299,6 +317,9 @@ class IMPORT_SCENE_OT_me3_level(bpy.types.Operator, ImportHelper):
             import_textures=self.import_materials,
             max_texture_size=int(self.max_texture_size),
             baked_lighting=self.baked_lighting,
+            hide_volumetrics=self.hide_volumetrics,
+            hide_lights=self.hide_lights,
+            mesh_names=self.mesh_names,
         )
         name = os.path.basename(self.filepath)
         return _run_guarded(self, f"Importing {name}", lambda: _import_level(self, self.filepath, resolver, opts))
