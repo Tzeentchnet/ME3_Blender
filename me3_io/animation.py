@@ -1,4 +1,4 @@
-"""Mass Effect 3 UAnimSet, BioAnimSetData, and UAnimSequence parser & decompressor."""
+"""Mass Effect UAnimSet, BioAnimSetData, and UAnimSequence parser & decompressor."""
 
 from __future__ import annotations
 
@@ -256,7 +256,9 @@ def _sequence_header(props: dict, exp: ExportEntry) -> SequenceInfo:
     )
 
 
-def _decode_sequence(exp: ExportEntry, props: dict, r: BinaryReader, track_bone_names: List[str]) -> AnimSequenceData:
+def _decode_sequence(
+    pkg: ME3Package, exp: ExportEntry, props: dict, r: BinaryReader, track_bone_names: List[str]
+) -> AnimSequenceData:
     head = _sequence_header(props, exp)
     num_frames = head.num_frames
 
@@ -267,6 +269,9 @@ def _decode_sequence(exp: ExportEntry, props: dict, r: BinaryReader, track_bone_
 
     offsets = props.get("CompressedTrackOffsets", [])
     bs = b""
+    if pkg.game.number == 2 and r.remaining() >= 16:
+        # The second game keeps an (empty) bulk-data header ahead of the compressed keys
+        r.skip(16)
     if r.remaining() >= 4:
         bs_len = r.read_i32()
         if 0 < bs_len <= r.remaining():
@@ -298,7 +303,7 @@ def parse_anim_sequence(
 ) -> AnimSequenceData:
     """Parse and decompress a single UAnimSequence."""
     props, r = parse_export_properties(pkg, exp)
-    return _decode_sequence(exp, props, r, track_bone_names)
+    return _decode_sequence(pkg, exp, props, r, track_bone_names)
 
 
 def _resolve(pkg: ME3Package, uid: int, resolver: Optional[AssetResolver]):
@@ -360,7 +365,7 @@ def parse_anim_set(
         s_props, r = parse_export_properties(s_pkg, s_exp)
         if only is not None and str(s_props.get("SequenceName", s_exp.object_name)) not in only:
             continue
-        sequences.append(_decode_sequence(s_exp, s_props, r, track_bones))
+        sequences.append(_decode_sequence(s_pkg, s_exp, s_props, r, track_bones))
 
     return AnimSetData(
         name=exp.object_name,

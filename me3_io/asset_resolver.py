@@ -1,4 +1,4 @@
-"""Asset and package index + cross-package Import resolver for Mass Effect 3."""
+"""Asset and package index + cross-package Import resolver for one Mass Effect game install."""
 
 from __future__ import annotations
 
@@ -7,17 +7,29 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from typing import Dict, Iterable, Iterator, List, Optional, Tuple
 
+from . import oodle
 from .diagnostics import IssueLog
+from .game import ME3, GameInstall, GameProfile, pick_install, profile as game_profile
 from .package import ExportEntry, ME3Package
 from .sfar import SfarArchive
 
 
 class AssetResolver:
-    """Indexes ME3 CookedPCConsole + DLC packages/TFCs and resolves cross-package Imports."""
+    """Indexes one game's CookedPCConsole + DLC packages/TFCs and resolves cross-package Imports.
 
-    def __init__(self, me3_root: str, max_cached_packages: int = 48) -> None:
+    `me3_root` is a game folder (holding BIOGame), its BIOGame folder, or a Legendary Edition
+    folder; there `game` (LE1 / LE2 / LE3, or ME1 / ME2 / ME3) picks which of its games, the
+    third by default. `game` is the profile of the install found (see me3_io.game).
+    """
+
+    def __init__(self, me3_root: str, max_cached_packages: int = 48, game: str = "") -> None:
         self.me3_root = os.path.normpath(me3_root) if me3_root else ""
         self.max_cached_packages = max_cached_packages
+        self.install: Optional[GameInstall] = pick_install(self.me3_root, game) if self.me3_root else None
+        if self.install is not None:
+            self.game: GameProfile = self.install.profile
+        else:
+            self.game = game_profile(game) if game else ME3
 
         # lowercase stem (no ext) -> ("disk", full_path) | ("sfar", (SfarArchive, internal_path))
         self.pcc_index: Dict[str, Tuple[str, object]] = {}
@@ -43,19 +55,14 @@ class AssetResolver:
         # Failures recorded by parsers/builders during an import (see collect_issues()).
         self.issues: Optional[IssueLog] = None
 
-        if os.path.isdir(self.me3_root):
+        if self.install is not None:
+            if self.game.legendary:
+                oodle.register_game_dir(self.install.game_dir)
             self._scan_installation()
 
     def _scan_installation(self) -> None:
-        biogame = os.path.join(self.me3_root, "BIOGame")
-        if not os.path.isdir(biogame):
-            # Also support user pointing directly at BIOGame
-            if os.path.isdir(os.path.join(self.me3_root, "CookedPCConsole")):
-                biogame = self.me3_root
-            else:
-                return
-
-        cooked = os.path.join(biogame, "CookedPCConsole")
+        biogame = self.install.biogame
+        cooked = self.install.cooked
         if os.path.isdir(cooked):
             self._scan_dir(cooked)
 
@@ -335,11 +342,9 @@ class AssetResolver:
         # 2. Hint packages (the level's BioP_* and sub-levels), via the lazy path index.
         if result is None and hints:
             result = self._find_in_hints(hints, exclude, *search)
-        # 3. Common shared ME3 packages.
+        # 3. The game's shared packages.
         if result is None:
-            result = self._search_packages(
-                ("Startup_INT", "Startup", "SFXGame", "Engine", "BioP_Global"), exclude, *search
-            )
+            result = self._search_packages(self.game.shared_packages, exclude, *search)
 
         self._resolve_cache[cache_key] = result
         return result
@@ -375,17 +380,17 @@ class AssetResolver:
         return None
 
     def map_packages(self, package_name: str) -> List[str]:
-        """The BioA_* / BioD_* packages of the same map as `package_name` (BioD_ProEar_440Escape ->
-        every BioA_ProEar* and BioD_ProEar*), itself left out, the nearest names first: design
-        levels before art levels, then by how much of the name they share.
+        """The other level packages of the same map as `package_name` (BioD_ProEar_440Escape ->
+        every BioA_ProEar* and BioD_ProEar*), the nearest names first: design levels before art
+        levels, then by how much of the name they share.
 
         Cutscenes find actors by Tag across the map's loaded levels, and a BioP_*'s streaming
         list does not always name them (BioP_ProEar streams BioD_ProEar, which streams the rest)."""
+        game = self.game
         low = package_name.lower()
-        parts = low.split("_")
-        if len(parts) < 2 or parts[0] not in ("bioa", "biod", "biop"):
+        game_map = game.map_name(low)
+        if not game_map:
             return []
-        game_map = parts[1]
 
         def shared(stem: str) -> int:
             n = 0
@@ -397,21 +402,42 @@ class AssetResolver:
 
         found = [
             stem for stem in self.pcc_index
-            if stem != low and "_loc_" not in stem and stem.startswith(("bioa_", "biod_"))
-            and (stem.split("_") + [""])[1] == game_map
+            if stem != low and game.is_sub_level(stem) and game.map_name(stem) == game_map
         ]
-        found.sort(key=lambda stem: (not stem.startswith("biod_"), -shared(stem), stem))
+        found.sort(key=lambda stem: (not game.is_design_level(stem), -shared(stem), stem))
         return [self.display_name(stem) for stem in found]
 
+    def persistent_parent(self, package_name: str) -> str:
+        """The persistent level a sub-level belongs to, as its file is spelled, or ''.
+
+        BioA_Nor_200 -> BioP_Nor. The first game: BIOA_NOR10_01_DSG -> BIOA_NOR00, and
+        BIOA_UNC10_00_ART -> BIOA_UNC10 (the persistent level whose name starts the
+        sub-level's, else the map's first)."""
+        game = self.game
+        low = package_name.lower()
+        game_map = game.map_name(low)
+        if not game_map or game.is_persistent_level(low):
+            return ""
+        if not game.bioa_levels:
+            cand = f"biop_{game_map}"
+            return self.display_name(cand) if cand in self.pcc_index else ""
+        cands = sorted(s for s in self.pcc_index if game.is_persistent_level(s) and game.map_name(s) == game_map)
+        if not cands:
+            return ""
+        best = next((c for c in cands if low.startswith(c + "_")), cands[0])
+        return self.display_name(best)
+
     def list_level_packages(self) -> Tuple[List[str], List[str]]:
-        """Return (persistent_biop_names, sublevel_bioa_biod_names)."""
-        biop: List[str] = []
+        """Return (persistent level names, sub-level names), lower-case and sorted.
+
+        BioP_* and BioA_* / BioD_* packages; for the first game, BIOA_<map>00 and its
+        BIOA_<map>nn_* art, layout and design levels."""
+        game = self.game
+        persistent: List[str] = []
         subs: List[str] = []
         for stem in sorted(self.pcc_index.keys()):
-            if "_loc_" in stem:
-                continue
-            if stem.startswith("biop_"):
-                biop.append(stem)
-            elif stem.startswith(("bioa_", "biod_")):
+            if game.is_persistent_level(stem):
+                persistent.append(stem)
+            elif game.is_sub_level(stem):
                 subs.append(stem)
-        return biop, subs
+        return persistent, subs

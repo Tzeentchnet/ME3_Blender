@@ -1,4 +1,4 @@
-"""Mass Effect 3 (.pcc) Unreal Engine 3 package reader (ver 684 / 194)."""
+"""Mass Effect (.pcc) Unreal Engine 3 package reader: ME3 (684 / 194) and the Legendary Edition."""
 
 from __future__ import annotations
 
@@ -9,11 +9,16 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Tuple
 
+from . import oodle
 from .binary_reader import BinaryReader, FName
+from .game import PCC_MAGIC, GameProfile, profile_for_versions
 
 
-PCC_MAGIC = 0x9E2A83C1
 PKG_STORE_COMPRESSED = 0x02000000
+
+COMPRESSION_NONE = 0
+COMPRESSION_ZLIB = 0x1
+COMPRESSION_OODLE = 0x400  # Legendary Edition
 
 RF_HAS_STACK = 0x0200000000000000
 RF_CLASS_DEFAULT_OBJECT = 0x0000001000000000
@@ -57,7 +62,10 @@ def _decompress_pool() -> ThreadPoolExecutor:
 
 
 class ME3Package:
-    """Represents a decompressed Mass Effect 3 .pcc package."""
+    """A decompressed Mass Effect .pcc package (the name predates Legendary Edition support).
+
+    `game` is the profile of the game it was cooked for, read from the header versions.
+    """
 
     def __init__(self, path: str, raw_bytes: Optional[bytes] = None) -> None:
         self.path = path
@@ -66,6 +74,7 @@ class ME3Package:
             with open(path, "rb") as f:
                 raw_bytes = f.read()
 
+        self.game: GameProfile = None  # type: ignore[assignment]  # set by _parse
         self.version: int = 0
         self.licensee_version: int = 0
         self.package_flags: int = 0
@@ -95,10 +104,12 @@ class ME3Package:
 
         self.version = r.read_u16()
         self.licensee_version = r.read_u16()
+        self.game = profile_for_versions(self.version, self.licensee_version, self.path)
         self.total_header_size = r.read_i32()
         _folder_name = r.read_fstring()
         self.package_flags = r.read_u32()
-        _unk0 = r.read_u32()
+        if self.game.package_type_id:
+            _package_type_id = r.read_u32()
 
         name_count = r.read_i32()
         name_offset = r.read_i32()
@@ -143,18 +154,26 @@ class ME3Package:
                 for bc, bu in blks:
                     blocks.append((out_pos, cr.read_bytes(bc), bu))
                     out_pos += bu
-            if self.compression_flags == 1:
+            if self.compression_flags == COMPRESSION_ZLIB:
                 # zlib releases the GIL, so a package's blocks decompress in parallel.
                 decoded = _decompress_pool().map(zlib.decompress, [b[1] for b in blocks])
-            elif self.compression_flags == 0:
-                decoded = (comp for _, comp, _ in blocks)
+                for (out_pos, _comp, bu), dec in zip(blocks, decoded):
+                    if len(dec) != bu:
+                        raise ValueError(f"Chunk block size mismatch: {len(dec)} != {bu}")
+                    buf[out_pos:out_pos + bu] = dec
+            elif self.compression_flags == COMPRESSION_OODLE:
+                if not oodle.is_available():
+                    near = oodle.find_library_near(self.path)
+                    if near:
+                        oodle.register_library(near)
+                # Blocks decode straight into the package buffer, in parallel (ctypes releases the GIL)
+                list(_decompress_pool().map(lambda b: oodle.decompress_into(b[1], buf, b[0], b[2]), blocks))
+            elif self.compression_flags == COMPRESSION_NONE:
+                for out_pos, comp, bu in blocks:
+                    buf[out_pos:out_pos + bu] = comp
             else:
-                # 2 = LZO, 4 = LZX: used by console builds, never by ME3 PC (all 3,580 packages are zlib)
+                # 2 = LZO, 4 = LZX, 8 = LZMA: the 2007 / 2010 games and console builds
                 raise NotImplementedError(f"Unsupported PCC compression_flags={self.compression_flags} in {self.path}")
-            for (out_pos, _comp, bu), dec in zip(blocks, decoded):
-                if len(dec) != bu:
-                    raise ValueError(f"Chunk block size mismatch: {len(dec)} != {bu}")
-                buf[out_pos:out_pos + bu] = dec
             self._buffer = bytes(buf)
         else:
             self._buffer = raw

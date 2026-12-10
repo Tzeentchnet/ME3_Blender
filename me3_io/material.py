@@ -1,4 +1,4 @@
-"""Mass Effect 3 Material and MaterialInstanceConstant parser."""
+"""Material and MaterialInstanceConstant parser (Mass Effect 3 and the Legendary Edition)."""
 
 from __future__ import annotations
 
@@ -12,6 +12,11 @@ from .package import ExportEntry, ME3Package
 from .diagnostics import note_issue
 from .properties import PropertyCollection, parse_export_properties
 from .texture import is_normal_map_format, name_suggests_distortion, name_suggests_normal_map, name_tokens
+
+
+# Material instances: a Parent plus parameter overrides. BioMaterialInstanceConstant is the first
+# two games' subclass, with the same properties and binary.
+_INSTANCE_CLASSES = ("MaterialInstanceConstant", "MaterialInstanceTimeVarying", "BioMaterialInstanceConstant")
 
 
 @dataclass(slots=True)
@@ -155,21 +160,31 @@ def mean_strand_highlight(exponent: float) -> float:
 
 def opacity_mask_connected(mdata: MaterialData) -> bool:
     """A Masked master clips only when its OpacityMask input is wired: unwired, the mask is a
-    constant 1 (HMM_HED_PRO_MASTER_SCALP_MAT is Masked with no mask). Unknown inputs: assume wired."""
-    return not mdata.material_inputs or "OpacityMask" in mdata.material_inputs
+    constant 1 (HMM_HED_PRO_MASTER_SCALP_MAT is Masked with no mask). Unknown inputs: assume wired.
+
+    The first game's alien head masters (ASA_HED_MASTER_FACE_MAT_1a, TUR_HED_PRO_MASTER_MAT) wire
+    the mask to a computed value: the input records no texture channel, and the diffuse alpha
+    holds something else, so clipping by it would remove the face. They count as unwired."""
+    if mdata.material_inputs and "OpacityMask" not in mdata.material_inputs:
+        return False
+    if not mdata.input_channels.get("OpacityMask") and "hed" in name_tokens(mdata.root_material):
+        return False
+    return True
 
 
 # Masters of light shafts, glow shells and fog: Volumetric_MM / _1SIDE_MM / _MM1sided and
 # their Afterlife variants, LAG_MM_Volumetric, Fogsheet_MM, VolumeLight_Mat,
-# FlashLight_Volumetric, Transporter_Pad_LightShaft, Engine FogVolumeMaterial.
-_VOLUMETRIC_ROOT_TOKENS = ("volumetric", "fogsheet", "lightshaft", "volumelight", "fogvolume")
+# FlashLight_Volumetric, Transporter_Pad_LightShaft, Engine FogVolumeMaterial, and the
+# LAG_MM_FalloffSphere glow spheres (the second game's Normandy is full of them).
+_VOLUMETRIC_ROOT_TOKENS = ("volumetric", "fogsheet", "lightshaft", "volumelight", "fogvolume", "falloffsphere")
 
 
 def volumetric_kind(mdata: MaterialData) -> Optional[str]:
     """Classify volumetric (light shaft / glow / fog) materials, or None.
 
     'shell': the Volumetric_MM parameter layout (Color, Falloff, Density, Falloff Mask and
-    Multiply Texture behind static switches). 'sheet': the Fogsheet_MM layout (FalloffTexture,
+    Multiply Texture behind static switches), and LAG_MM_FalloffSphere and its variants
+    (Color, Opacity, FalloffExponent). 'sheet': the Fogsheet_MM layout (FalloffTexture,
     MultiplyTexture1, 'Color (A is luminosity)'), also used by LAG_MM_Volumetric. 'other':
     the remaining volumetric masters, recognised by name only.
     """
@@ -180,6 +195,8 @@ def volumetric_kind(mdata: MaterialData) -> Optional[str]:
     root = mdata.root_material.lower()
     if not any(tok in root for tok in _VOLUMETRIC_ROOT_TOKENS):
         return None
+    if "falloffsphere" in root:
+        return "shell"
     if root == "fogsheet_mm" or "color (a is luminosity)" in vec:
         return "sheet"
     return "other"
@@ -451,9 +468,12 @@ def _parse_fmaterial_binary(
         if is_mic and r.remaining() >= 36:
             r.skip(28)
             lookup_cnt = r.read_i32()
-            if lookup_cnt < 0 or lookup_cnt > 256 or r.remaining() < lookup_cnt * 16 + 4:
+            # FTextureLookup: TexCoordIndex, TextureIndex, UScale, VScale; the Legendary
+            # Edition adds a MaterialPropertyMask
+            lookup_size = 20 if pkg.game.legendary else 16
+            if lookup_cnt < 0 or lookup_cnt > 256 or r.remaining() < lookup_cnt * lookup_size + 4:
                 return tex_uids, switches
-            r.skip(lookup_cnt * 16 + 4)
+            r.skip(lookup_cnt * lookup_size + 4)
             if r.remaining() >= 20:
                 _base_guid = r.read_guid()
                 sw_cnt = r.read_i32()
@@ -554,7 +574,7 @@ def master_parameter_names(
             return None
         visited.add(key)
         props, _ = parse_export_properties(c_pkg, c_exp)
-        if c_exp.class_name in ("MaterialInstanceConstant", "MaterialInstanceTimeVarying"):
+        if c_exp.class_name in _INSTANCE_CLASSES:
             cur = _resolve_ref(c_pkg, props.get("Parent", 0), resolver)
         elif c_exp.class_name == "RvrEffectsMaterialUser":
             cur = _resolve_ref(c_pkg, props.get("m_pBaseMaterial", 0), resolver)
@@ -594,7 +614,7 @@ def _gather_material_recursive(
 
     props, rem = parse_export_properties(pkg, exp)
 
-    if exp.class_name in ("MaterialInstanceConstant", "MaterialInstanceTimeVarying"):
+    if exp.class_name in _INSTANCE_CLASSES:
         # Child overrides parent, so apply child params first (first-write wins in _assign_slot)
         for tp in props.get("TextureParameterValues", []):
             if not isinstance(tp, PropertyCollection):
@@ -771,7 +791,7 @@ def parse_material(
     """Parse a Material or MaterialInstanceConstant (following Parent chain)."""
     mat = MaterialData(name=exp.object_name, full_path=pkg.get_full_object_path(exp.uindex))
     declared = None
-    if exp.class_name in ("MaterialInstanceConstant", "MaterialInstanceTimeVarying", "RvrEffectsMaterialUser"):
+    if exp.class_name in (*_INSTANCE_CLASSES, "RvrEffectsMaterialUser"):
         try:
             declared = master_parameter_names(pkg, exp, resolver)
         except Exception as ex:

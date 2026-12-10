@@ -1,4 +1,4 @@
-"""Mass Effect 3 Level, StreamingLevels, CollectionActors, Actors, and Lights parser."""
+"""Mass Effect Level, StreamingLevels, CollectionActors, Actors, and Lights parser."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from .asset_resolver import AssetResolver
 from .binary_reader import BinaryReader
 from .package import ExportEntry, ME3Package
 from .diagnostics import note_issue
+from .game import ME3, GameProfile
 from .lightmap import LightMap, SmcLodData, parse_smc_lod_data
 from .properties import PropertyCollection, parse_export_properties
 from .skeletal_mesh import is_character_skeleton, parse_skeletal_mesh_bone_names
@@ -574,12 +575,15 @@ def select_streaming_levels(
     include_design_levels: bool = True,
     only: Optional[Collection[str]] = None,
     max_levels: int = 0,
+    game: GameProfile = ME3,
 ) -> List[StreamingLevelRef]:
     """The streaming levels a level import loads, in World order.
 
-    Leaves out the root itself, repeats, localisation (`_LOC_`) and BioS_* levels. `only`
-    (lower-case package names) keeps just the ticked levels; without it, BioD_* levels
-    follow `include_design_levels`. `max_levels` caps the list before filtering (0 = all).
+    Leaves out the root itself, repeats, and the levels with nothing to see: localisation
+    (`_LOC_`) and sound levels (BioS_*; the first game's *_SND). `only` (lower-case package
+    names) keeps just the ticked levels; without it, design levels (BioD_*; the first game's
+    *_DSG, *_PLC, *_CIN) follow `include_design_levels`. `max_levels` caps the list before
+    filtering (0 = all). `game` says how the game names its levels.
     """
     if max_levels > 0:
         refs = refs[:max_levels]
@@ -587,13 +591,13 @@ def select_streaming_levels(
     out: List[StreamingLevelRef] = []
     for sref in refs:
         low = sref.package_name.lower()
-        if low in visited or "_loc_" in low or low.startswith("bios_"):
+        if low in visited or game.is_skipped_level(low):
             continue
         visited.add(low)
         if only is not None:
             if low not in only:
                 continue
-        elif not include_design_levels and low.startswith("biod_"):
+        elif not include_design_levels and game.is_design_level(low):
             continue
         out.append(sref)
     return out

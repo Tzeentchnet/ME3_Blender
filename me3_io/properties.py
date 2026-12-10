@@ -1,4 +1,4 @@
-"""Mass Effect 3 UE3 tagged property deserialization."""
+"""Mass Effect UE3 tagged property deserialization (ME3 and the Legendary Edition)."""
 
 from __future__ import annotations
 
@@ -9,9 +9,36 @@ from .binary_reader import BinaryReader, FName
 from .package import ExportEntry, ME3Package, RF_CLASS_DEFAULT_OBJECT, RF_HAS_STACK
 
 
+# Classes that derive from Component without saying so in their name (all four games; from
+# LegendaryExplorer's class tables). Their exports start with the component header.
 _KNOWN_COMPONENT_PREFIXES = (
     "Distribution",
+    "UIComp_",
+    "SVehicleSim",
+    "SVehicleWheel",
+    "RB_Handle",
+    "RB_Spring",
 )
+_KNOWN_COMPONENT_CLASSES = frozenset(
+    (
+        "ApexComponentBase",
+        "BioAppearanceVehicleSettings",
+        "Bio_Appr_Character_Base_Settings",
+        "Bio_Appr_Character_Body_Settings",
+        "Bio_Appr_Character_Hair_Settings",
+        "Bio_Appr_Character_HeadGear_Settings",
+        "Bio_Appr_Character_Head_Settings",
+        "Bio_Appr_Character_Settings",
+        "BioCoverCollisonCube",
+        "BioSVehicleSimTank",
+        "RvrComponentPCNetClientEffects",
+        "SFXSkeletalMeshComponent_ThermalScope",
+        "SFXVehicleSimHover",
+        "WwiseAudioComponentMultiLoc",
+    )
+)
+# Lights that store their DominantLightShadowMap (a uint16 array) ahead of everything else
+_DOMINANT_LIGHT_CLASSES = frozenset(("DominantDirectionalLightComponent", "DominantSpotLightComponent"))
 
 
 RF_ARCHETYPE_OBJECT = 0x0000000000000008
@@ -19,7 +46,7 @@ RF_TEMPLATE_MASK = RF_CLASS_DEFAULT_OBJECT | RF_ARCHETYPE_OBJECT
 
 
 def is_component_class(class_name: str) -> bool:
-    if class_name.endswith("Component"):
+    if class_name.endswith("Component") or class_name in _KNOWN_COMPONENT_CLASSES:
         return True
     return class_name.startswith(_KNOWN_COMPONENT_PREFIXES)
 
@@ -47,6 +74,8 @@ def skip_object_header(pkg: ME3Package, exp: ExportEntry, r: BinaryReader) -> No
             r.skip(stack_count * 12)
         _offset = r.read_i32()
     elif is_component_class(exp.class_name) and not (exp.object_flags & RF_CLASS_DEFAULT_OBJECT):
+        if exp.class_name in _DOMINANT_LIGHT_CLASSES:
+            r.skip(r.read_i32() * 2)
         _template_owner_cls = r.read_i32()
         if _is_template_object(pkg, exp):
             _template_name = pkg.read_fname(r)

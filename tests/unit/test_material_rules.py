@@ -341,3 +341,53 @@ def test_opacity_mask_connected():
     leaves.material_inputs = ["DiffuseColor", "OpacityMask"]
     assert opacity_mask_connected(leaves)
     assert opacity_mask_connected(_mat("Unknown"))  # inputs not read: keep clipping
+
+
+def test_falloff_spheres_are_glow_shells():
+    # LAG_MM_FalloffSphere and its variants: the second game's Normandy is full of them
+    for root in ("LAG_MM_FalloffSphere", "LAG_MM_FalloffSphere_1Sided", "LAG_MM_FalloffSphere_FadeFar"):
+        assert volumetric_kind(_mat(root, vectors=("Color",))) == "shell", root
+
+
+def test_computed_head_mask_does_not_clip():
+    # The first game's alien heads: Masked, the mask wired to a computed value (no channel recorded)
+    head = _mat("ASA_HED_MASTER_FACE_MAT_1a", ["ASA_HED_Diff"])
+    head.blend_mode = "BLEND_Masked"
+    head.material_inputs = ["DiffuseColor", "Normal", "OpacityMask"]
+    assert not opacity_mask_connected(head)
+    # A head master that reads its mask from a texture channel still clips
+    head.input_channels = {"OpacityMask": "A"}
+    assert opacity_mask_connected(head)
+    # Other masters keep clipping by the diffuse alpha when the source is unknown
+    leaf = _mat("Foliage_Masked_MM", ["Diffuse"])
+    leaf.material_inputs = ["DiffuseColor", "OpacityMask"]
+    assert opacity_mask_connected(leaf)
+    assert not opacity_mask_connected(_mat_inputs("HMM_HED_PRO_MASTER_SCALP_MAT", ["DiffuseColor"]))
+
+
+def _mat_inputs(root, inputs):
+    m = _mat(root)
+    m.material_inputs = list(inputs)
+    return m
+
+
+def test_bio_material_instance_is_an_instance():
+    """BioMaterialInstanceConstant (the first two games) carries parameters like any instance."""
+    b = PccBuilder()
+    cls = {n: b.add_import("Engine", "Class", n) for n in (
+        "Material", "BioMaterialInstanceConstant", "MaterialExpressionTextureSampleParameter2D", "Texture2D")}
+    net = struct.pack("<i", 0)
+    tex = b.add_export(cls["Texture2D"], "NOR10_Console_Diff", data=net + Props(b).end())
+    default = b.add_export(cls["Texture2D"], "Default_Diff", data=net + Props(b).end())
+    expr = b.add_export(cls["MaterialExpressionTextureSampleParameter2D"], "Diff",
+                        data=net + Props(b).name("ParameterName", "Diffuse_Map").object("Texture", default).end())
+    master = b.add_export(cls["Material"], "NOR10_Console_MM",
+                          data=net + Props(b).array("Expressions", 1, struct.pack("<i", expr)).end())
+    param = Props(b).name("ParameterName", "Diffuse_Map").object("ParameterValue", tex).end()
+    inst = b.add_export(cls["BioMaterialInstanceConstant"], "BioMaterialInstanceConstant",
+                        data=net + Props(b).object("Parent", master).array("TextureParameterValues", 1, param).end(),
+                        number=13)
+    pkg = ME3Package("BIOA_NOR10_01_LAY.pcc", raw_bytes=b.build(version=684, licensee=171))
+    m = parse_material(pkg, pkg.get_export(inst))
+    assert m.root_material == "NOR10_Console_MM"
+    assert m.diffuse_tex.export.object_name == "NOR10_Console_Diff"

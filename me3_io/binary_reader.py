@@ -172,15 +172,27 @@ BULKDATA_COMPRESSED_ZLIB = 0x02
 BULKDATA_COMPRESSED_LZO = 0x10
 BULKDATA_UNUSED = 0x20
 BULKDATA_SEPARATE_DATA = 0x40  # ME3 stores uncompressed/separate in same/TFC? Note: in UE3 0x01 = separate file
+BULKDATA_COMPRESSED_OODLE = 0x1000  # Legendary Edition
 
 
-def decompress_ue3_blocks(raw: bytes) -> bytes:
-    """Decompress UE3 FCompressedChunk block sequence (0x9E2A83C1 header)."""
+def skip_bulk_data(r: BinaryReader) -> None:
+    """Skip an FBulkData: its 16-byte header and, when stored inline, its payload."""
+    flags, _count, size_on_disk, _offset = r.unpack("<iiii")
+    if not (flags & (BULKDATA_UNUSED | BULKDATA_STORE_IN_SEPARATE_FILE)) and size_on_disk > 0:
+        r.skip(size_on_disk)
+
+
+def decompress_ue3_blocks(raw: bytes, oodle: bool = False) -> bytes:
+    """Decompress a UE3 FCompressedChunk block sequence (0x9E2A83C1 header).
+
+    Blocks are zlib, or Oodle for the Legendary Edition (`oodle`)."""
     import zlib
 
     r = BinaryReader(raw)
     sig = r.read_u32()
     if sig != 0x9E2A83C1:
+        if oodle:
+            raise ValueError(f"Invalid compressed chunk signature {sig:#x}")
         # Try raw zlib directly
         return zlib.decompress(raw)
     blk_size = r.read_u32()
@@ -192,6 +204,13 @@ def decompress_ue3_blocks(raw: bytes) -> bytes:
     blks = [r.unpack("<II") for _ in range(num_blks)]
     out = bytearray(sum_u)
     pos = 0
+    if oodle:
+        from .oodle import decompress_into
+
+        for bc, bu in blks:
+            decompress_into(r.read_bytes(bc), out, pos, bu)
+            pos += bu
+        return bytes(out)
     for bc, bu in blks:
         comp = r.read_bytes(bc)
         dec = zlib.decompress(comp)

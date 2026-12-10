@@ -1,4 +1,4 @@
-"""Mass Effect 3 Texture2D parser, TFC streamer, and vectorized NumPy decoders."""
+"""Mass Effect Texture2D parser, TFC streamer, and vectorized NumPy decoders."""
 
 from __future__ import annotations
 
@@ -10,12 +10,15 @@ from typing import List, Optional, Tuple
 import numpy as np
 
 from .asset_resolver import AssetResolver
+from .bc7 import decode_bc7, flip_green_blocks as _flip_green_bc7_blocks
 from .binary_reader import (
     BULKDATA_COMPRESSED_LZO,
+    BULKDATA_COMPRESSED_OODLE,
     BULKDATA_COMPRESSED_ZLIB,
     BULKDATA_STORE_IN_SEPARATE_FILE,
     BULKDATA_UNUSED,
     decompress_ue3_blocks,
+    skip_bulk_data,
 )
 from .package import ExportEntry, ME3Package
 from .properties import parse_export_properties
@@ -45,6 +48,7 @@ def name_suggests_normal_map(name: str) -> bool:
 
 
 _NORMAL_MAP_FORMATS = ("PF_NormalMap_HQ", "PF_BC5", "PF_ATI2", "PF_V8U8")
+_BC5_FORMATS = ("PF_NormalMap_HQ", "PF_BC5", "PF_ATI2")
 
 
 def is_normal_map_format(pixel_format: str, compression_settings: str = "") -> bool:
@@ -248,8 +252,10 @@ def decode_texture_pixels(raw: bytes, width: int, height: int, pixel_format: str
     elif fmt == "PF_DXT5":
         u8 = _decode_bc3(raw, width, height)
         out = u8.astype(np.float32) / 255.0
-    elif fmt in ("PF_NormalMap_HQ", "PF_BC5", "PF_ATI2"):
+    elif fmt in _BC5_FORMATS:
         out = _decode_bc5(raw, width, height)
+    elif fmt == "PF_BC7":
+        out = decode_bc7(raw, width, height).astype(np.float32) / 255.0
     elif fmt == "PF_V8U8":
         arr = np.frombuffer(raw, dtype=np.int8)[: width * height * 2].reshape(height, width, 2).astype(np.float32)
         nx = arr[:, :, 0] / 127.0
@@ -280,7 +286,7 @@ def decode_texture_pixels(raw: bytes, width: int, height: int, pixel_format: str
         return None
 
     # If a DXT1/DXT5 texture is flagged as a normal map (e.g. CompressionSettings=TC_Normalmap), flip green channel DX->GL
-    if is_normal_map and fmt in ("PF_DXT1", "PF_DXT3", "PF_DXT5", "PF_A8R8G8B8", "PF_B8G8R8A8"):
+    if is_normal_map and fmt in ("PF_DXT1", "PF_DXT3", "PF_DXT5", "PF_BC7", "PF_A8R8G8B8", "PF_B8G8R8A8"):
         out[:, :, 1] = 1.0 - out[:, :, 1]
 
     # Flip vertically because UE3 is top-down and Blender images are bottom-up
@@ -297,11 +303,14 @@ def decode_texture_pixels(raw: bytes, width: int, height: int, pixel_format: str
 # ---------------------------------------------------------------------------
 
 _DDS_FOURCC = {"PF_DXT1": b"DXT1", "PF_DXT3": b"DXT3", "PF_DXT5": b"DXT5"}
-_DDS_BLOCK_BYTES = {"PF_DXT1": 8, "PF_DXT3": 16, "PF_DXT5": 16}
+# Formats written with a DX10 header extension: their DXGI_FORMAT (BC5_UNORM, BC7_UNORM)
+_DDS_DXGI = {"PF_NormalMap_HQ": 83, "PF_BC5": 83, "PF_ATI2": 83, "PF_BC7": 98}
+_DDS_BLOCK_BYTES = {"PF_DXT1": 8, "PF_DXT3": 16, "PF_DXT5": 16, "PF_NormalMap_HQ": 16, "PF_BC5": 16, "PF_ATI2": 16, "PF_BC7": 16}
 _DDSD_CAPS, _DDSD_HEIGHT, _DDSD_WIDTH, _DDSD_PITCH = 0x1, 0x2, 0x4, 0x8
 _DDSD_PIXELFORMAT, _DDSD_LINEARSIZE = 0x1000, 0x80000
 _DDPF_ALPHAPIXELS, _DDPF_FOURCC, _DDPF_RGB = 0x1, 0x4, 0x40
 _DDSCAPS_TEXTURE = 0x1000
+_D3D10_RESOURCE_DIMENSION_TEXTURE2D = 3
 
 
 def _dds_header(width: int, height: int, flags: int, pitch_or_linear: int, pixel_format: bytes) -> bytes:
@@ -355,7 +364,37 @@ def _flip_green_bc1_color_blocks(colors: np.ndarray, always_four_color: bool) ->
         colors[swap, 4:8] = idx.astype("<u4").view(np.uint8).reshape(-1, 4)
 
 
+# How a BC4 channel block's 3-bit codes map when both endpoints are inverted and swapped:
+# with endpoint 0 the larger (eight interpolated values), and otherwise (six, then 0 and 255)
+_BC4_FLIP_8 = np.array((1, 0, 7, 6, 5, 4, 3, 2), dtype=np.uint64)
+_BC4_FLIP_6 = np.array((1, 0, 5, 4, 3, 2, 7, 6), dtype=np.uint64)
+
+
+def _flip_bc4_channel_blocks(chan: np.ndarray) -> None:
+    """Invert a BC4 channel (one half of a BC5 block) in place. chan: writable uint8 (N, 8).
+
+    The inverted endpoints are swapped so the block keeps its mode (which the endpoint
+    order selects), and each texel's code is remapped to the same place on the reversed
+    ramp, so every texel becomes 255 minus its old value.
+    """
+    a0 = chan[:, 0].copy()
+    a1 = chan[:, 1].copy()
+    eight = a0 > a1
+    chan[:, 0] = 255 - a1
+    chan[:, 1] = 255 - a0
+    bits = np.zeros(len(chan), dtype=np.uint64)
+    for k in range(6):
+        bits |= chan[:, 2 + k].astype(np.uint64) << np.uint64(8 * k)
+    shifts = (np.arange(16, dtype=np.uint64) * np.uint64(3))[None, :]
+    codes = ((bits[:, None] >> shifts) & np.uint64(7)).astype(np.intp)
+    codes = np.where(eight[:, None], _BC4_FLIP_8[codes], _BC4_FLIP_6[codes])
+    bits = (codes << shifts).sum(axis=1, dtype=np.uint64)
+    for k in range(6):
+        chan[:, 2 + k] = ((bits >> np.uint64(8 * k)) & np.uint64(0xFF)).astype(np.uint8)
+
+
 def _bc_raw_to_dds(raw: bytes, width: int, height: int, pixel_format: str, flip_green: bool) -> Optional[bytes]:
+    """Wrap block-compressed mip data in a DDS file, inverting green in the blocks if asked."""
     bw = max(1, (width + 3) // 4)
     bh = max(1, (height + 3) // 4)
     block = _DDS_BLOCK_BYTES[pixel_format]
@@ -365,10 +404,20 @@ def _bc_raw_to_dds(raw: bytes, width: int, height: int, pixel_format: str, flip_
     data = raw[:size]
     if flip_green:
         blocks = np.frombuffer(data, dtype=np.uint8).reshape(-1, block).copy()
-        _flip_green_bc1_color_blocks(blocks[:, block - 8:], always_four_color=pixel_format != "PF_DXT1")
+        if pixel_format in _BC5_FORMATS:
+            _flip_bc4_channel_blocks(blocks[:, 8:])
+        elif pixel_format == "PF_BC7":
+            _flip_green_bc7_blocks(blocks)
+        else:
+            _flip_green_bc1_color_blocks(blocks[:, block - 8:], always_four_color=pixel_format != "PF_DXT1")
         data = blocks.tobytes()
-    pf = struct.pack("<II4s5I", 32, _DDPF_FOURCC, _DDS_FOURCC[pixel_format], 0, 0, 0, 0, 0)
     flags = _DDSD_CAPS | _DDSD_HEIGHT | _DDSD_WIDTH | _DDSD_PIXELFORMAT | _DDSD_LINEARSIZE
+    dxgi = _DDS_DXGI.get(pixel_format)
+    if dxgi is not None:
+        pf = struct.pack("<II4s5I", 32, _DDPF_FOURCC, b"DX10", 0, 0, 0, 0, 0)
+        dx10 = struct.pack("<5I", dxgi, _D3D10_RESOURCE_DIMENSION_TEXTURE2D, 0, 1, 0)
+        return _dds_header(width, height, flags, size, pf) + dx10 + data
+    pf = struct.pack("<II4s5I", 32, _DDPF_FOURCC, _DDS_FOURCC[pixel_format], 0, 0, 0, 0, 0)
     return _dds_header(width, height, flags, size, pf) + data
 
 
@@ -384,11 +433,14 @@ def rgba_to_dds(rgba_top_down: np.ndarray) -> bytes:
 def encode_mip_as_dds(raw: bytes, width: int, height: int, pixel_format: str, is_normal_map: bool) -> Optional[bytes]:
     """DDS file bytes for one mip, with the same channel conventions as decode_texture_pixels.
 
-    DXT1/3/5 pass through compressed (normal maps get their green channel inverted at
-    block level). Other formats are decoded and stored as uncompressed BGRA.
+    DXT1/3/5, BC5 and BC7 pass through compressed (normal maps get their green channel
+    inverted at block level; BC5 is always a normal map, and Blender rebuilds its blue
+    channel when it reads the file). Other formats are decoded and stored as uncompressed BGRA.
     """
-    if pixel_format in _DDS_FOURCC:
-        return _bc_raw_to_dds(raw, width, height, pixel_format, flip_green=is_normal_map)
+    if pixel_format in _DDS_BLOCK_BYTES:
+        return _bc_raw_to_dds(
+            raw, width, height, pixel_format, flip_green=is_normal_map or pixel_format in _BC5_FORMATS
+        )
     decoded = decode_texture_pixels(raw, width, height, pixel_format, is_normal_map=is_normal_map)
     if decoded is None:
         return None
@@ -410,6 +462,8 @@ def _load_mip_bytes(mip: TextureMip, tfc_name: Optional[str], resolver: Optional
 
     if mip.flags & BULKDATA_COMPRESSED_LZO:
         raise NotImplementedError("LZO-compressed texture data (console builds only)")
+    if mip.flags & BULKDATA_COMPRESSED_OODLE:
+        return decompress_ue3_blocks(raw, oodle=True)
     if mip.flags & BULKDATA_COMPRESSED_ZLIB:
         return decompress_ue3_blocks(raw)
     return raw
@@ -439,6 +493,9 @@ def parse_texture2d(
     is_normal = is_normal_map_format(pixel_format, comp_settings) or name_suggests_normal_map(exp.object_name)
     srgb = bool(props.get("SRGB", True)) and not is_normal
 
+    if pkg.game.number != 3:
+        # UTexture's SourceArt bulk data: serialized (empty when cooked) by the first two games
+        skip_bulk_data(r)
     mip_count = r.read_i32()
     mips: List[TextureMip] = []
     for _ in range(mip_count):

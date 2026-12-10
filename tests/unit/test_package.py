@@ -4,6 +4,8 @@ import struct
 
 import pytest
 
+from me3_io import oodle
+from me3_io.game import LE1, LE2, LE3, ME3, UnsupportedGameError
 from me3_io.package import ME3Package
 from synth import PccBuilder
 
@@ -63,3 +65,65 @@ def test_bad_magic_and_unsupported_compression():
     raw[pos:pos + 4] = struct.pack("<I", 2)  # LZO: never used by ME3 PC
     with pytest.raises(NotImplementedError):
         ME3Package("x.pcc", raw_bytes=bytes(raw))
+
+
+@pytest.mark.parametrize("version, licensee, game", [(684, 194, ME3), (684, 171, LE1), (684, 168, LE2), (685, 205, LE3)])
+def test_game_headers(version, licensee, game):
+    """The header differs per game (only the third has a PackageTypeId); the tables read the same."""
+    b = PccBuilder()
+    cls_mesh = b.add_import("Engine", "Class", "StaticMesh")
+    b.add_export(cls_mesh, "Crate", data=b"\x11" * 8)
+    pkg = ME3Package("BIOA_Test.pcc", raw_bytes=b.build(version=version, licensee=licensee))
+    assert pkg.game is game and (pkg.version, pkg.licensee_version) == (version, licensee)
+    assert [e.class_name for e in pkg.exports] == ["StaticMesh"]
+    assert bytes(pkg.get_export_bytes(pkg.exports[0])) == b"\x11" * 8
+
+
+def test_unsupported_game_is_named():
+    raw = PccBuilder().build(version=491, licensee=1008)
+    with pytest.raises(UnsupportedGameError, match="Mass Effect 1 \\(2007\\)"):
+        ME3Package("BIOA_STA00.SFM", raw_bytes=raw)
+
+
+def test_oodle_package_blocks(monkeypatch):
+    """A Legendary Edition package: compression flag 0x400, blocks handed to the Oodle decoder.
+
+    The game's library can't be shipped with the tests, so zlib stands in for it."""
+    import zlib
+
+    calls = []
+
+    def fake_decompress_into(data, out, offset, size):
+        dec = zlib.decompress(bytes(data))
+        assert len(dec) == size
+        out[offset:offset + size] = dec
+        calls.append(size)
+
+    monkeypatch.setattr(oodle, "is_available", lambda: True)
+    monkeypatch.setattr(oodle, "decompress_into", fake_decompress_into)
+    b = PccBuilder()
+    cls_mesh = b.add_import("Engine", "Class", "StaticMesh")
+    b.add_export(cls_mesh, "Crate", data=bytes(range(256)) * 2000)
+    raw = b.build(compressed=True, block_size=0x40000, version=684, licensee=171, compression_flag=0x400)
+    pkg = ME3Package("BIOA_Test.pcc", raw_bytes=raw)
+    assert pkg.game is LE1 and pkg.compression_flags == 0x400
+    assert bytes(pkg.get_export_bytes(pkg.exports[0])) == bytes(range(256)) * 2000
+    assert len(calls) == 2 and calls[0] == 0x40000  # two 256 KiB blocks
+
+
+def test_oodle_missing_is_explained(monkeypatch, tmp_path):
+    monkeypatch.delenv(oodle.ENV_VAR, raising=False)
+    monkeypatch.setattr(oodle, "_candidates", [])
+    monkeypatch.setattr(oodle, "_decompress", None)
+    assert not oodle.is_available()
+    with pytest.raises(oodle.OodleUnavailableError, match="oo2core_8_win64.dll"):
+        oodle.decompress(b"\0" * 8, 16)
+    # The library is looked for next to the game a package belongs to
+    lib = tmp_path / "Game" / "ME2" / "Binaries" / "Win64" / "oo2core_8_win64.dll"
+    lib.parent.mkdir(parents=True)
+    lib.write_bytes(b"")
+    pcc = tmp_path / "Game" / "ME2" / "BioGame" / "DLC" / "DLC_X" / "CookedPCConsole" / "A.pcc"
+    assert oodle.find_library_near(str(pcc)) == str(lib)
+    # ... and in the other games of the same Legendary Edition folder
+    assert oodle.find_library_near(str(tmp_path / "Game" / "ME1" / "BioGame" / "CookedPCConsole" / "B.pcc")) == str(lib)
+    assert oodle.find_library_near(str(tmp_path / "elsewhere" / "C.pcc")) == ""

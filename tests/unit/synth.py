@@ -79,13 +79,29 @@ class PccBuilder:
         self.exports.append(_Export(class_index, outer, name, number, archetype, flags, data))
         return len(self.exports)
 
-    def build(self, compressed: bool = False, block_size: int = 0x20000) -> bytes:
+    def build(
+        self,
+        compressed: bool = False,
+        block_size: int = 0x20000,
+        version: int = 684,
+        licensee: int = 194,
+        compression_flag: int = 1,
+    ) -> bytes:
+        """`version` / `licensee` pick the game (684/194 Mass Effect 3; the Legendary Edition:
+        684/171, 684/168, 685/205). `compression_flag` is written for a compressed package
+        (1 zlib, 0x400 Oodle); its blocks are zlib either way, so a test of the Oodle path
+        swaps the decoder for zlib."""
+        # Only the third game's header has a PackageTypeId after the package flags
+        has_type_id = licensee in (194, 205)
+
         # Body: name table, import table, export table, export data. Offsets are absolute
         # in the (decompressed) package buffer, which starts with the header.
         def header(name_off: int, imp_off: int, exp_off: int, chunks: List[Tuple[int, int, int, int]]) -> bytes:
-            h = struct.pack("<IHHi", PCC_MAGIC, 684, 194, 0)
+            h = struct.pack("<IHHi", PCC_MAGIC, version, licensee, 0)
             h += fstring("None")
-            h += struct.pack("<II", PKG_STORE_COMPRESSED if compressed else 0, 0)
+            h += struct.pack("<I", PKG_STORE_COMPRESSED if compressed else 0)
+            if has_type_id:
+                h += struct.pack("<I", 0)
             h += struct.pack(
                 "<8i",
                 len(self.names), name_off, len(self.exports), exp_off, len(self.imports), imp_off, 0, 0,
@@ -93,7 +109,7 @@ class PccBuilder:
             h += b"\0" * 12 + b"\0" * 16  # 3 unknown int32s, package GUID
             h += struct.pack("<i", 0)  # generation count
             h += struct.pack("<ii", 0, 0) + b"\0" * 8  # engine, cooker, unknown
-            h += struct.pack("<Ii", 1 if compressed else 0, len(chunks))
+            h += struct.pack("<Ii", compression_flag if compressed else 0, len(chunks))
             for c in chunks:
                 h += struct.pack("<IIII", *c)
             return h
