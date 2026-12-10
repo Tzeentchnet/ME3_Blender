@@ -292,7 +292,7 @@ The `Sockets` property is an array of `SkeletalMeshSocket` exports whose outer i
 
 ### 3.3 `Texture2D` ([`me3_io/texture.py`](../me3_io/texture.py))
 
-Relevant tagged properties: `Format` (`EPixelFormat`), `TextureFileCacheName` (`FName`), `CompressionSettings`, `SRGB`, `SizeX`, `SizeY`.
+Relevant tagged properties: `Format` (`EPixelFormat`), `TextureFileCacheName` (`FName`), `CompressionSettings`, `SRGB`, `SizeX`, `SizeY`, and `AddressX` / `AddressY` (`TA_Wrap` when absent, `TA_Clamp`, `TA_Mirror`: how UVs outside 0-1 sample; `MaterialBuilder._add_tex_node` follows them).
 
 Immediately following properties, `parse_texture2d` reads `int32 mip_count`, followed by `mip_count` mip records:
 
@@ -324,6 +324,10 @@ Immediately following properties, `parse_texture2d` reads `int32 mip_count`, fol
 
 Normal maps are detected when `pixel_format` is in `("PF_NormalMap_HQ", "PF_BC5", "PF_ATI2", "PF_V8U8")`, `"Normalmap"` is in `CompressionSettings`, or `"norm"` is in `exp.object_name.lower()`. For `PF_DXT1`, `PF_DXT3`, `PF_DXT5`, `PF_A8R8G8B8`, and `PF_B8G8R8A8` flagged as normal maps, the green channel is inverted (`1.0 - G`). Finally, all decoded arrays are vertically flipped (`out[::-1, :, :]`) to convert UE3 top-down rows into Blender bottom-up image coordinates.
 
+#### `TextureCube`
+
+A `TextureCube` export holds no pixels itself: `FacePosX`, `FaceNegX`, `FacePosY`, `FaceNegY`, `FacePosZ`, `FaceNegZ` are object references to six square `Texture2D` faces (`CubemapFace0`-`5`). Shaders sample it with a UE world-space direction (Blender's with Y negated), using Direct3D cube addressing: the face is the largest axis, and (s, t) are (-z, -y) on +X, (z, -y) on -X, (x, z) on +Y, (x, -z) on -Y, (x, -y) on +Z and (-x, -y) on -Z, divided by that axis and mapped from -1..1 to 0..1 with t downwards. `cube_to_equirect` resamples the faces into an equirectangular image laid out for Blender's Environment Texture.
+
 #### DDS Output (`parse_texture2d(..., as_dds=True)`, `encode_mip_as_dds`)
 
 The importer doesn't hand Blender decoded pixels. It wraps the chosen mip in a DDS file (128-byte header, single mip, top-down rows) and packs those bytes into the `.blend`:
@@ -354,6 +358,7 @@ Blender's decode of these files matches `decode_texture_pixels` to within 1/255 
      - `bValue` (`int32 != 0`)
      - `bOverride` (`int32 != 0`)
      - `ExpressionGUID` (`16 bytes`).
+- **Compiled shaders (`RefShaderCache-PC-D3D-SM3.upk`)**: the add-on does not read this file, but it is where a stripped graph can be recovered by hand. It is a UE3 package (version 684/194) with UTF-16 names, no name flags and no extra header `int32` after the package flags; its one export, `CacheObject`, holds every compiled material. A material's shader map is found by searching for the `guid` of its `FMaterialResource` (step 3 above). There the layout is: 3 `int32` static-parameter counts, version `684`, licensee `194`, a skip offset, `0` material shaders, then per vertex factory a list of (`FName` shader type, `FGuid` shader id) and the factory's `FName`. After those come the material id, the friendly name (`FString`), the static parameter set, and the uniform expression set. That set holds the pixel vector and scalar expressions, then the 2D, cube, vertex vector and vertex scalar expressions. Each expression is a tree of `FMaterialUniformExpression*` nodes (`VectorParameter`, `ScalarParameter`, `Constant`, `Time`, `FoldedMath`, `Periodic`, `AppendVector`, `Clamp`, `Sine`, `Texture`, ...). Pixel vector *i* is constant register `UniformPixelVector_i`, scalars pack four to a `UniformPixelScalars_i` register, and texture *i* is sampler `Texture2D_i`, the *i*-th `UniformExpressionTextures` entry. Search the cache for a shader's `FGuid` to reach its record: the `FGuid`, an end offset, a frequency byte, the code size (`int32`) and Shader Model 3 bytecode (`ps_3_0` starts `00 03 FF FF`), which Windows' `d3dcompiler_47.dll` (`D3DDisassemble`) turns into assembly. The smoke-card builder was translated this way: `Smoke_Card_static` and `Smoke_Card_new` share one base-pass pixel shader.
 
 ---
 

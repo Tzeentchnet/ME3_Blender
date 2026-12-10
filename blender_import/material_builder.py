@@ -6,6 +6,7 @@ import math
 from typing import Dict, Optional, Tuple
 
 import bpy
+import numpy as np
 
 from ..me3_io.asset_resolver import AssetResolver
 from ..me3_io.diagnostics import note_issue
@@ -16,12 +17,14 @@ from ..me3_io.material import (
     emissive_texture_use,
     fallback_colour_texture,
     flat_material_kind,
+    is_cheap_water,
     is_frame_window,
     is_ld_hardsurfaces,
     is_near_black as _is_near_black,
     is_water,
     opacity_mask_source,
     is_placeholder_texture,
+    is_smoke_card,
     parse_material,
     pick_generic_tint as _pick_generic_tint,
     vector_switched_off as _vector_switched_off,
@@ -29,7 +32,7 @@ from ..me3_io.material import (
 )
 from ..me3_io.package import ExportEntry, ME3Package
 from ..me3_io.properties import parse_export_properties
-from ..me3_io.texture import name_suggests_normal_map, parse_texture2d
+from ..me3_io.texture import CUBE_FACE_PROPS, cube_to_equirect, name_suggests_normal_map, parse_texture2d, rgba_to_dds
 
 from .reuse import DatablockIndex
 
@@ -39,9 +42,11 @@ _TRANSMISSION_VEC_NAMES = ("TMIS_COLOR", "HED_TClr_Vector", "Tmission_Color")
 _TRANSMISSION_SCALAR_NAMES = ("TMis_Scalar", "HED_TMis_Scalar")
 _EMISSIVE_VEC_NAMES = ("Emissive_color", "Emis_Color", "Emissive", "QRN_ARM_ALL_Emis_Colour_Vector")
 _ALPHA_FORMATS = ("PF_DXT5", "PF_DXT3", "PF_A8R8G8B8")
+# Texture2D AddressX / AddressY -> Image Texture extension
+_ADDRESS_EXTENSION = {"TA_Wrap": "REPEAT", "TA_Clamp": "EXTEND", "TA_Mirror": "MIRROR"}
 # Bump when material graphs change: it is part of the reuse key of materials and meshes, so
 # a new import into an older .blend builds the new graphs instead of reusing the old ones.
-MATERIAL_GRAPH_VERSION = 5
+MATERIAL_GRAPH_VERSION = 7
 
 
 def _texture_has_alpha(ref: TextureRef) -> bool:
@@ -191,6 +196,7 @@ class MaterialBuilder:
         # of a shared asset cooked into many sub-levels are built only once.
         self._image_cache: Dict[Tuple[str, bool], Optional[bpy.types.Image]] = {}
         self._mat_cache: Dict[str, bpy.types.Material] = {}
+        self._address_cache: Dict[str, Tuple[str, str]] = {}
         # Datablocks from earlier imports into this file (see reuse.py).
         self._existing_images = DatablockIndex("images")
         self._existing_mats = DatablockIndex("materials")
@@ -247,6 +253,57 @@ class MaterialBuilder:
         self._image_cache[key] = img
         return img
 
+    def get_or_create_cube_image(self, cube_ref: TextureRef) -> Optional[bpy.types.Image]:
+        """A TextureCube as one equirectangular image, for an Environment Texture node.
+
+        Blender has no cube-map node; the six faces are resampled (cube_to_equirect) into one
+        image in the faces' colour space, packed as an uncompressed DDS like other textures.
+        """
+        if not self.import_textures:
+            return None
+        face_size = min(512, self.max_texture_size)
+        key = (cube_ref.pkg.canonical_object_key(cube_ref.export.uindex) + "|equirect", False)
+        if key in self._image_cache:
+            return self._image_cache[key]
+        reuse_key = f"{key[0]}|{face_size}"
+        existing = self._existing_images.get(reuse_key)
+        if existing is not None:
+            self._image_cache[key] = existing
+            return existing
+        name = cube_ref.export.object_name
+        try:
+            props, _ = parse_export_properties(cube_ref.pkg, cube_ref.export)
+            faces, srgb = [], True
+            for prop in CUBE_FACE_PROPS:
+                uid = props.get(prop, 0)
+                res = self.resolver.resolve_object(cube_ref.pkg, uid) if self.resolver else (
+                    (cube_ref.pkg, cube_ref.pkg.get_export(uid)) if isinstance(uid, int) and uid > 0 else None)
+                if res is None or res[1] is None:
+                    raise ValueError(f"cube face {prop} not found")
+                tdata = parse_texture2d(res[0], res[1], resolver=self.resolver, max_size=face_size, decode=True)
+                if tdata.rgba is None:
+                    raise ValueError(f"cube face {prop} did not decode")
+                faces.append(tdata.rgba[::-1])  # decoded bottom-up; the resampler wants row 0 at the top
+                srgb = srgb and tdata.srgb
+            width = min(2048, 4 * faces[0].shape[1])
+            pixels = cube_to_equirect(faces, width)
+        except Exception as ex:
+            note_issue(self.resolver, "cube map", f"{cube_ref.pkg.name}.{name}", ex)
+            self._image_cache[key] = None
+            return None
+        rgba = np.ones((width // 2, width, 4), dtype=np.float32)
+        rgba[:, :, :3] = np.clip(pixels[:, :, :3], 0.0, 1.0)
+        dds = rgba_to_dds(rgba[::-1])  # packed like every other texture, so it survives a save
+        img = bpy.data.images.new(name=f"{name}_equirect", width=1, height=1, alpha=False)
+        img.pack(data=dds, data_len=len(dds))
+        img.source = "FILE"
+        img.filepath_raw = f"//me3_textures/{img.name}.dds"
+        img.colorspace_settings.name = "sRGB" if srgb else "Non-Color"
+        img.alpha_mode = "CHANNEL_PACKED"  # as every imported texture
+        self._existing_images.add(reuse_key, img)
+        self._image_cache[key] = img
+        return img
+
     def _add_tex_node(
         self,
         nodes: bpy.types.NodeTree,
@@ -266,9 +323,46 @@ class MaterialBuilder:
         node.image = img
         node.label = label
         node.location = loc
+        addr_u, addr_v = self._texture_address(ref)
+        if addr_u == addr_v:
+            node.extension = _ADDRESS_EXTENSION.get(addr_u, "REPEAT")
+        elif "TA_Clamp" in (addr_u, addr_v):
+            # One axis clamps, the other repeats (env_smoke_trail): clamp that coordinate.
+            # V is stored flipped (1 - v), which keeps 0..1 as 0..1.
+            if uv_socket is None:
+                tc = nodes.new("ShaderNodeTexCoord")
+                tc.location = (loc[0] - 620, loc[1] - 60)
+                uv_socket = tc.outputs["UV"]
+            sep = nodes.new("ShaderNodeSeparateXYZ")
+            sep.location = (loc[0] - 420, loc[1] - 60)
+            comb = nodes.new("ShaderNodeCombineXYZ")
+            comb.location = (loc[0] - 200, loc[1] - 60)
+            links.new(uv_socket, sep.inputs["Vector"])
+            for axis, mode in (("X", addr_u), ("Y", addr_v)):
+                src = sep.outputs[axis]
+                if mode == "TA_Clamp":
+                    clamp = nodes.new("ShaderNodeClamp")
+                    clamp.location = (loc[0] - 310, loc[1] - (60 if axis == "X" else 200))
+                    links.new(src, clamp.inputs["Value"])
+                    src = clamp.outputs["Result"]
+                links.new(src, comb.inputs[axis])
+            uv_socket = comb.outputs["Vector"]
         if uv_socket is not None:
             links.new(uv_socket, node.inputs["Vector"])
         return node
+
+    def _texture_address(self, ref: TextureRef) -> Tuple[str, str]:
+        """The texture's (AddressX, AddressY): TA_Wrap (the default), TA_Clamp or TA_Mirror."""
+        key = ref.pkg.canonical_object_key(ref.export.uindex)
+        hit = self._address_cache.get(key)
+        if hit is None:
+            try:
+                props, _ = parse_export_properties(ref.pkg, ref.export)
+                hit = (str(props.get("AddressX", "TA_Wrap")), str(props.get("AddressY", "TA_Wrap")))
+            except Exception:
+                hit = ("TA_Wrap", "TA_Wrap")
+            self._address_cache[key] = hit
+        return hit
 
     def _add_normal_chain(
         self,
@@ -330,8 +424,13 @@ class MaterialBuilder:
             else:
                 bsdf.inputs["Emission Color"].default_value = bsdf.inputs["Base Color"].default_value
             bsdf.inputs["Emission Strength"].default_value = 1.0
+            # The colour shows only as emission: a link left on Base Color would let lamps
+            # and light-maps light the surface on top of it.
+            for link in list(bsdf.inputs["Base Color"].links):
+                links.remove(link)
             bsdf.inputs["Base Color"].default_value = (0.0, 0.0, 0.0, 1.0)
             bsdf.inputs["Roughness"].default_value = 1.0
+            bsdf.inputs["Specular IOR Level"].default_value = 0.0
 
         if bm == "BLEND_Masked":
             if alpha_socket is not None:
@@ -1058,6 +1157,280 @@ class MaterialBuilder:
 
         mat.surface_render_method = "BLENDED"
 
+    def _build_cheap_water(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """Thessia's Water_Cheap, translated from its compiled base-pass pixel shader.
+
+        In the game's UV space, with the panners at time 0:
+          N = lerp(lerp(Water_Norm(uv * (50, 100)), Water_Norm(uv * 250), 0.5),
+                   Water_Norm(uv * (100, 300)), Water_Mask.R(uv * (25, 50)))
+          F = (1 - sat(N . V))^3, R = reflect(-V, N), c = CubeMap(R).r
+          diffuse = F * (0.2 * Tint + 20 * c^1.1 * Sun); emissive = diffuse * (0.081, 0.027, 0.032)
+          specular = 3 * Sun at power 1500 (sharp sun glints)
+        The cube map becomes an equirectangular image read along the reflection vector.
+        """
+        tint = _get_vec_ci(mdata, "Tint") or (1.0, 1.0, 1.0, 1.0)
+        sun = _get_vec_ci(mdata, "Sun") or (1.0, 0.725, 0.615, 1.0)
+        bsdf.inputs["Roughness"].default_value = _spec_power_to_roughness(1500.0)
+        bsdf.inputs["IOR"].default_value = 1.33
+        bsdf.inputs["Specular Tint"].default_value = _clamp_rgb(sun, 1.0)
+        bsdf.inputs["Emission Strength"].default_value = 1.0
+
+        tc = nodes.new("ShaderNodeTexCoord")
+        tc.location = (-1900, 300)
+        uv = tc.outputs["UV"]
+
+        def sample(ref, su: float, sv: float, loc, label: str):
+            mp = nodes.new("ShaderNodeMapping")
+            mp.location = (loc[0] - 220, loc[1])
+            mp.inputs["Scale"].default_value = (su, sv, 1.0)
+            mp.inputs["Location"].default_value = (0.0, 1.0 - sv, 0.0)  # V is stored flipped
+            links.new(uv, mp.inputs["Vector"])
+            return self._add_tex_node(nodes, links, ref, loc, label, force_non_color=True, uv_socket=mp.outputs["Vector"])
+
+        norm_ref = _get_tex_ci(mdata, "Water_Norm")
+        n1 = sample(norm_ref, 50.0, 100.0, (-1400, 500), "Water_Norm x(50, 100)")
+        n2 = sample(norm_ref, 250.0, 250.0, (-1400, 240), "Water_Norm x250")
+        n3 = sample(norm_ref, 100.0, 300.0, (-1400, -20), "Water_Norm x(100, 300)")
+        mask = sample(_get_tex_ci(mdata, "Water_Mask"), 25.0, 50.0, (-1400, -280), "Water_Mask x(25, 50)")
+        normal = None
+        if None not in (n1, n2, n3):
+            m12 = _make_mix_rgba(nodes, "MIX", 0.5, (-1120, 380))
+            links.new(n1.outputs["Color"], _mix_rgba_socket(m12, "A"))
+            links.new(n2.outputs["Color"], _mix_rgba_socket(m12, "B"))
+            m123 = _make_mix_rgba(nodes, "MIX", 0.5, (-940, 200))
+            links.new(_mix_rgba_socket(m12, "Result", is_output=True), _mix_rgba_socket(m123, "A"))
+            links.new(n3.outputs["Color"], _mix_rgba_socket(m123, "B"))
+            if mask is not None:
+                sep = nodes.new("ShaderNodeSeparateColor")
+                sep.location = (-1120, -280)
+                links.new(mask.outputs["Color"], sep.inputs["Color"])
+                links.new(sep.outputs["Red"], m123.inputs["Factor"])
+            nmap = nodes.new("ShaderNodeNormalMap")
+            nmap.location = (-760, 200)
+            links.new(_mix_rgba_socket(m123, "Result", is_output=True), nmap.inputs["Color"])
+            links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+            normal = nmap.outputs["Normal"]
+
+        geo = nodes.new("ShaderNodeNewGeometry")
+        geo.location = (-760, -100)
+        if normal is None:
+            normal = geo.outputs["Normal"]
+
+        def vmath(op: str, a, b=None, loc=(0, 0)):
+            node = nodes.new("ShaderNodeVectorMath")
+            node.operation = op
+            node.location = loc
+            links.new(a, node.inputs[0])
+            if b is not None:
+                links.new(b, node.inputs[1])
+            return node
+
+        def math(op: str, a, b=None, loc=(0, 0), clamp: bool = False):
+            node = nodes.new("ShaderNodeMath")
+            node.operation = op
+            node.use_clamp = clamp
+            node.location = loc
+            for i, val in enumerate((a, b)):
+                if val is None:
+                    continue
+                if isinstance(val, (int, float)):
+                    node.inputs[i].default_value = float(val)
+                else:
+                    links.new(val, node.inputs[i])
+            return node.outputs[0]
+
+        # Fresnel F = (1 - sat(N . V))^3; Geometry > Incoming points at the viewer
+        ndv = vmath("DOT_PRODUCT", normal, geo.outputs["Incoming"], (-560, -60)).outputs["Value"]
+        facing = math("SUBTRACT", 1.0, math("MULTIPLY", ndv, 1.0, (-400, -60), clamp=True), (-240, -60), clamp=True)
+        fresnel = math("POWER", facing, 3.0, (-80, -60))
+
+        # Sky term: 0.2 * Tint + 20 * CubeMap(R).r^1.1 * Sun
+        colour = None
+        cube_ref = next(iter(mdata.cube_textures.values()), None)
+        cube_img = self.get_or_create_cube_image(cube_ref) if cube_ref is not None else None
+        if cube_img is not None:
+            back = vmath("SCALE", geo.outputs["Incoming"], None, (-560, -300))
+            back.inputs["Scale"].default_value = -1.0
+            refl = vmath("REFLECT", back.outputs["Vector"], normal, (-400, -300))
+            env = nodes.new("ShaderNodeTexEnvironment")
+            env.image = cube_img
+            env.label = cube_ref.export.object_name
+            env.location = (-240, -300)
+            links.new(refl.outputs["Vector"], env.inputs["Vector"])
+            sep_env = nodes.new("ShaderNodeSeparateColor")
+            sep_env.location = (40, -300)
+            links.new(env.outputs["Color"], sep_env.inputs["Color"])
+            sky = math("POWER", sep_env.outputs["Red"], 1.1, (200, -300))
+            sky = math("MULTIPLY", sky, 20.0, (360, -300))
+            sun_mul = _make_mix_rgba(nodes, "MULTIPLY", 1.0, (520, -300))
+            links.new(sky, _mix_rgba_socket(sun_mul, "A"))
+            _mix_rgba_socket(sun_mul, "B").default_value = _clamp_rgb(sun, 4.0)
+            add_tint = _make_mix_rgba(nodes, "ADD", 1.0, (680, -240))
+            _mix_rgba_socket(add_tint, "A").default_value = tuple(0.2 * c for c in _clamp_rgb(tint, 4.0)[:3]) + (1.0,)
+            links.new(_mix_rgba_socket(sun_mul, "Result", is_output=True), _mix_rgba_socket(add_tint, "B"))
+            colour = _mix_rgba_socket(add_tint, "Result", is_output=True)
+        f_mul = _make_mix_rgba(nodes, "MULTIPLY", 1.0, (860, -120))
+        links.new(fresnel, _mix_rgba_socket(f_mul, "A"))
+        if colour is not None:
+            links.new(colour, _mix_rgba_socket(f_mul, "B"))
+        else:
+            _mix_rgba_socket(f_mul, "B").default_value = tuple(0.2 * c for c in _clamp_rgb(tint, 4.0)[:3]) + (1.0,)
+        diffuse = _mix_rgba_socket(f_mul, "Result", is_output=True)
+        links.new(diffuse, bsdf.inputs["Base Color"])
+        glow = _make_multiply_tint(nodes, links, diffuse, (0.081, 0.027, 0.032, 1.0), (1040, -200))
+        links.new(glow, bsdf.inputs["Emission Color"])
+
+    def _build_smoke_card(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """Smoke_Card_static / Smoke_Card_new, translated from the masters' compiled pixel shader.
+
+        Both masters share one shader (RefShaderCache). In the game's UV space (v runs down the
+        card), with p(k) = frac(T * k), p'(k) = frac((T + 50) * k) and T = Offset_Time:
+          trail = env_smoke_trail, g = Gradient_Clamped.R at uv
+          A = (trail.R(1.8u - 0.4, v + p(.01)) + trail.G(1.8u - 0.4, v + p'(.01))) * sat(Thickness) * Thickness
+          B = trail.G(u, v + p(.005)) + trail.G(u, v + p'(.01))
+          alpha = sat(lerp(B, A, g)) * sat(2v)
+          detail = lerp(Smoke_Fractal(2 Tile uv + (0, p(.01))), Smoke_Tile.R((3, 4) Tile uv + (0, p(.05))), g)
+          emission = lerp(Color_1, Color_2, v) * detail * ((1 - g)^10 + sat(max(0.06, 3u - 1)))
+        The panners stand still at time 0 (T = Offset_Time); height fog is not reproduced.
+        """
+        tile_u = _get_scalar_ci(mdata, "Tile_U", default=1.0)
+        tile_v = _get_scalar_ci(mdata, "Tile_V", default=1.0)
+        thick = _get_scalar_ci(mdata, "Thickness", default=2.0)
+        t0 = _get_scalar_ci(mdata, "Offset_Time", default=0.0)
+
+        def pan(k: float, phase: float = 0.0) -> float:
+            return ((t0 + phase) * k) % 1.0
+
+        bsdf.inputs["Base Color"].default_value = (0.0, 0.0, 0.0, 1.0)
+        bsdf.inputs["Roughness"].default_value = 1.0
+        bsdf.inputs["Specular IOR Level"].default_value = 0.0
+        bsdf.inputs["Emission Strength"].default_value = 1.0
+
+        tc = nodes.new("ShaderNodeTexCoord")
+        tc.location = (-1700, 0)
+        uv_out = tc.outputs["UV"]
+        sep_uv = nodes.new("ShaderNodeSeparateXYZ")
+        sep_uv.location = (-1500, -700)
+        links.new(uv_out, sep_uv.inputs["Vector"])
+
+        def math(op: str, a, b=None, loc=(0, 0), clamp: bool = False):
+            node = nodes.new("ShaderNodeMath")
+            node.operation = op
+            node.use_clamp = clamp
+            node.location = loc
+            for i, val in enumerate((a, b)):
+                if val is None:
+                    continue
+                if isinstance(val, (int, float)):
+                    node.inputs[i].default_value = float(val)
+                else:
+                    links.new(val, node.inputs[i])
+            return node.outputs[0]
+
+        # The importer stores V flipped (1 - v): the game's v is 1 - V
+        v_game = math("SUBTRACT", 1.0, sep_uv.outputs["Y"], (-1300, -760))
+
+        def sample(ref: Optional[TextureRef], su: float, ou: float, sv: float, ov: float, loc, label: str):
+            """Image Texture read at the game's (su * u + ou, sv * v + ov)."""
+            if ref is None:
+                return None
+            vec = uv_out
+            if (su, ou, sv, ov) != (1.0, 0.0, 1.0, 0.0):
+                mp = nodes.new("ShaderNodeMapping")
+                mp.location = (loc[0] - 220, loc[1])
+                mp.inputs["Scale"].default_value = (su, sv, 1.0)
+                mp.inputs["Location"].default_value = (ou, 1.0 - sv - ov, 0.0)
+                links.new(uv_out, mp.inputs["Vector"])
+                vec = mp.outputs["Vector"]
+            return self._add_tex_node(nodes, links, ref, loc, label, uv_socket=vec)
+
+        def channel(node, name: str, loc):
+            sep = nodes.new("ShaderNodeSeparateColor")
+            sep.location = loc
+            links.new(node.outputs["Color"], sep.inputs["Color"])
+            return sep.outputs[name]
+
+        trail_ref = _get_tex_ci(mdata, "env_smoke_trail")
+        grad_ref = _get_tex_ci(mdata, "Gradient_Clamped")
+        frac_ref = _get_tex_ci(mdata, "Smoke_Fractal")
+        tile_ref = _get_tex_ci(mdata, "Smoke_Tile")
+
+        grad = sample(grad_ref, 1.0, 0.0, 1.0, 0.0, (-1100, -300), "Gradient_Clamped")
+        g = channel(grad, "Red", (-820, -300)) if grad is not None else None
+
+        # Opacity
+        trail_a = sample(trail_ref, 1.8, -0.4, 1.0, pan(0.01), (-1100, 900), "env_smoke_trail (narrow)")
+        trail_b = sample(trail_ref, 1.8, -0.4, 1.0, pan(0.01, 50.0), (-1100, 640), "env_smoke_trail (narrow 2)")
+        trail_c = sample(trail_ref, 1.0, 0.0, 1.0, pan(0.005), (-1100, 380), "env_smoke_trail (wide)")
+        trail_d = sample(trail_ref, 1.0, 0.0, 1.0, pan(0.01, 50.0), (-1100, 120), "env_smoke_trail (wide 2)")
+        alpha_sock = None
+        if None not in (trail_a, trail_b, trail_c, trail_d):
+            a_sum = math("ADD", channel(trail_a, "Red", (-820, 900)), channel(trail_b, "Green", (-820, 640)), (-620, 800))
+            a_val = math("MULTIPLY", a_sum, max(0.0, min(1.0, thick)) * thick, (-440, 800))
+            b_val = math("ADD", channel(trail_c, "Green", (-820, 380)), channel(trail_d, "Green", (-820, 120)), (-620, 300))
+            if g is not None:
+                mix = nodes.new("ShaderNodeMix")
+                mix.data_type = "FLOAT"
+                mix.clamp_factor = False
+                mix.location = (-260, 600)
+                links.new(g, mix.inputs["Factor"])
+                links.new(b_val, mix.inputs["A"])
+                links.new(a_val, mix.inputs["B"])
+                body = mix.outputs["Result"]
+            else:
+                body = a_val
+            body = math("MULTIPLY", body, 1.0, (-80, 600), clamp=True)  # saturate
+            top_fade = math("MULTIPLY", v_game, 2.0, (-260, 420), clamp=True)
+            alpha_sock = math("MULTIPLY", body, top_fade, (100, 520))
+
+        # Colour
+        col_1 = _get_vec_ci(mdata, "Color_1") or (0.302, 0.184, 0.064, 1.0)
+        col_2 = _get_vec_ci(mdata, "Color_2") or (0.867, 0.354, 0.114, 1.0)
+        ramp = _make_mix_rgba(nodes, "MIX", 0.0, (-260, -760))
+        links.new(v_game, ramp.inputs["Factor"])
+        _mix_rgba_socket(ramp, "A").default_value = _clamp_rgb(col_1, 4.0)
+        _mix_rgba_socket(ramp, "B").default_value = _clamp_rgb(col_2, 4.0)
+        colour = _mix_rgba_socket(ramp, "Result", is_output=True)
+
+        fractal = sample(frac_ref, 2.0 * tile_u, 0.0, 2.0 * tile_v, pan(0.01), (-1100, -560), "Smoke_Fractal")
+        tile = sample(tile_ref, 3.0 * tile_u, 0.0, 4.0 * tile_v, pan(0.05), (-1100, -820), "Smoke_Tile")
+        detail = fractal.outputs["Color"] if fractal is not None else None
+        if tile is not None:
+            tile_r = channel(tile, "Red", (-820, -820))
+            if detail is not None and g is not None:
+                d_mix = _make_mix_rgba(nodes, "MIX", 0.0, (-620, -600))
+                links.new(g, d_mix.inputs["Factor"])
+                links.new(detail, _mix_rgba_socket(d_mix, "A"))
+                links.new(tile_r, _mix_rgba_socket(d_mix, "B"))
+                detail = _mix_rgba_socket(d_mix, "Result", is_output=True)
+            elif detail is None:
+                detail = tile_r
+        if detail is not None:
+            d_mul = _make_mix_rgba(nodes, "MULTIPLY", 1.0, (-80, -700))
+            links.new(colour, _mix_rgba_socket(d_mul, "A"))
+            links.new(detail, _mix_rgba_socket(d_mul, "B"))
+            colour = _mix_rgba_socket(d_mul, "Result", is_output=True)
+
+        # Brightness: (1 - g)^10 lights the base, 3u - 1 one side of the card
+        side = math("MULTIPLY_ADD", sep_uv.outputs["X"], 3.0, (-1300, -1000))
+        side.node.inputs[2].default_value = -1.0
+        side = math("MAXIMUM", side, 0.06, (-1120, -1000), clamp=True)
+        glow = side
+        if g is not None:
+            base = math("SUBTRACT", 1.0, g, (-620, -1000), clamp=True)
+            base = math("POWER", base, 10.0, (-440, -1000))
+            glow = math("ADD", base, side, (-260, -1000))
+        g_mul = _make_mix_rgba(nodes, "MULTIPLY", 1.0, (100, -760))
+        links.new(colour, _mix_rgba_socket(g_mul, "A"))
+        links.new(glow, _mix_rgba_socket(g_mul, "B"))
+        links.new(_mix_rgba_socket(g_mul, "Result", is_output=True), bsdf.inputs["Emission Color"])
+
+        if alpha_sock is not None:
+            links.new(alpha_sock, bsdf.inputs["Alpha"])
+        else:
+            bsdf.inputs["Alpha"].default_value = 0.25
+        mat.surface_render_method = "BLENDED"
+
     # ----- shared character helpers -----
 
     def _add_spec_power_map(self, nodes, links, mdata: MaterialData, bsdf) -> None:
@@ -1215,6 +1588,8 @@ class MaterialBuilder:
             return mat
 
         mat.use_backface_culling = not mdata.two_sided
+        if mdata.unlit:
+            mat["me3_unlit"] = True  # MLM_Unlit: no light reaches it, baked or not
 
         root = mdata.root_material.lower()
         vol_kind = volumetric_kind(mdata)
@@ -1232,6 +1607,10 @@ class MaterialBuilder:
             self._build_placeable(mat, mdata, nodes, links, bsdf, out_node)
         elif is_ld_hardsurfaces(mdata):
             self._build_ld_hardsurfaces(mat, mdata, nodes, links, bsdf, out_node)
+        elif is_cheap_water(mdata):
+            self._build_cheap_water(mat, mdata, nodes, links, bsdf, out_node)
+        elif is_smoke_card(mdata):
+            self._build_smoke_card(mat, mdata, nodes, links, bsdf, out_node)
         elif is_water(mdata):
             self._build_water(mat, mdata, nodes, links, bsdf, out_node)
         elif is_frame_window(mdata):

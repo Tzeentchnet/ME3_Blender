@@ -208,7 +208,25 @@ def run_blender_tests() -> None:
         imgs = [n.image.name for n in shield.node_tree.nodes if n.type == "TEX_IMAGE"]
         assert len(imgs) == 1 and imgs[0].startswith("water_caustic_01"), imgs
         assert any(n.type == "EMISSION" and n.inputs["Color"].links for n in shield.node_tree.nodes)
-    print("[PASS] Packed-sheet materials: LD_Hardsurfaces masks tinted, FrameWindow facade, flat screen/light, water, foliage mask, gunship, force shield")
+        # Smoke cards (Smoke_Card_static): an unlit see-through plume, not an opaque brown sheet
+        smoke = _shuttle_mat("Smoke_Thessia", cat)
+        sb = smoke.node_tree.nodes["Principled BSDF"]
+        assert smoke.get("me3_unlit") and smoke.surface_render_method == "BLENDED"
+        assert not sb.inputs["Base Color"].links and sb.inputs["Emission Color"].links and sb.inputs["Alpha"].links
+        smoke_tex = [n for n in smoke.node_tree.nodes if n.type == "TEX_IMAGE"]
+        trail = [n for n in smoke_tex if n.image.name.startswith("env_smoke_trail")]
+        # env_smoke_trail clamps U only (AddressX = TA_Clamp): its coordinate is clamped by hand
+        assert len(trail) == 4 and all(n.inputs["Vector"].links[0].from_node.type == "COMBXYZ" for n in trail)
+        assert next(n for n in smoke_tex if n.image.name.startswith("Gradient_Clamped")).extension == "EXTEND"
+        # Tree trunks: the normal map is named ..._NormDreamTree01_Diff; its V8U8 format keeps it out of the colour slot
+        trunk = _shuttle_mat("Trunk", bridge).node_tree.nodes["Principled BSDF"]
+        assert _src(trunk.inputs["Base Color"]).image.name.startswith("DreamTree01_DiffDreamTree01_Diff")
+        # Water_Cheap (opaque, reflection-only): Fresnel-weighted cube-map reflection, not flat white
+        wc = _shuttle_mat("Water_Cheap", resolver.get_package("BioA_Cat002"))
+        env = next(n for n in wc.node_tree.nodes if n.type == "TEX_ENVIRONMENT")
+        assert env.image.name.startswith("thessia_map_Tex_equirect") and env.image.packed_file and env.inputs["Vector"].links
+        assert wc.node_tree.nodes["Principled BSDF"].inputs["Base Color"].links
+    print("[PASS] Packed-sheet materials: LD_Hardsurfaces masks tinted, FrameWindow facade, flat screen/light, water, foliage mask, gunship, force shield, smoke card, tree trunk, cheap water")
 
     # 3b. Character materials: hair/lash/eye/visor families, skin transmission is not a tint,
     # spec-map emissive masks use one channel, and alpha is a packed channel
@@ -568,6 +586,7 @@ def run_blender_tests() -> None:
     for o in vert_lit:
         _check_vertex_data(o, "me3_lightmap")
     lm_variant_count = sum(1 for m in bpy.data.materials if m.get("me3_lightmap_base"))
+    assert not any(m.get("me3_unlit") for m in bpy.data.materials if m.get("me3_lightmap_base")), "unlit material given baked light"
     print(f"[PASS] Baked lighting BioA_Nor_200: {len(vert_lit)} vertex + {len(tex_lit)} texture light-mapped, "
           f"{lm_variant_count} material variants, {len(baked_lights)} baked lights light-linked")
 

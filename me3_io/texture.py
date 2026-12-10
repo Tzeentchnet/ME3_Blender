@@ -44,6 +44,18 @@ def name_suggests_normal_map(name: str) -> bool:
     return any(t in _NORMAL_TOKENS for t in toks) or toks[-1] == "n"
 
 
+_NORMAL_MAP_FORMATS = ("PF_NormalMap_HQ", "PF_BC5", "PF_ATI2", "PF_V8U8")
+
+
+def is_normal_map_format(pixel_format: str, compression_settings: str = "") -> bool:
+    """True when a texture's own format or compression marks it as a normal map.
+
+    That outranks its name: DreamTree01_NormDreamTree01_Diff (Thessia's tree trunks) is a
+    PF_V8U8 / TC_NormalmapUncompressed normal map whose name ends in Diff.
+    """
+    return pixel_format in _NORMAL_MAP_FORMATS or "Normalmap" in compression_settings
+
+
 def name_suggests_distortion(name: str) -> bool:
     """True for UV-offset textures like distort_06 or Refract_Noise: they warp another
     texture's coordinates and are never a colour themselves."""
@@ -424,11 +436,7 @@ def parse_texture2d(
     tfc_name = str(tfc_prop) if tfc_prop is not None and str(tfc_prop) != "None" else None
 
     comp_settings = str(props.get("CompressionSettings", ""))
-    is_normal = (
-        pixel_format in ("PF_NormalMap_HQ", "PF_BC5", "PF_ATI2", "PF_V8U8")
-        or "Normalmap" in comp_settings
-        or name_suggests_normal_map(exp.object_name)
-    )
+    is_normal = is_normal_map_format(pixel_format, comp_settings) or name_suggests_normal_map(exp.object_name)
     srgb = bool(props.get("SRGB", True)) and not is_normal
 
     mip_count = r.read_i32()
@@ -488,3 +496,44 @@ def parse_texture2d(
         rgba=rgba,
         dds=dds,
     )
+
+
+# TextureCube face properties, in D3D face order (+X, -X, +Y, -Y, +Z, -Z)
+CUBE_FACE_PROPS = ("FacePosX", "FaceNegX", "FacePosY", "FaceNegY", "FacePosZ", "FaceNegZ")
+
+
+def cube_to_equirect(faces: List[np.ndarray], width: int = 512) -> np.ndarray:
+    """Resample a UE3 cube map into an equirectangular image for Blender's Environment Texture.
+
+    faces: the six faces in CUBE_FACE_PROPS order, each (h, w, C) with row 0 at the top.
+    Returns (width // 2, width, C) with row 0 at the bottom (Blender's pixel order), laid out
+    the way Blender maps a Blender-space direction onto an equirectangular image. Shaders
+    sample the cube with UE world directions, which are Blender's with Y negated; the face
+    and its (s, t) follow Direct3D's cube addressing.
+    """
+    height = width // 2
+    u = (np.arange(width) + 0.5) / width
+    v = (np.arange(height) + 0.5) / height
+    uu, vv = np.meshgrid(u, v)
+    theta = (0.5 - uu) * 2.0 * np.pi
+    elev = (vv - 0.5) * np.pi
+    rx = np.cos(elev) * np.cos(theta)
+    ry = -np.cos(elev) * np.sin(theta)  # Blender Y -> UE Y
+    rz = np.sin(elev)
+    ax, ay, az = np.abs(rx), np.abs(ry), np.abs(rz)
+    face = np.where(
+        (ax >= ay) & (ax >= az),
+        np.where(rx > 0, 0, 1),
+        np.where(ay >= az, np.where(ry > 0, 2, 3), np.where(rz > 0, 4, 5)),
+    )
+    major = np.choose(face, [ax, ax, ay, ay, az, az])
+    sc = np.choose(face, [-rz, rz, rx, rx, rx, -rx])
+    tc = np.choose(face, [-ry, -ry, rz, -rz, -ry, -ry])
+    s = (sc / major + 1.0) * 0.5
+    t = (tc / major + 1.0) * 0.5
+    out = np.zeros((height, width, faces[0].shape[2]), dtype=np.float32)
+    for i, img in enumerate(faces):
+        m = face == i
+        h, w = img.shape[:2]
+        out[m] = img[np.clip((t[m] * h).astype(int), 0, h - 1), np.clip((s[m] * w).astype(int), 0, w - 1)]
+    return out

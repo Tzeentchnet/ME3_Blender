@@ -120,8 +120,8 @@ class LightMapBuilder:
 
         for slot in obj.material_slots:
             base = slot.material
-            if base is None:
-                continue
+            if base is None or base.get("me3_unlit"):
+                continue  # unlit materials ignore light, baked or not
             variant = self._variant(base, *variant_args)
             slot.link = "OBJECT"
             slot.material = variant
@@ -208,6 +208,27 @@ class LightMapBuilder:
         group.node_tree = self._baked_light_group()
         group.location = (bsdf.location.x + 100, bsdf.location.y - 450)
         base_src = _socket_source(nt, bsdf.inputs["Base Color"])
+        alpha_in = bsdf.inputs["Alpha"]
+        alpha_src = _socket_source(nt, alpha_in)
+        if alpha_src is not None or alpha_in.default_value < 1.0:
+            # Alpha fades only the BSDF; the added light must fade with it, or see-through
+            # parts of the surface glow (translucent smoke, masked cut-outs).
+            fade = nodes.new("ShaderNodeMix")
+            fade.data_type = "RGBA"
+            fade.blend_type = "MULTIPLY"
+            fade.inputs["Factor"].default_value = 1.0
+            fade.location = (group.location.x - 220, group.location.y)
+            fade_a = next(s for s in fade.inputs if s.name == "A" and s.type == "RGBA")
+            fade_b = next(s for s in fade.inputs if s.name == "B" and s.type == "RGBA")
+            if base_src is not None:
+                links.new(base_src, fade_a)
+            else:
+                fade_a.default_value = bsdf.inputs["Base Color"].default_value
+            if alpha_src is not None:
+                links.new(alpha_src, fade_b)
+            else:
+                fade_b.default_value = (alpha_in.default_value,) * 3 + (1.0,)
+            base_src = next(s for s in fade.outputs if s.name == "Result" and s.type == "RGBA")
         if base_src is not None:
             links.new(base_src, group.inputs["Base Color"])
         else:

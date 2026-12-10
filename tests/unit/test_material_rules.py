@@ -11,9 +11,11 @@ from me3_io.material import (
     emissive_texture_use,
     fallback_colour_texture,
     flat_material_kind,
+    is_cheap_water,
     is_frame_window,
     is_ld_hardsurfaces,
     is_placeholder_texture,
+    is_smoke_card,
     is_water,
     opacity_mask_source,
     pick_generic_tint,
@@ -172,6 +174,40 @@ def test_is_water():
     assert is_water(water)
     assert not is_water(_mat("Water_Opaque_Floor"))  # opaque: an ordinary surface
     assert not is_water(_mat("Glass_MM"))
+
+
+def test_is_cheap_water():
+    water = _mat("Water_Cheap", textures=("MaterialExpressionTextureSampleParameterNormal_20", "Water_Norm", "Water_Mask"))
+    assert is_cheap_water(water)
+    pool = _mat("Water_Cheap", textures=("Ground_Sand02_Norm", "Water_Mask", "PoolBottom_Diff"))
+    assert not is_cheap_water(pool)  # other levels' Water_Cheap is a pool master
+    water.blend_mode = "BLEND_Translucent"
+    assert not is_cheap_water(water)
+
+
+def test_normal_map_format_outranks_name(monkeypatch):
+    import me3_io.material as material
+
+    # DreamTree01_NormDreamTree01_Diff: named like a diffuse, stored as a V8U8 normal map
+    norm = _tex("DreamTree01_NormDreamTree01_Diff", "DreamTree01_NormDreamTree01_Diff", 1578)
+    diff = _tex("DreamTree01_DiffDreamTree01_Diff", "DreamTree01_DiffDreamTree01_Diff", 1577)
+    monkeypatch.setattr(material, "_texture_is_normal_map", lambda ref: ref is norm)
+    m = _mat("Trunk")
+    for ref in (norm, diff):
+        material._assign_slot(m, material._classify_texture_slot(ref.param_name, ref.export.object_name), ref)
+    assert m.normal_tex is norm and m.diffuse_tex is diff
+    # The colour fallback skips it too, even listed first and not in the normal slot
+    m.referenced_textures = [norm, diff]
+    m.diffuse_tex = m.normal_tex = None
+    assert fallback_colour_texture(m) is diff
+
+
+def test_is_smoke_card():
+    # Both masters compile to the same shader; their instances resolve to them as root
+    assert is_smoke_card(_mat("Smoke_Card_static"))
+    assert is_smoke_card(_mat("Smoke_Card_new"))
+    assert not is_smoke_card(_mat("Smoke_Sprite"))  # particle sprites are not cards
+    assert not is_smoke_card(_mat("Wispy_Smoke"))
 
 
 def _tex(param, tex, uindex, pkg="P"):

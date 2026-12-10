@@ -10,7 +10,7 @@ from .binary_reader import BinaryReader
 from .package import ExportEntry, ME3Package
 from .diagnostics import note_issue
 from .properties import PropertyCollection, parse_export_properties
-from .texture import name_suggests_distortion, name_suggests_normal_map, name_tokens
+from .texture import is_normal_map_format, name_suggests_distortion, name_suggests_normal_map, name_tokens
 
 
 @dataclass(slots=True)
@@ -41,6 +41,9 @@ class MaterialData:
     referenced_textures: List[TextureRef] = field(default_factory=list)
     # Cube-map sample parameters (names) on the root material; cubes never fill a 2D slot.
     cube_params: List[str] = field(default_factory=list)
+    # TextureCube objects the compiled material samples, by object name (from
+    # FMaterialResource.UniformExpressionTextures); 2D slots never take them.
+    cube_textures: Dict[str, TextureRef] = field(default_factory=dict)
     # Root material inputs that have something connected (DiffuseColor, EmissiveColor, ...).
     # Cooking strips the expressions behind them, but the inputs stay listed.
     material_inputs: List[str] = field(default_factory=list)
@@ -211,6 +214,34 @@ def is_water(mdata: MaterialData) -> bool:
     return "water" in mdata.root_material.lower() and mdata.blend_mode in ("BLEND_Translucent", "BLEND_AlphaComposite")
 
 
+_SMOKE_CARD_ROOTS = ("smoke_card_static", "smoke_card_new")
+
+
+def is_smoke_card(mdata: MaterialData) -> bool:
+    """Smoke_Card_static / Smoke_Card_new: unlit, translucent smoke plumes on bent static cards.
+
+    Both masters compile to the same pixel shader (Thessia's burning skyline, Earth, Citadel,
+    Tuchanka), rebuilt node for node by MaterialBuilder._build_smoke_card.
+    """
+    return mdata.root_material.lower() in _SMOKE_CARD_ROOTS
+
+
+def is_cheap_water(mdata: MaterialData) -> bool:
+    """Thessia's opaque Water_Cheap: reflection-only water (Water_Norm, Water_Mask, a cube map).
+
+    Its colour comes entirely from the stripped graph (MaterialBuilder._build_cheap_water has the
+    compiled shader's maths). Other levels' Water_Cheap is a different pool master with a
+    PoolBottom_Diff texture, so the texture set is checked as well as the name.
+    """
+    names = {k.lower() for k in mdata.all_textures} | {r.export.object_name.lower() for r in mdata.referenced_textures}
+    return (
+        mdata.root_material.lower() == "water_cheap"
+        and mdata.blend_mode == "BLEND_Opaque"
+        and {"water_norm", "water_mask"} <= names
+        and not any("diff" in n for n in names)
+    )
+
+
 def is_frame_window(mdata: MaterialData) -> bool:
     """FrameWindow_Mat (Thessia facades): a packed facade sheet with lit windows ('lightson')."""
     return mdata.root_material.lower() == "framewindow_mat" or "lightson" in {k.lower() for k in mdata.vectors}
@@ -273,6 +304,8 @@ def fallback_colour_texture(mdata: MaterialData) -> Optional[TextureRef]:
         name = ref.export.object_name
         if _ref_key(ref) in used or name_suggests_normal_map(name) or name_suggests_distortion(name):
             continue
+        if _texture_is_normal_map(ref):
+            continue
         return ref
     return None
 
@@ -330,9 +363,20 @@ def _is_secondary_param(param_name: str) -> bool:
     return p.startswith(("ice_", "detail_", "det_", "overlay_", "snow_"))
 
 
+def _texture_is_normal_map(ref: TextureRef) -> bool:
+    """The texture's own Format / CompressionSettings say normal map (see is_normal_map_format)."""
+    try:
+        props, _ = parse_export_properties(ref.pkg, ref.export)
+    except Exception:
+        return False
+    return is_normal_map_format(str(props.get("Format", "")), str(props.get("CompressionSettings", "")))
+
+
 def _assign_slot(mat: MaterialData, slot: str, ref: TextureRef) -> None:
     if is_placeholder_texture(ref.export.object_name):
         return
+    if slot in ("diffuse", "specular", "emissive", "opacity") and _texture_is_normal_map(ref):
+        slot = "normal"  # the format outranks the name (DreamTree01_NormDreamTree01_Diff)
     if slot == "diffuse":
         if mat.diffuse_tex is None or (_is_secondary_param(mat.diffuse_tex.param_name) and not _is_secondary_param(ref.param_name)):
             mat.diffuse_tex = ref
@@ -402,17 +446,26 @@ def _parse_fmaterial_binary(
     return tex_uids, switches
 
 
+def _resolve_texture(
+    pkg: ME3Package,
+    tex_uid: int,
+    resolver: Optional[AssetResolver],
+    class_name: str,
+) -> Optional[Tuple[ME3Package, ExportEntry]]:
+    if not isinstance(tex_uid, int) or tex_uid == 0:
+        return None
+    t_res = resolver.resolve_object(pkg, tex_uid) if resolver else ((pkg, pkg.get_export(tex_uid)) if tex_uid > 0 else None)
+    if t_res is None or t_res[1] is None or t_res[1].class_name != class_name:
+        return None
+    return t_res
+
+
 def _resolve_tex2d(
     pkg: ME3Package,
     tex_uid: int,
     resolver: Optional[AssetResolver],
 ) -> Optional[Tuple[ME3Package, ExportEntry]]:
-    if not isinstance(tex_uid, int) or tex_uid == 0:
-        return None
-    t_res = resolver.resolve_object(pkg, tex_uid) if resolver else ((pkg, pkg.get_export(tex_uid)) if tex_uid > 0 else None)
-    if t_res is None or t_res[1] is None or t_res[1].class_name != "Texture2D":
-        return None
-    return t_res
+    return _resolve_texture(pkg, tex_uid, resolver, "Texture2D")
 
 
 def _append_referenced_texture(mat: MaterialData, ref: TextureRef) -> None:
@@ -607,6 +660,9 @@ def _gather_material_recursive(
         for tex_uid in tex_uids:
             t_res = _resolve_tex2d(pkg, tex_uid, resolver)
             if t_res is None:
+                c_res = _resolve_texture(pkg, tex_uid, resolver, "TextureCube")
+                if c_res is not None:
+                    mat.cube_textures.setdefault(c_res[1].object_name, TextureRef(c_res[1].object_name, c_res[0], c_res[1]))
                 continue
             tpkg, texp = t_res
             ref = TextureRef(param_name=texp.object_name, pkg=tpkg, export=texp)

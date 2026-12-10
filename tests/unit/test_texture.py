@@ -6,6 +6,8 @@ import numpy as np
 import pytest
 
 from me3_io.texture import (
+    cube_to_equirect,
+    is_normal_map_format,
     _bc_raw_to_dds,
     decode_texture_pixels,
     encode_mip_as_dds,
@@ -125,3 +127,39 @@ def test_dds_headers():
     _, _, h, w, pitch = struct.unpack_from("<5I", dds, 4)
     assert (h, w, pitch) == (2, 3, 12)
     assert dds[128:132] == bytes([0, 128, 255, 255])  # BGRA
+
+
+def test_is_normal_map_format():
+    assert is_normal_map_format("PF_V8U8", "TC_NormalmapUncompressed")
+    assert is_normal_map_format("PF_BC5")
+    assert is_normal_map_format("PF_DXT1", "TC_Normalmap")
+    assert not is_normal_map_format("PF_DXT5", "None")
+
+
+def test_cube_to_equirect_orientation():
+    # Each face a flat colour equal to its index: read back the face seen in each direction
+    faces = [np.full((8, 8, 1), float(i), np.float32) for i in range(6)]
+    out = cube_to_equirect(faces, 64)  # (32, 64, 1), row 0 at the bottom
+    h, w = out.shape[:2]
+    assert out[h - 1, w // 2, 0] == 4  # straight up: UE +Z
+    assert out[0, w // 2, 0] == 5  # straight down: UE -Z
+    assert out[h // 2, w // 2, 0] == 0  # Blender +X (the image centre) is UE +X
+    assert out[h // 2, w // 4, 0] == 3  # Blender +Y is UE -Y
+    assert out[h // 2, 3 * w // 4, 0] == 2  # Blender -Y is UE +Y
+    assert out[h // 2, 0, 0] == 1  # Blender -X (the seam) is UE -X
+
+
+def test_cube_to_equirect_face_addressing():
+    # +X face: s runs along -Z and t along -Y (Direct3D): its top-left texel is seen towards (+X, +Y, +Z) in UE
+    face = np.zeros((2, 2, 1), np.float32)
+    face[0, 0, 0] = 1.0  # top-left
+    faces = [face] + [np.zeros((2, 2, 1), np.float32) for _ in range(5)]
+    out = cube_to_equirect(faces, 256)
+    h, w = out.shape[:2]
+    # UE (+1, +0.5, +0.5) is Blender (1, -0.5, 0.5): theta = atan2(-0.5, 1), elevation = asin(0.5 / |v|)
+    import math
+    theta = math.atan2(-0.5, 1.0)
+    elev = math.asin(0.5 / math.sqrt(1.5))
+    col = int((0.5 - theta / (2 * math.pi)) * w)
+    row = int((elev / math.pi + 0.5) * h)
+    assert out[row, col, 0] == 1.0
