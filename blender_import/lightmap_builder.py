@@ -5,8 +5,9 @@ irradiance)` to the material's BSDF, the way UE3 multiplies a light-map into the
 colour. Lights baked into a light-map are light-linked away from light-mapped objects,
 so they light only what the game lights dynamically (characters, movers).
 
-- Vertex light-maps (types 1, 3, 5) are decoded in Python to per-vertex irradiance and
-  stored on the instance's own mesh copy as the `me3_lightmap` colour attribute.
+- Vertex light-maps (types 1, 3, 5) are decoded in Python to per-vertex irradiance, which
+  reaches the instance's shared mesh as the `me3_lightmap` colour attribute through a
+  vertex-data modifier (see vertex_data.py).
 - Texture light-maps (types 2, 4, 6) are decoded in the shader. The atlas images go in
   the material variant; the instance's place in the atlas and its decode scale/bias are
   object custom properties read by Attribute nodes, so instances sharing an atlas share
@@ -35,6 +36,7 @@ from ..me3_io.lightmap import LMT_SIMPLE_TEXTURE, LMT_VECTOR_TEXTURE, LightMap, 
 from ..me3_io.material import TextureRef
 from .material_builder import MaterialBuilder
 from .reuse import ME3_KEY, DatablockIndex
+from .vertex_data import VertexDataStore
 
 LIGHTMAP_UV_PROP = "me3_lightmap_uv"  # on meshes: the UV channel index the light-map uses
 VERTEX_ATTR = "me3_lightmap"
@@ -87,26 +89,21 @@ class LightMapBuilder:
 
     # ---- per instance ----
 
-    def needs_mesh_copy(self, inst: StaticMeshInstance, mesh: bpy.types.Mesh) -> bool:
-        lm = inst.light_map
-        return lm is not None and lm.is_vertex and lm.samples is not None and len(lm.samples) == len(mesh.vertices)
-
-    def apply(self, obj: bpy.types.Object, inst: StaticMeshInstance, own_mesh: bool) -> bool:
-        """Light `obj` with its instance's light-map. `own_mesh`: obj.data is a per-instance copy."""
+    def apply(self, obj: bpy.types.Object, inst: StaticMeshInstance, vertex_data: Optional[VertexDataStore]) -> bool:
+        """Light `obj` with its instance's light-map. Vertex light-maps go through `vertex_data`."""
         lm = inst.light_map
         if lm is None or not obj.material_slots:
             return False
         mesh = obj.data
         if lm.is_vertex:
-            if not own_mesh:
+            if vertex_data is None:
                 return False
             irr = vertex_irradiance(lm)
             if irr is None or len(irr) != len(mesh.vertices):
                 return False
-            attr = mesh.color_attributes.new(name=VERTEX_ATTR, type="FLOAT_COLOR", domain="POINT")
             rgba = np.ones((len(irr), 4), dtype=np.float32)
             rgba[:, :3] = irr
-            attr.data.foreach_set("color", rgba.ravel())
+            vertex_data.add(obj, VERTEX_ATTR, rgba)
             variant_args = (lm.kind, (), None)
         else:
             uv_name = lightmap_uv_name(mesh)

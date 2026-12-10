@@ -32,6 +32,26 @@ def _sub(module: str):
     return importlib.import_module(f"{PKG_NAME}.{module}")
 
 
+def _check_vertex_data(obj, attr: str) -> None:
+    """The object's shared mesh lacks `attr`; the evaluated mesh has it per vertex, from the data mesh."""
+    import numpy as np
+
+    want = _sub("blender_import.vertex_data").instance_vertex_colors(obj, attr)
+    assert want is not None and len(want) == len(obj.data.vertices), obj.name
+    shared = obj.data.attributes.get(attr)
+    assert shared is None or shared.domain == "CORNER", f"{attr} written to the shared mesh of {obj.name}"
+    ev = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    me = ev.to_mesh()
+    try:
+        col = me.color_attributes.get(attr)
+        assert col is not None and col.domain == "POINT", (obj.name, attr)
+        got = np.empty(len(col.data) * 4, dtype=np.float32)
+        col.data.foreach_get("color", got)
+        assert np.allclose(got.reshape(-1, 4), want, atol=1e-6), obj.name
+    finally:
+        ev.to_mesh_clear()
+
+
 def run_blender_tests() -> None:
     # 1. Register / unregister / re-register cleanly
     ext.register()
@@ -425,18 +445,30 @@ def run_blender_tests() -> None:
     assert spot.use_custom_distance and abs(spot.cutoff_distance - spot["me3_radius"] * 0.01) < 1e-4
     print(f"[PASS] Level assembly BioP_Cat002 (5 streaming): sublevels={stats.sublevels_loaded}, static={stats.static_instances} ({stats.unique_static_meshes} unique), skel={stats.skeletal_instances}, lights={stats.lights}")
 
+    # 7a. Override vertex colours (5 instances in BioA_MPNov_000_BG) keep the shared mesh
+    import_level_package("BioA_MPNov_000_BG", resolver, options=LevelImportOptions(
+        import_streaming_levels=False, import_materials=False, import_lights=False, import_skeletal_meshes=False))
+    vcol_objs = [o for o in bpy.data.collections["BioA_MPNov_000_BG"].all_objects if o.modifiers.get("ME3 Color")]
+    assert len(vcol_objs) == 5, len(vcol_objs)
+    for o in vcol_objs:
+        _check_vertex_data(o, "Color")
+    assert all(o.data.get("me3_key") for o in vcol_objs)
+    print(f"[PASS] Override vertex colours: {len(vcol_objs)} instances on {len({o.data.name for o in vcol_objs})} shared mesh(es)")
+
     # 7b. Baked lighting: BioA_Nor_200 has vertex (type 1) and texture (type 2) light-maps
     lm_stats = import_level_package("BioA_Nor_200", resolver, options=LevelImportOptions(
         import_streaming_levels=False, max_texture_size=512, baked_lighting=True))
     lm_col = bpy.data.collections["BioA_Nor_200"]
     lit = [o for o in lm_col.all_objects if o.type == "MESH"
            and any(s.material is not None and s.material.get("me3_lightmap_base") for s in o.material_slots)]
-    vert_lit = [o for o in lit if o.data.color_attributes.get("me3_lightmap") is not None]
+    vert_lit = [o for o in lit if o.modifiers.get("ME3 me3_lightmap") is not None]
     tex_lit = [o for o in lit if "me3_lm_uv_scale" in o]
     baked_lights = [o for o in lm_col.all_objects if o.type == "LIGHT" and o.get("me3_baked")]
     assert lm_stats.lightmapped_instances == len(lit) >= 10 and vert_lit and tex_lit, (lm_stats.lightmapped_instances, len(lit), len(vert_lit), len(tex_lit))
     assert baked_lights and baked_lights[0].light_linking.receiver_collection is not None
-    assert all(o.data.get("me3_key") is None for o in vert_lit), "vertex light-map written to a shared mesh"
+    assert all(o.data.get("me3_key") is not None for o in vert_lit), "vertex light-mapped instance lost its shared mesh"
+    for o in vert_lit:
+        _check_vertex_data(o, "me3_lightmap")
     lm_variant_count = sum(1 for m in bpy.data.materials if m.get("me3_lightmap_base"))
     print(f"[PASS] Baked lighting BioA_Nor_200: {len(vert_lit)} vertex + {len(tex_lit)} texture light-mapped, "
           f"{lm_variant_count} material variants, {len(baked_lights)} baked lights light-linked")
@@ -452,6 +484,8 @@ def run_blender_tests() -> None:
     assert sum(1 for m in bpy.data.materials if m.get("me3_lightmap_base")) == lm_variant_count
     rc = next(o for o in bpy.data.objects if o.type == "LIGHT" and o.get("me3_baked")).light_linking.receiver_collection
     assert rc is not None and len(rc.objects) >= 10, "light linking lost on save/reload"
+    for o in [o for o in rc.objects if o.modifiers.get("ME3 me3_lightmap")][:3]:
+        _check_vertex_data(o, "me3_lightmap")
     print(f"[PASS] Saved and reloaded .blend ({os.path.getsize(out_blend):,} bytes), {len(bpy.data.actions)} Actions kept: {out_blend}")
 
     # 9. Re-importing the level into the reloaded file reuses its meshes, materials and images
@@ -460,9 +494,9 @@ def run_blender_tests() -> None:
         import_skeletal_meshes=False, import_lights=False, max_texture_size=512, max_streaming_levels=5))
     after = (len(bpy.data.meshes), len(bpy.data.materials), len(bpy.data.images))
     assert t_stats.static_instances > 50
-    # Only per-instance vertex-colour copies may be new.
-    assert after[1:] == before[1:] and after[0] - before[0] <= t_stats.static_instances, (before, after)
-    print(f"[PASS] Re-import after reload: {t_stats.static_instances} instances, +{after[0] - before[0]} meshes (vertex-colour copies), +0 materials, +0 images")
+    # Only the import's vertex-colour data mesh may be new.
+    assert after[1:] == before[1:] and after[0] - before[0] <= 1, (before, after)
+    print(f"[PASS] Re-import after reload: {t_stats.static_instances} instances, +{after[0] - before[0]} meshes (vertex-colour data), +0 materials, +0 images")
 
 
 if __name__ == "__main__":

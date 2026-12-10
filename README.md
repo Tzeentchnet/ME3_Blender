@@ -77,6 +77,8 @@ Selecting a `BioP_*` level lists its streaming sub-levels under the level list, 
 
 Each level becomes a collection, with one child collection per sub-level and a `<level>_Lights` collection. Identical meshes share one mesh datablock across instances (skeletal props share their armature too).
 
+Some instances have their own per-vertex data: painted vertex colours, and vertex light-maps. Those instances still use the shared mesh. Each import keeps the per-instance values in hidden point-only `<level>_VertexData_*` objects, and an **ME3 Color** or **ME3 me3_lightmap** Geometry Nodes modifier on the instance adds them to its mesh as a colour attribute. Applying the modifier gives the object its own mesh with the colours baked in. Painted colours whose vertex count doesn't match the mesh are ignored, as in the game.
+
 Later imports into the same `.blend`, including after saving and reopening it, reuse the textures, materials and static meshes earlier imports built, so importing more sub-levels or a second character doesn't add `.001` copies. Each one carries an `me3_key` custom property that records the asset and the texture settings it was built with; importing with a different **Max Tex Size**, or with materials off, builds separate copies.
 
 #### Baked lighting
@@ -87,7 +89,7 @@ Most of a level's in-game lighting is baked into light-maps; the lights themselv
 - Lights baked into those light-maps are light-linked away from the light-mapped meshes (through a `<level>_Lightmapped` collection), so they still light characters and other unbaked objects without lighting the level twice.
 - One shared node group, **ME3 Baked Light**, holds a *Strength* value that scales every light-map in the file at once.
 
-ME3 has seven light-map types. Texture light-maps are read from atlases in the shader; each instance's place in the atlas is stored in object custom properties (`me3_lm_uv_scale`, `me3_lm_uv_bias`, `me3_lm_scale0`...). Vertex light-maps are stored on the instance's own copy of its mesh as the `me3_lightmap` colour attribute, so those instances don't share mesh data.
+ME3 has seven light-map types. Texture light-maps are read from atlases in the shader; each instance's place in the atlas is stored in object custom properties (`me3_lm_uv_scale`, `me3_lm_uv_bias`, `me3_lm_scale0`...). Vertex light-maps reach each instance as the `me3_lightmap` colour attribute (see below), so the instances still share their mesh.
 
 Use the **Standard** view transform to see the light-maps as the game shows them; AgX and Filmic compress the brighter values. Normal maps don't yet change the baked light: every surface is shaded as if flat.
 

@@ -23,7 +23,7 @@ This roadmap has three parts. It checks which [audit](AUDIT.md) findings are sti
 | 3.11 d | ✅ Fixed | LZO decoder removed: all 3,580 ME3 PC packages use zlib. LZO packages and LZO texture data raise `NotImplementedError` |
 | 3.11 h | ✅ Fixed | *Hidden Actors* option (sidebar and File → Import). Hidden instances go into an excluded `<level>_Hidden` collection. An actor's `bHidden` now also marks its components, which only carried `HiddenGame` before. Hidden meshes are common on the Normandy (most `BioA_Nor_*` rooms have some) |
 | 3.11 j | ✅ No change needed | Checked 87 skeletal meshes (355,145 vertices): every vertex's byte weights sum to exactly 255, and no vertex lists a bone twice. Blender's Armature modifier also normalises at deform time |
-| 3.11 k | ❌ Open | Per-instance mesh copies for vertex colours (see also the N7 memory item) |
+| 3.11 k | ✅ Fixed | Instances keep the shared mesh; per-instance colours (override vertex colours and vertex light-maps) come from one point-only data mesh per import through a Geometry Nodes modifier. `BioP_Nor` with Baked Lighting: 843 meshes (was 7,765), saved file 91 MB (was 104 MB), reopening uses 1.83 GB (was 2.13 GB). Evaluated colours match the old copies on all 6,924 affected objects |
 | 3.11 a, b, c, f, g | ✅ Fixed in 1.0.1 | Dead code and comments removed, `level.py` helpers merged, empty skeletal meshes skipped, the 4096 px option is labelled as a cap |
 | 3.11 e, i | ✅ Fixed | |
 | 3.12 Portable tests | ✅ Fixed | Tests read `ME3_ROOT` / `ME3_TEST_OUT` and skip without game data, and `tests/unit` runs without game data or Blender |
@@ -59,7 +59,7 @@ Actions are named after `SequenceName` only. The run above produced `CB_CoverNeu
 
 **Fix (M):** store the canonical object key (`ME3Package.canonical_object_key`) as a custom property on every Image, Material and Mesh, and look it up in `bpy.data` before building. That also makes re-imports into an existing `.blend` reuse assets.
 
-**Outcome:** Done for Images, Materials (including placeholders) and static Meshes (`blender_import/reuse.py`). The `me3_key` property adds the settings that change the result: the texture cap for images, and textures on/off plus the cap for materials and meshes. Per-instance vertex-colour copies are left untagged. Re-importing `BioP_Cat002` with 5 sub-levels (948 instances) into the saved and reopened test file adds no meshes, materials or images. Skeletal meshes are still built per import: their armature sharing has its own rules, and a character is rarely imported twice.
+**Outcome:** Done for Images, Materials (including placeholders) and static Meshes (`blender_import/reuse.py`). The `me3_key` property adds the settings that change the result: the texture cap for images, and textures on/off plus the cap for materials and meshes. Per-instance vertex colours no longer copy meshes (3.11 k). Re-importing `BioP_Cat002` with 5 sub-levels (948 instances) into the saved and reopened test file adds no meshes, materials or images. Skeletal meshes are still built per import: their armature sharing has its own rules, and a character is rarely imported twice.
 
 ### N4 [Medium] Light colours are not linearised, and attenuation is ignored ✅ Fixed (light colour, archetypes, cutoff distance)
 
@@ -110,7 +110,7 @@ A `BioP_*` import takes every streaming sub-level (minus `_LOC_` and `BioS_*`), 
 | Type 1 / type 5 byte order | Type 1 chosen by hue agreement with type 2 atlases (3 of 4 levels); type 5 not seen |
 | Brightness check | Compare against in-game screenshots; the shared *Strength* value is the knob |
 | Default on? | Once the above is settled; also consider turning off shadows on baked lights (226 shadowed lights overflow EEVEE's shadow buffer in `BioA_Cat002_600CathedralInt`) |
-| Vertex light-map memory | `BioP_Nor` (12,344 instances, 10,434 light-mapped): 14.4 s / 1.75 GB peak with Baked Lighting, 8.1 s / 1.27 GB without. Vertex light-maps add one mesh copy per instance (842 → 7,765 meshes); a shared mesh plus a per-instance attribute (Geometry Nodes) would avoid that, as for 3.11 k |
+| ~~Vertex light-map memory~~ | Done with 3.11 k: vertex light-mapped instances share their mesh (842 + 1 data mesh instead of 7,765 meshes in `BioP_Nor`). Memory right after import is about the same (2.58 GB vs 2.43 GB committed, as the copies were sharing arrays until saved); the file and reopening are where it saves |
 
 ---
 
@@ -158,7 +158,7 @@ The character workflow (model, then animations) is the most common use and has t
 | **Baked lighting mode** (lightmaps) ◐ | L | First version done: *Baked Lighting* option (off by default). All seven light-map types parse (5 and 6 are unseen so far); texture and vertex light-maps show as emission on material variants, and baked lights are light-linked away from light-mapped meshes. See *N7* below for what is left |
 | ~~Expose `include_hidden` (3.11 h)~~ | S | Done |
 | Decals (`DecalActor` / `DecalComponent`) | M | Projected geometry or shrink-wrapped planes |
-| Per-instance vertex colours without full mesh copies (3.11 k) | M | Geometry Nodes, or accept and document the cost |
+| ~~Per-instance vertex colours without full mesh copies (3.11 k)~~ | M | Done: Geometry Nodes modifier reading a per-import data mesh |
 
 ### 1.3: Geometry completeness (≈ 1-2 weeks)
 

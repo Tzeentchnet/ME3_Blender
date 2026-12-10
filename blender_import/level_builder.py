@@ -19,7 +19,7 @@ from .coords import UE3_TO_BLENDER_SCALE, ue3_matrix_to_blender
 from .lightmap_builder import LightMapBuilder, exclude_from_light
 from .material_builder import MaterialBuilder
 from .mesh_builder import EmptyMeshError, MeshBuilder
-from .reuse import ME3_KEY
+from .vertex_data import VertexDataStore
 
 
 @dataclass(slots=True)
@@ -144,6 +144,7 @@ def _import_single_level_data(
     offset: Tuple[float, float, float] = (0.0, 0.0, 0.0),
     lm_builder: Optional[LightMapBuilder] = None,
     light_objs: Optional[List[Tuple[bpy.types.Object, Optional[bytes]]]] = None,
+    vertex_data: Optional[VertexDataStore] = None,
 ) -> None:
     hidden_col = _HiddenCollection(target_col, f"{lvl.package_name}_Hidden")
     if options.import_static_meshes:
@@ -155,21 +156,16 @@ def _import_single_level_data(
                 note_issue(mesh_builder.resolver, "static mesh", f"{inst.mesh_pkg.name}.{inst.mesh_export.object_name}", ex)
                 continue
 
-            inst_mesh = mesh_data
-            has_vcols = inst.override_vertex_colors is not None and len(inst.override_vertex_colors) == len(mesh_data.vertices)
-            if has_vcols or (lm_builder is not None and lm_builder.needs_mesh_copy(inst, mesh_data)):
-                inst_mesh = mesh_data.copy()
-                inst_mesh.pop(ME3_KEY, None)  # a one-off copy, not the shared mesh
-                if has_vcols:
-                    mesh_builder.apply_vertex_colors(inst_mesh, inst.override_vertex_colors)
-
-            obj = bpy.data.objects.new(name=inst.name, object_data=inst_mesh)
+            obj = bpy.data.objects.new(name=inst.name, object_data=mesh_data)
+            vcols = inst.override_vertex_colors
+            if vertex_data is not None and vcols is not None and len(vcols) == len(mesh_data.vertices):
+                vertex_data.add(obj, "Color", vcols)
             obj.matrix_world = ue3_matrix_to_blender(_offset_ue3_matrix(inst.local_to_world, offset))
             (hidden_col.get() if inst.hidden else target_col).objects.link(obj)
             _apply_material_overrides(obj, inst.material_overrides, mat_builder)
             if lm_builder is not None and inst.light_map is not None:
                 try:
-                    if lm_builder.apply(obj, inst, own_mesh=inst_mesh is not mesh_data):
+                    if lm_builder.apply(obj, inst, vertex_data):
                         stats.lightmapped_instances += 1
                 except Exception as ex:
                     note_issue(mesh_builder.resolver, "light-map", inst.name, ex)
@@ -321,12 +317,13 @@ def _import_one_level(
     offset: Tuple[float, float, float] = (0.0, 0.0, 0.0),
     lm_builder: Optional[LightMapBuilder] = None,
     light_objs: Optional[List[Tuple[bpy.types.Object, Optional[bytes]]]] = None,
+    vertex_data: Optional[VertexDataStore] = None,
 ) -> None:
     t0 = time.perf_counter()
     before = stats.static_instances
     _import_single_level_data(
         lvl, col, mesh_builder, mat_builder, options, stats, seen_unique_meshes, offset=offset,
-        lm_builder=lm_builder, light_objs=light_objs,
+        lm_builder=lm_builder, light_objs=light_objs, vertex_data=vertex_data,
     )
     stats.sublevels_loaded += 1
     print(
@@ -373,7 +370,11 @@ def import_level_package(
     t0 = time.perf_counter()
     with resolver.collect_issues() as issues, resolver.hint_scope(hints), resolver.large_cache():
         light_objs: List[Tuple[bpy.types.Object, Optional[bytes]]] = []
-        _import_level_tree(root_pkg, root_col, resolver, options, stats, mesh_builder, mat_builder, lm_builder, light_objs)
+        vertex_data = VertexDataStore(f"{root_pkg.name}_VertexData")
+        _import_level_tree(
+            root_pkg, root_col, resolver, options, stats, mesh_builder, mat_builder, lm_builder, light_objs, vertex_data
+        )
+        vertex_data.finish()
         if lm_builder is not None:
             _link_baked_lights(lm_builder, light_objs, f"{root_pkg.name}_Lightmapped")
     stats.issues = issues
@@ -399,6 +400,7 @@ def _import_level_tree(
     mat_builder: Optional[MaterialBuilder],
     lm_builder: Optional[LightMapBuilder] = None,
     light_objs: Optional[List[Tuple[bpy.types.Object, Optional[bytes]]]] = None,
+    vertex_data: Optional[VertexDataStore] = None,
 ) -> None:
     seen_unique_meshes: Set[str] = set()
     character_cache: Dict[str, bool] = {}
@@ -434,7 +436,7 @@ def _import_level_tree(
     try:
         _import_one_level(
             root_lvl, root_col, mesh_builder, mat_builder, options, stats, seen_unique_meshes, 1, total,
-            lm_builder=lm_builder, light_objs=light_objs,
+            lm_builder=lm_builder, light_objs=light_objs, vertex_data=vertex_data,
         )
 
         for idx, sref in enumerate(todo, start=2):
@@ -449,7 +451,7 @@ def _import_level_tree(
             sub_lvl = _parse(sub_pkg)
             _import_one_level(
                 sub_lvl, sub_col, mesh_builder, mat_builder, options, stats, seen_unique_meshes, idx, total,
-                offset=sref.offset, lm_builder=lm_builder, light_objs=light_objs,
+                offset=sref.offset, lm_builder=lm_builder, light_objs=light_objs, vertex_data=vertex_data,
             )
     finally:
         if wm is not None:

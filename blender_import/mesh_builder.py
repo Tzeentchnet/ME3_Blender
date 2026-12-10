@@ -218,18 +218,6 @@ class MeshBuilder:
         except Exception as ex:
             note_issue(self.resolver, "custom normals", f"{pkg.name}.{mesh.name}", ex)
 
-    def apply_vertex_colors(self, mesh: bpy.types.Mesh, colors: np.ndarray) -> None:
-        """Apply per-vertex RGBA colors onto mesh corner color attribute 'Color'."""
-        if colors is None or len(colors) != len(mesh.vertices):
-            return
-        loop_vidx = np.empty(len(mesh.loops), dtype=np.int32)
-        mesh.loops.foreach_get("vertex_index", loop_vidx)
-        col_attr = mesh.color_attributes.get("Color")
-        if col_attr is None:
-            col_attr = mesh.color_attributes.new(name="Color", type="FLOAT_COLOR", domain="CORNER")
-        loop_cols = np.ascontiguousarray(colors[loop_vidx], dtype=np.float32)
-        col_attr.data.foreach_set("color", loop_cols.ravel())
-
     def get_or_create_static_mesh(self, pkg: ME3Package, exp: ExportEntry) -> bpy.types.Mesh:
         key = pkg.canonical_object_key(exp.uindex)
         cached = self._static_cache.get(key)
