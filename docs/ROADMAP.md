@@ -101,6 +101,8 @@ A `BioP_*` import takes every streaming sub-level (minus `_LOC_` and `BioS_*`), 
 
 **Done:** `me3_io/lightmap.py` (parser, vertex decode; 9 unit tests), `blender_import/lightmap_builder.py`, the *Baked Lighting* option. `test_blender_import.py` covers it on `BioA_Nor_200` (both kinds, save/reload). Checked in Blender 5.2 on `BioA_Nor_100Cabin` (426 of 458 instances light-mapped), `BioA_Cat002_500Cathedral` (464 / 464) and `BioA_Cat002_600CathedralInt` (657 / 661): no black surfaces, save/reload keeps variants and light linking. Lights-only renders of these levels are mostly black.
 
+**Lighting channels (done):** with Light-Maps on, Rendered shading still showed the converted lights on top of the light-maps. Most of those were character lights: UE3 lights a mesh only if their `LightingChannels` overlap, and on Thessia (`BioP_Cat002`) 102 enabled lights reach only `CompositeDynamic` (light environments of characters and props). The importer now reads the channels of lights (light, archetypes, then `Engine.Default__LightComponent`: BSP, Static, Dynamic, CompositeDynamic) and of meshes (Static when fixed, Dynamic when movable until `bInitialized`; skeletal props add CompositeDynamic), and light-links each light away from the meshes it misses. Property names now keep their FName number, so `Cinematic_1`..`_10` and `Unnamed_1`..`_6` stay apart. The *ME3 Baked Light* group also keeps light-map emission out of diffuse rays, so Cycles doesn't bounce it a second time. The README's *Getting the in-game look* lists the viewport settings (World strength 0, Standard view transform, EEVEE Rendered).
+
 **Open:**
 
 | Item | Notes |
@@ -110,6 +112,8 @@ A `BioP_*` import takes every streaming sub-level (minus `_LOC_` and `BioS_*`), 
 | Type 1 / type 5 byte order | Type 1 chosen by hue agreement with type 2 atlases (3 of 4 levels); type 5 not seen |
 | Brightness check | Compare against in-game screenshots; the shared *Strength* value is the knob |
 | Default on? | Once the above is settled; also consider turning off shadows on baked lights (226 shadowed lights overflow EEVEE's shadow buffer in `BioA_Cat002_600CathedralInt`) |
+| World on import? | The in-game look needs the World's strength at 0. The import could do it with Light-Maps on, but the World belongs to the scene, not the level, so it is left to the user for now |
+| Mesh channels across actors | Movable meshes are told apart by actor class (`interp`, `kactor`, ...). Precise would be UE3's `HasStaticShadowing` per component |
 | ~~Vertex light-map memory~~ | Done with 3.11 k: vertex light-mapped instances share their mesh (842 + 1 data mesh instead of 7,765 meshes in `BioP_Nor`). Memory right after import is about the same (2.58 GB vs 2.43 GB committed, as the copies were sharing arrays until saved); the file and reopening are where it saves |
 
 ---
@@ -155,7 +159,9 @@ The character workflow (model, then animations) is the most common use and has t
 | ~~N5 streaming sub-level checklist~~ | M | Done |
 | ~~N3 cross-import asset reuse via custom properties~~ | M | Done (images, materials, static meshes) |
 | ~~3.7 Block-level SFAR reads with a small LRU of decompressed blocks~~ | M | Done: 2.6 ms per DLC texture read, was ~1.4 s |
-| **Baked lighting mode** (lightmaps) ◐ | L | First version done: *Baked Lighting* option (off by default). All seven light-map types parse (5 and 6 are unseen so far); texture and vertex light-maps show as emission on material variants, and baked lights are light-linked away from light-mapped meshes. See *N7* below for what is left |
+| **Baked lighting mode** (lightmaps) ◐ | L | First version done: *Light-Maps* option (off by default). All seven light-map types parse (5 and 6 are unseen so far); texture and vertex light-maps show as emission on material variants, baked lights are light-linked away from light-mapped meshes, and every light follows the game's lighting channels. See *N7* below for what is left |
+| ~~Lighting channels~~ | M | Done: lights skip the meshes whose channels they miss (102 character lights on Thessia) |
+| ~~Cinematic stages~~ | S | Done: *Cinematic Stages* option (Hide by default, Skip, Import) for `BioStage` rigs |
 | ~~Expose `include_hidden` (3.11 h)~~ | S | Done |
 | Decals (`DecalActor` / `DecalComponent`) | M | Projected geometry or shrink-wrapped planes |
 | ~~Per-instance vertex colours without full mesh copies (3.11 k)~~ | M | Done: Geometry Nodes modifier reading a per-import data mesh |

@@ -75,7 +75,7 @@ Selecting a `BioP_*` level lists its streaming sub-levels under the level list, 
 | Hidden Actors | Off by default. Also imports actors and meshes hidden when the level starts (mostly props and characters that scripted scenes show, and alternative states of a room). They go into a `<level>_Hidden` collection that is excluded from the view layer; tick it in the Outliner to show them |
 | Cinematic Stages | Hide by default. `BioStage` actors are the rigs cutscenes play on (`BioStage_104`, mesh `ST_Cat002_shuttle_ride_mesh`). *Hide* puts them, and anything attached to them, in a `<level>_Stages` collection excluded from the view layer (tick it in the Outliner to show them). *Skip* leaves them out, and *Import* treats them like any skeletal prop |
 | Materials & Textures | Build node materials and pack textures |
-| Light-Maps | Off by default; needs materials. Imports the game's baked light-maps, for the in-game look without re-lighting (see [Baked lighting](#baked-lighting)) |
+| Light-Maps | Off by default; needs materials. Imports the game's baked light-maps, for the in-game look without re-lighting (see [Baked lighting](#baked-lighting) and [Getting the in-game look](#getting-the-in-game-look)) |
 | Hide Volumetrics | On by default. Hides light shafts, glow shells and fog sheets (objects whose materials all come from a volumetric master) in the viewport: their eye is off in the Outliner, and Alt+H shows them again. They still render |
 | Max Tex Size | Largest mip imported: 512, 1024, 2048 or 4096 px |
 
@@ -95,7 +95,24 @@ Most of a level's in-game lighting is baked into light-maps; the lights themselv
 
 ME3 has seven light-map types. Texture light-maps are read from atlases in the shader; each instance's place in the atlas is stored in object custom properties (`me3_lm_uv_scale`, `me3_lm_uv_bias`, `me3_lm_scale0`...). Vertex light-maps reach each instance as the `me3_lightmap` colour attribute (see below), so the instances still share their mesh.
 
-To preview the in-game look: import with **Light-Maps** on, use **Rendered** shading in EEVEE, set **Color Management > View Transform** to **Standard** (AgX and Filmic compress the brighter values), and set the World's strength to 0. The world's ambient light isn't in the game; the light-maps already hold the sky light. What is left is what the game shows: light-maps, plus the few unbaked lights that light the level's meshes (movable and toggleable lights). Character lights light only characters and skeletal props. Normal maps don't yet change the baked light: every surface is shaded as if flat.
+Normal maps don't yet change the baked light: every surface is shaded as if flat.
+
+#### Getting the in-game look
+
+The game lights a level almost entirely with its light-maps. Its lights mostly light characters, through lighting channels the importer keeps. To see a level the way the game shows it:
+
+1. **Import with Light-Maps on.** In the sidebar, tick **Light-Maps** (it needs **Materials & Textures**) and import as usual. Leave **Lights** on: the few lights that light the level in the game (movable and toggleable ones) still do, and character lights stay linked away from the level.
+2. **Remove the world light.** In **Properties > World > Surface**, set **Strength** to 0 (or the colour to black). Blender's default grey world adds ambient light to every surface; in the game the light-maps already hold the sky light.
+3. **Use the Standard view transform.** In **Properties > Render > Color Management**, set **View Transform** to **Standard**. AgX and Filmic compress bright values, so light-maps look flat and grey with them.
+4. **Look in Rendered shading with EEVEE.** Press Z > Rendered in the viewport (**Render Engine: EEVEE**). Material Preview uses its own studio lighting, not the scene's, so it can't show the in-game look.
+5. **Show the volumetrics if you want them.** With **Hide Volumetrics** on (the default), light shafts, glow shells and fog sheets are hidden in the viewport but still render. Select them in the Outliner and press Alt+H, or import with the option off, to see them in the viewport too.
+
+Then adjust to taste:
+
+- **Overall brightness:** the *Strength* value inside the **ME3 Baked Light** node group (open any `_LM` material and Tab into the group) scales every light-map in the file at once.
+- **Cycles** shows the same look: the light-map emission is kept out of diffuse bounces, so it doesn't light the level a second time. Keep the world at 0 there too.
+- **EEVEE warnings:** levels with hundreds of shadow-casting lights print *Shadow buffer full* in the console. It only affects the shadows of characters and other objects the lights still reach; light-mapped surfaces carry their shadows in the light-maps.
+- **Characters** imported into the level (Ignore Characters off) are lit by the level's lights, as in the game. Imported on their own, they have no lights: add a sun or an HDRI world.
 
 ### 2. File → Import menu
 
@@ -132,7 +149,7 @@ To choose individual sequences instead of importing a whole package:
 
 - **Units and axes:** UE3 is left-handed, Z-up, centimetres. Imports are converted to Blender's right-handed, Z-up metres by mirroring Y and scaling by 0.01.
 - **Normals:** Custom split normals come from the game's packed tangent-space normals. Normal maps are converted from DirectX to OpenGL convention (green channel flipped).
-- **Materials:** A few ME3 master materials have hand-built node graphs (`ME3_OPAQUE_MM`, `Placeable_MM`, the `LD_Hardsurfaces_MM` family, Thessia's `FrameWindow_Mat`, translucent water, `MultiPlayer_MASTER_MAT`, `VertexBlend_Surface2Ice_MM`, snow-pile, fog-sheet and volumetric glow materials). Character hair, eyelashes, eyes and helmet visors get their own graphs, and head masters get a light subsurface term from their skin transmission colour. Materials with no textures and no parameters left (screens, light panels) become dark gloss or white emission. Masked materials whose diffuse has no alpha (foliage, decals) cut out with the channel of their separate mask texture that the master records. Everything else falls back to a generic diffuse/normal/specular/emissive Principled BSDF guessed from parameter and texture names. Cooked materials keep their parameters but not their node graphs, so these are approximations, not exact matches with the game. Textures use Blender's *Channel Packed* alpha mode, because ME3 stores masks rather than transparency in most alpha channels.
+- **Materials:** A few ME3 master materials have hand-built node graphs (`ME3_OPAQUE_MM`, `Placeable_MM`, the `LD_Hardsurfaces_MM` family, Thessia's `FrameWindow_Mat`, translucent water, `MultiPlayer_MASTER_MAT`, `VertexBlend_Surface2Ice_MM`, snow-pile, fog-sheet and volumetric glow materials). Character hair, eyelashes, eyes and helmet visors get their own graphs, and head masters get a light subsurface term from their skin transmission colour. Materials with no textures and no parameters left (screens, light panels) become dark gloss or white emission. Masked materials whose diffuse has no alpha (foliage, decals) cut out with the channel of their separate mask texture that the master records. Everything else falls back to a generic diffuse/normal/specular/emissive Principled BSDF guessed from parameter and texture names; when no texture is named as the colour, the first one that isn't a normal map or a distortion (UV-warp) texture is used. Cooked materials keep their parameters but not their node graphs, so these are approximations, not exact matches with the game. Textures use Blender's *Channel Packed* alpha mode, because ME3 stores masks rather than transparency in most alpha channels.
 - **Original data:** Armatures store the UE3 reference skeleton in the custom properties `me3_bone_names` and `me3_ref_bones_json`. Animation import uses these for retargeting.
 
 ## Limitations
@@ -140,7 +157,8 @@ To choose individual sequences instead of importing a whole package:
 - Only LOD0 is imported for static and skeletal meshes.
 - Collision, kismet/sequence logic, particle systems, landscapes/terrain, decals and post-process volumes are not imported.
 - Morph targets and face morphs (`BioMorphFace`) are not applied.
-- Light intensities are rough conversions; expect to re-balance lighting. Each light keeps its UE3 `me3_brightness`, `me3_radius` and `me3_falloff_exponent` as custom properties. Lights end at their UE3 radius in EEVEE (*Custom Distance*). Cycles ignores that setting. For the in-game look, use **Light-Maps** instead of re-balancing.
+- Light intensities are rough conversions; expect to re-balance lighting. Each light keeps its UE3 `me3_brightness`, `me3_radius` and `me3_falloff_exponent` as custom properties. Lights end at their UE3 radius in EEVEE (*Custom Distance*). Cycles ignores that setting. For the in-game look, use **Light-Maps** instead of re-balancing (see [Getting the in-game look](#getting-the-in-game-look)).
+- Light-maps don't respond to normal maps yet, and type 4 light-maps use their colour atlas only (see [ROADMAP.md](docs/ROADMAP.md), N7).
 - **Large levels are big scenes.** A whole hub with all sub-levels (for example `BioP_Nor`: 111 sub-levels, 12k instances, ~600 materials) imports in about 8 seconds and 1.6 GB of RAM with default options, or 15 seconds and 2.3 GB with characters (Blender 5.2, 1024 px textures). Progress is shown in the status bar and the console. Textures are decoded only when first displayed, so switching to Material Preview or Rendered shading is where the remaining cost lands: Blender then compiles every material and uploads every texture. For big maps, inspect in Solid shading first, or import individual `BioA_*` sub-levels.
 - Items that fail to import (a mesh, texture, material, actor or animation) are skipped so the rest of the import can finish. The import then shows a warning with the number of failures, and lists each one in the console (**Window → Toggle System Console**). Level imports also print one progress line per sub-level there.
 
