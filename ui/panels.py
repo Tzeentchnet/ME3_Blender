@@ -199,7 +199,7 @@ class VIEW3D_PT_me3_importer(bpy.types.Panel):
     bl_idname = "VIEW3D_PT_me3_importer"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
-    bl_category = "ME3"
+    bl_category = "Mass Explorer"
 
     def draw(self, context):
         layout = self.layout
@@ -277,7 +277,7 @@ class VIEW3D_PT_me3_animations(bpy.types.Panel):
     bl_idname = "VIEW3D_PT_me3_animations"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
-    bl_category = "ME3"
+    bl_category = "Mass Explorer"
     bl_parent_id = "VIEW3D_PT_me3_importer"
     bl_options = {"DEFAULT_CLOSED"}
 

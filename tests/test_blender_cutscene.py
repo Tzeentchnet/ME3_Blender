@@ -1,6 +1,7 @@
 """Headless Blender 5.2 test for cutscene import (BioD_ProEar_140Invasion, the Earth trial): cameras,
 characters, props, light rigs, and the meshes and emitters the cutscene moves, shows and switches.
-Move-track cameras and the actors a cutscene only places are checked on other Earth cutscenes.
+Move-track cameras and the actors a cutscene only places are checked on other Earth cutscenes,
+keyed material parameters and level lights on a Kro cutscene.
 
 Needs a Mass Effect 3 install: set ME3_ROOT to the folder containing BIOGame (skipped when unset).
 Saves and reloads a .blend in ME3_TEST_OUT (default: the system temp folder).
@@ -790,6 +791,81 @@ def run_player_face_tests() -> None:
           "a male Shepard keeps the default head")
 
 
+def run_keyed_tests() -> None:
+    """Material parameters and level lights a cutscene keys: the Kro power switch
+    (BioD_Kro001_600FourthFlr, POWER_SWITCH_LIGHTS_ETC.InterpData_1). The lights it brightens live in
+    BioD_Kro001_605FourthPaths; the switch panel's MaterialInstanceActor keys Emissive_Switch and
+    Emiss_Intensity of an LD_Hardsurfaces instance."""
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    scene.render.fps, scene.render.fps_base = 30, 1.0
+    scene.me3_props.me3_root = ME3_ROOT
+    builder = _sub("blender_import.cutscene_builder")
+    lb = _sub("blender_import.level_builder")
+    mb = _sub("blender_import.material_builder")
+    matinee = _sub("me3_io.matinee")
+    resolver = _sub("me3_io.asset_resolver").AssetResolver(ME3_ROOT)
+    for name in ("BioA_Kro001_600FourthFlr", "BioD_Kro001_600FourthFlr", "BioD_Kro001_605FourthPaths"):
+        lb.import_level_package(name, resolver, options=lb.LevelImportOptions(
+            import_streaming_levels=False, max_texture_size=256, baked_lighting=True))
+    pkg = resolver.get_package("BioD_Kro001_600FourthFlr")
+    cs = next(c for c in matinee.parse_cutscenes(pkg) if c.name == "POWER_SWITCH_LIGHTS_ETC.InterpData_1")
+    finder = builder.ActorFinder(pkg, resolver)
+    st = builder.build_cutscene_keyed(pkg, cs, resolver, scene=scene, finder=finder)
+    print(f"    keyed: {len(st.params)} params on {st.materials} materials, {st.light_objects} lights, unwired {st.unwired}, other {st.other}")
+    frames = range(0, int(cs.length * 30) + 1, 3)
+
+    # 22. Level lights: each light the cutscene's groups bind (in another package of the map) follows
+    #     the Brightness and LightColor curves; no bound light is missing.
+    assert not st.missing_lights and st.light_objects >= 5, (st.missing_lights, st.light_objects)
+    tracks = {}
+    for g in cs.keyed_groups():
+        for a_pkg, u in finder.locate_all(g):
+            if u > 0 and g.light_tracks:
+                tracks[(a_pkg.name.lower(), f"{a_pkg.get_export(u).object_name}_{u}")] = g.light_tracks
+    lights = [o for o in scene.objects if o.type == "LIGHT" and o.get("me3_keyed_by_cutscene") == cs.name]
+    assert len(lights) == st.light_objects
+    checked = 0
+    for obj in lights:
+        for t in tracks[(obj["me3_package"].lower(), obj["me3_actor"])]:
+            for f in frames:
+                scene.frame_set(f)
+                if t.light_property == "brightness":
+                    want = lb.light_energy(obj.data.type, max(0.0, t.float_curve.eval(f / 30.0, 0.0)))
+                    assert abs(obj.data.energy - want) < 1e-3 * max(1.0, want), (obj.name, f, obj.data.energy, want)
+                else:
+                    want = matinee.light_color(t.vector_curve.eval(f / 30.0, (1.0, 1.0, 1.0)))
+                    assert max(abs(a - b) for a, b in zip(obj.data.color, want)) < 1e-3, (obj.name, f, tuple(obj.data.color), want)
+                checked += 1
+    print(f"[PASS] {len(lights)} level lights keyed in BioD_Kro001_605FourthPaths: {checked} brightness and colour values on their curves")
+
+    # 23. Material parameters: the panel's light-map variant has a node per keyed parameter, wired into
+    #     its emissive (Emissive_Switch lerps the two base colours, Emiss_Intensity scales the glow),
+    #     and the node follows the curve. A material no mesh uses (the base the variant was copied
+    #     from) is not keyed: Blender wouldn't evaluate it, and a save drops it.
+    assert not st.missing_materials and not st.unwired, (st.missing_materials, st.unwired)
+    panel = cs.group(next(p.split(".")[0] for p in st.params if p.endswith("Emiss_Intensity")))
+    mats = [m for m in bpy.data.materials if m.get("me3_keyed_by_cutscene") == cs.name]
+    assert mats and all(m.users for m in mats) and len(mats) == st.materials
+    switch = [m for m in mats if mb.find_param_node(m.node_tree, "Emissive_Switch") is not None]
+    assert switch, [m.name for m in mats]
+    checked = 0
+    for m in switch:
+        for t in panel.material_param_tracks:
+            node = mb.find_param_node(m.node_tree, t.property_name)
+            assert node is not None and node.outputs[0].is_linked, (m.name, t.property_name)
+            for f in frames:
+                scene.frame_set(f)
+                if t.vector_curve:
+                    want, got = tuple(t.vector_curve.eval(f / 30.0, (0.0, 0.0, 0.0)))[:3], tuple(node.outputs[0].default_value)[:3]
+                else:
+                    want, got = (t.float_curve.eval(f / 30.0, 0.0),), (node.outputs[0].default_value,)
+                assert max(abs(a - b) for a, b in zip(want, got)) < 1e-3, (m.name, t.property_name, f, got, want)
+                checked += 1
+    print(f"[PASS] {', '.join(sorted(t.property_name for t in panel.material_param_tracks))} wired and keyed on "
+          f"{len(switch)} material(s): {checked} values on their curves; {len(st.params)} parameters keyed in all")
+
+
 if __name__ == "__main__":
     if not ME3_ROOT or not os.path.isdir(COOKED):
         print("[SKIP] Set ME3_ROOT to a Mass Effect 3 install (the folder containing BIOGame) to run these tests.")
@@ -798,3 +874,4 @@ if __name__ == "__main__":
         run_player_face_tests()
         run_move_camera_tests()
         run_placed_actor_tests()
+        run_keyed_tests()

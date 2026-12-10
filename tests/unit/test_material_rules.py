@@ -23,6 +23,7 @@ from me3_io.material import (
     opacity_mask_connected,
     opacity_mask_source,
     parse_material,
+    generic_tint_param,
     pick_generic_tint,
     volumetric_kind,
 )
@@ -70,6 +71,12 @@ def test_generic_tint_respects_its_static_switch():
     assert pick_generic_tint(red, True, {"Diffuse_Tint_Switch": False}) is None
     assert pick_generic_tint(red, True, {"diffuse_tint_switch": True}) == (1.0, 0.0, 0.0, 1.0)
     assert pick_generic_tint(red, True, {}) == (1.0, 0.0, 0.0, 1.0)
+
+
+def test_generic_tint_param_names_the_parameter():
+    # The stored name, for the parameter node a cutscene keys
+    assert generic_tint_param({"diff_TINT": (0.5, 0.5, 0.5, 1.0)}, True) == ("diff_TINT", (0.5, 0.5, 0.5, 1.0))
+    assert generic_tint_param({"Emis_Color": (0.0, 0.0, 0.0, 0.0)}, True) is None
 
 
 def _mat(root="", textures=(), vectors=()):

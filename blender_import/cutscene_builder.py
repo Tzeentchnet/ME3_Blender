@@ -54,7 +54,9 @@ from ..me3_io.matinee import (
     euler_to_rotator,
     group_toggle,
     group_visibility,
+    light_color,
     locate_group_actor,
+    material_instance_of,
     resolve_move_camera,
     source_frame,
 )
@@ -70,6 +72,7 @@ from .coords import ue3_matrix_to_blender, ue3_quat_to_blender, ue3_vec_to_blend
 from .level_builder import _apply_material_overrides, order_skeletal_instances
 from .lightmap_builder import exclude_from_light
 from .mesh_builder import EmptyMeshError, MeshBuilder
+from .reuse import ME3_KEY
 
 _CONSTANT = 0  # FCurve keyframe interpolation enum values for 'CONSTANT' and 'LINEAR'
 _LINEAR = 1
@@ -710,6 +713,16 @@ class ActorFinder:
                 note_issue(self.resolver, "cutscene actor", f"{self.pkg.name}.{group.name}", ex)
             self._located[group.uindex] = hit
         return self._located[group.uindex]
+
+    def locate_all(self, group: InterpGroup) -> List[Tuple[ME3Package, int]]:
+        """Every actor the group drives: a group's variable link can bind several (a flicker group
+        keys a light and the glow around it). Bound actors of the cutscene's package, else the
+        one locate finds."""
+        bound = [(self.pkg, uid) for uid in group.binding.actors if uid > 0 and self.pkg.get_export(uid) is not None]
+        if len(bound) > 1:
+            return bound
+        hit = self.locate(group)
+        return [hit] if hit is not None else []
 
     def level(self, a_pkg: ME3Package) -> LevelData:
         key = a_pkg.name.lower()
@@ -1490,3 +1503,297 @@ def build_cutscene_lights(
         bpy.data.collections.remove(col)
         stats.collection = None
     return stats
+
+
+# ---------------------------------------------------------------------------
+# Keyed materials and level lights
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class CutsceneKeyedStats:
+    params: List[str] = field(default_factory=list)  # "<group>.<parameter>" keyed on at least one material
+    materials: int = 0  # Blender materials keyed (base and light-map variants)
+    unwired: List[str] = field(default_factory=list)  # "<material>.<parameter>": the graph doesn't use it
+    missing_materials: List[str] = field(default_factory=list)  # "<group> (<instance>)": no material of the scene uses it
+    lights: List[str] = field(default_factory=list)  # groups whose level light was keyed
+    light_objects: int = 0
+    missing_lights: List[str] = field(default_factory=list)  # "<group> (<actor>)": the scene has no such light
+    runtime: List[str] = field(default_factory=list)  # "<group> (<tag>)": no package of the map has the actor
+    unbound: List[str] = field(default_factory=list)  # the cutscene is given the actor at runtime
+    other: Dict[str, int] = field(default_factory=dict)  # "<actor class> <track>" -> tracks not keyed
+
+
+def _curve_keys(curve, length: float, fps: float, frame_start: int, value_at) -> Tuple[List[float], List, int]:
+    """(frames, values, interpolation) that reproduce an InterpCurve on the timeline.
+
+    Stepped curves get CONSTANT keys and linear ones LINEAR keys at their own key times (both exact);
+    anything smoother is sampled on every scene frame of the cutscene. `value_at(t)` gives the
+    value to key at time t."""
+    pts = curve.points
+    if all(p.mode == "CIM_Constant" for p in pts[:-1]) or all(p.mode == "CIM_Linear" for p in pts[:-1]):
+        interp = _CONSTANT if len(pts) > 1 and pts[0].mode == "CIM_Constant" else _LINEAR
+        times = sorted({0.0, *(p.time for p in pts)})
+        frames = [_snap_frame(t, fps, frame_start) for t in times]
+    else:
+        n = int(math.ceil(length * fps - 1e-4)) + 1
+        times = [k / fps for k in range(n)]
+        frames = [float(frame_start + k) for k in range(n)]
+        interp = _LINEAR
+    # Two times on one frame (a step authored as two keys): the later one wins
+    by_frame: Dict[float, float] = {}
+    for f, t in zip(frames, times):
+        by_frame[f] = t
+    frames = sorted(by_frame)
+    return frames, [value_at(by_frame[f]) for f in frames], interp
+
+
+def _key_channels(
+    id_block,
+    id_type: str,
+    action_name: str,
+    channels: Sequence[Tuple[str, int, Sequence[float], Sequence[float], int]],
+) -> None:
+    """Key (data path, index, frames, values, interpolation) channels on `id_block` in a new layered
+    Action of its own. A block keyed by an earlier import of a cutscene gets the new Action instead."""
+    action = bpy.data.actions.new(name=action_name)
+    slot = action.slots.new(id_type, id_block.name)
+    bag = action.layers.new("Base").strips.new(type="KEYFRAME").channelbag(slot, ensure=True)
+    for path, index, frames, values, interp in channels:
+        fc = bag.fcurves.new(data_path=path, index=index)
+        fc.keyframe_points.add(len(frames))
+        fc.keyframe_points.foreach_set("co", [c for f, v in zip(frames, values) for c in (float(f), float(v))])
+        fc.keyframe_points.foreach_set("interpolation", [interp] * len(frames))
+        fc.update()
+    if id_block.animation_data is None:
+        id_block.animation_data_create()
+    id_block.animation_data.action = action
+    id_block.animation_data.action_slot = slot
+
+
+def _materials_by_key() -> Dict[str, List[bpy.types.Material]]:
+    """Canonical object key (ME3Package.canonical_object_key) -> the materials built from it: the
+    instance itself, its morph-head copies and its light-map variants (their me3_key starts with it)."""
+    out: Dict[str, List[bpy.types.Material]] = {}
+    for mat in bpy.data.materials:
+        key = mat.get(ME3_KEY) if mat.library is None else None
+        if isinstance(key, str) and key.count("|") >= 2:
+            out.setdefault("|".join(key.split("|", 2)[:2]), []).append(mat)
+    return out
+
+
+def _level_lights(scene: bpy.types.Scene) -> Dict[Tuple[str, str], List[bpy.types.Object]]:
+    """(package, actor name) -> the scene's light objects a level import made for that actor.
+    Files from before lights were tagged go by object name and the `<package>_Lights` collection."""
+    out: Dict[Tuple[str, str], List[bpy.types.Object]] = {}
+    for obj in scene.objects:
+        if obj.type != "LIGHT" or "me3_group" in obj:
+            continue
+        actor, package = obj.get("me3_actor"), obj.get("me3_package")
+        if isinstance(actor, str) and isinstance(package, str):
+            out.setdefault((package.lower(), actor), []).append(obj)
+            continue
+        base = obj.name.rsplit(".", 1)[0] if obj.name[-4:-3] == "." and obj.name[-3:].isdigit() else obj.name
+        for col in obj.users_collection:
+            if col.name.endswith("_Lights"):
+                out.setdefault((col.name[: -len("_Lights")].lower(), base), []).append(obj)
+    return out
+
+
+def _light_actor(info: Optional[ActorInfo]) -> bool:
+    return info is not None and "light" in info.class_name.lower() and "lensflare" not in info.class_name.lower()
+
+
+def build_cutscene_keyed(
+    pkg: ME3Package,
+    cs: Cutscene,
+    resolver: Optional[AssetResolver],
+    *,
+    scene: Optional[bpy.types.Scene] = None,
+    frame_start: int = 0,
+    materials: bool = True,
+    lights: bool = True,
+    finder: Optional[ActorFinder] = None,
+) -> CutsceneKeyedStats:
+    """Key the material parameters and level lights the cutscene changes (Cutscene.keyed_groups).
+
+    Material parameters: a group bound to a MaterialInstanceActor keys parameters of its MatInst
+    (InterpTrackFloatMaterialParam / VectorMaterialParam). Every material in the file built from
+    that instance (by a level import, or a cutscene's own actors) gets the keys on its
+    `ME3 Param <name>` node (material_builder.PARAM_NODE_PREFIX), which feeds the graph; light-map
+    variants too. When the graph doesn't use the parameter, an unconnected node holds the keys
+    (`unwired`), for wiring by hand. In the game the instance is shared, so every mesh that uses
+    it changes: the same holds here.
+
+    Lights: Brightness and LightColor property tracks, and Toggle tracks, of a light actor key the
+    light object the level import made for it (light energy as the level import converts it,
+    colour, and its visibility while switched off). Import the level first; lights and materials
+    not in the scene are listed in `missing_lights` / `missing_materials`.
+
+    A group can drive several actors (a flicker group keys a light and the glow around it): each
+    track goes to the actors it applies to.
+    """
+    scene = scene or bpy.context.scene
+    fps = scene.render.fps / scene.render.fps_base
+    stats = CutsceneKeyedStats()
+    finder = finder or ActorFinder(pkg, resolver)
+    keyer = _CutsceneKeyer(cs, resolver, scene, fps, frame_start, stats)
+
+    for group in cs.keyed_groups():
+        mat_tracks = group.material_param_tracks if materials else []
+        light_tracks = group.light_tracks if lights else []
+        toggle = group.toggle_track if lights else None
+        if not mat_tracks and not light_tracks and toggle is None:
+            continue
+        actors = finder.locate_all(group)
+        if not actors:
+            if mat_tracks or light_tracks:
+                (stats.runtime if group.tag else stats.unbound).append(
+                    f"{group.name} ({group.tag})" if group.tag else group.name)
+            continue
+        mat_done = light_done = False
+        for a_pkg, uid in actors:
+            a_exp = a_pkg.get_export(uid) if uid > 0 else None
+            if a_exp is None:
+                continue
+            try:
+                if mat_tracks and a_exp.class_name == "MaterialInstanceActor":
+                    mat_done |= keyer.material(group, a_pkg, uid, a_exp, mat_tracks)
+                elif (light_tracks or toggle is not None) and _light_actor(finder.info(a_pkg, uid)):
+                    light_done |= keyer.light(group, a_pkg, a_exp, light_tracks, toggle)
+            except Exception as ex:
+                note_issue(resolver, "cutscene keys", f"{cs.name}.{group.name}", ex)
+        # Tracks no bound actor took: material parameters on a light (which do nothing in the
+        # game either), light tracks on an actor that isn't a light, an instance not found
+        first = actors[0][0].get_export(actors[0][1]) if actors[0][1] > 0 else None
+        cls = first.class_name if first is not None else "imported actor"
+        for done, tracks, what in ((mat_done, mat_tracks, "material"), (light_done, light_tracks, "light")):
+            if tracks and not done:
+                k = f"{what} tracks on {cls}"
+                stats.other[k] = stats.other.get(k, 0) + len(tracks)
+
+    keyer.finish()
+    return stats
+
+
+class _CutsceneKeyer:
+    """build_cutscene_keyed's state: the file's materials and lights, indexed once, and the
+    material channels gathered per node tree (several groups can key one material)."""
+
+    def __init__(self, cs: Cutscene, resolver, scene, fps: float, frame_start: int, stats: CutsceneKeyedStats) -> None:
+        self.cs = cs
+        self.resolver = resolver
+        self.scene = scene
+        self.fps = fps
+        self.frame_start = frame_start
+        self.stats = stats
+        self._mats: Optional[Dict[str, List[bpy.types.Material]]] = None
+        self._lights: Optional[Dict[Tuple[str, str], List[bpy.types.Object]]] = None
+        self._mat_channels: Dict[int, Tuple[bpy.types.Material, List]] = {}
+
+    def _keys(self, curve, value_at):
+        return _curve_keys(curve, self.cs.length, self.fps, self.frame_start, value_at)
+
+    def material(self, group: InterpGroup, a_pkg: ME3Package, uid: int, a_exp, tracks) -> bool:
+        """Key `tracks` on the materials built from the MaterialInstanceActor's MatInst. Returns
+        whether the instance was found (False: the tracks count as not keyed)."""
+        from .material_builder import _param_rgb, _param_value, find_param_node
+
+        stats = self.stats
+        mi_uid = material_instance_of(a_pkg, uid)
+        if not mi_uid:
+            return False
+        if self.resolver is not None:
+            res = self.resolver.resolve_object(a_pkg, mi_uid)
+        else:
+            res = (a_pkg, a_pkg.get_export(mi_uid)) if mi_uid > 0 else None
+        if res is None or res[1] is None:
+            return False
+        m_pkg, m_exp = res
+        if self._mats is None:
+            self._mats = _materials_by_key()
+        # Materials nothing uses (a base whose meshes all took its light-map variant) are left
+        # out: Blender doesn't evaluate them, and saving drops them
+        targets = [m for m in self._mats.get(m_pkg.canonical_object_key(m_exp.uindex), []) if m.users > 0]
+        if not targets:
+            stats.missing_materials.append(f"{group.name} ({m_exp.object_name})")
+            return True
+        for t in tracks:
+            vector = bool(t.vector_curve)
+            curve = t.vector_curve if vector else t.float_curve
+            if vector:
+                frames, values, interp = self._keys(curve, lambda tm, c=curve: tuple(float(x) for x in c.eval(tm, (0.0, 0.0, 0.0))[:3]))
+            else:
+                frames, values, interp = self._keys(curve, lambda tm, c=curve: float(c.eval(tm, 0.0)))
+            for mat in targets:
+                nt = mat.node_tree
+                if nt is None:
+                    continue
+                node = find_param_node(nt, t.property_name)
+                if node is None or node.outputs[0].type != ("RGBA" if vector else "VALUE"):
+                    # Not in the graph: an unconnected node keeps the keys, for wiring by hand
+                    x = int(min((n.location.x for n in nt.nodes), default=0.0)) - 300
+                    y = -200 * sum(1 for n in nt.nodes if n.name.startswith("ME3 Param ") and not n.outputs[0].is_linked)
+                    if vector:
+                        node = _param_rgb(nt.nodes, nt.links, t.property_name, values[0], (x, y)).node
+                    else:
+                        node = _param_value(nt.nodes, t.property_name, values[0], (x, y)).node
+                    node.label = f"{t.property_name} (keyed, not wired)"
+                    stats.unwired.append(f"{mat.name}.{t.property_name}")
+                path = f'nodes["{node.name}"].outputs[0].default_value'
+                channels = self._mat_channels.setdefault(nt.as_pointer(), (mat, []))[1]
+                if vector:
+                    node.outputs[0].default_value = (*values[0], 1.0)
+                    channels.extend((path, i, frames, [v[i] for v in values], interp) for i in range(3))
+                else:
+                    node.outputs[0].default_value = values[0]
+                    channels.append((path, 0, frames, values, interp))
+            if f"{group.name}.{t.property_name}" not in stats.params:
+                stats.params.append(f"{group.name}.{t.property_name}")
+        return True
+
+    def light(self, group: InterpGroup, a_pkg: ME3Package, a_exp, tracks, toggle) -> bool:
+        """Key `tracks` and `toggle` on the level's light objects for this actor. Returns True once
+        the actor is handled (found or listed as missing)."""
+        from .level_builder import light_energy
+
+        stats = self.stats
+        if self._lights is None:
+            self._lights = _level_lights(self.scene)
+        objs = self._lights.get((a_pkg.name.lower(), f"{a_exp.object_name}_{a_exp.uindex}"), [])
+        if not objs:
+            stats.missing_lights.append(f"{group.name} ({a_pkg.name}.{a_exp.object_name}_{a_exp.uindex})")
+            return True
+        for lobj in objs:
+            ldata = lobj.data
+            channels = []
+            for t in tracks:
+                if t.light_property == "brightness":
+                    frames, values, interp = self._keys(
+                        t.float_curve, lambda tm, c=t.float_curve, ty=ldata.type: light_energy(ty, max(0.0, float(c.eval(tm, 0.0)))))
+                    ldata.energy = values[0]
+                    channels.append(("energy", 0, frames, values, interp))
+                else:
+                    frames, values, interp = self._keys(t.vector_curve, lambda tm, c=t.vector_curve: light_color(c.eval(tm, (1.0, 1.0, 1.0))))
+                    ldata.color = values[0]
+                    channels.extend(("color", i, frames, [v[i] for v in values], interp) for i in range(3))
+            if channels:
+                _key_channels(ldata, "LIGHT", f"{self.cs.name}.{lobj.name}.Light", channels)
+            if toggle is not None:
+                on = group_toggle(group, not (lobj.hide_render and lobj.hide_viewport))
+                if on is not None:
+                    _key_shown([lobj], on, self.fps, self.frame_start, f"{self.cs.name}.{lobj.name}")
+            lobj["me3_keyed_by_cutscene"] = self.cs.name
+            stats.light_objects += 1
+        if group.name not in stats.lights:
+            stats.lights.append(group.name)
+        return True
+
+    def finish(self) -> None:
+        for mat, channels in self._mat_channels.values():
+            try:
+                _key_channels(mat.node_tree, "NODETREE", f"{self.cs.name}.{mat.name}", channels)
+                mat["me3_keyed_by_cutscene"] = self.cs.name
+                self.stats.materials += 1
+            except Exception as ex:
+                note_issue(self.resolver, "cutscene material keys", f"{self.cs.name}.{mat.name}", ex)

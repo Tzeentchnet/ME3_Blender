@@ -17,6 +17,7 @@ from ..blender_import.cutscene_builder import (
     build_cutscene_actors,
     build_cutscene_cameras,
     build_cutscene_effects,
+    build_cutscene_keyed,
     build_cutscene_lights,
     save_player_faces,
 )
@@ -112,7 +113,7 @@ def get_me3_root(context: Optional[bpy.types.Context] = None) -> str:
 
 
 _NO_ROOT_MSG = (
-    "Game folder not set. Set 'Game Directory' in the ME3 sidebar panel "
+    "Game folder not set. Set 'Game Directory' in the Mass Explorer sidebar tab "
     "or 'Game Installation Path' in the add-on Preferences."
 )
 
@@ -749,7 +750,8 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
     bl_description = (
         "Import a Matinee cutscene from a .pcc: animated cameras with their field of view, the director's "
         "cuts as camera markers on the timeline, the animated characters and props, the characters' light rigs, "
-        "and the ships, props and emitters the cutscene moves, shows and switches"
+        "the ships, props and emitters the cutscene moves, shows and switches, and the material parameters and "
+        "level lights it keys"
     )
     bl_options = {"REGISTER", "UNDO"}
 
@@ -842,6 +844,23 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
         ),
         default=True,
     )
+    keyed_materials: BoolProperty(
+        name="Keyed Materials",
+        description=(
+            "Key the material parameters the cutscene changes (hologram glitches, barrier colours, emissive "
+            "pulses) on the materials already in the file: every material built from that instance changes, "
+            "as in the game (import the level first)"
+        ),
+        default=True,
+    )
+    keyed_lights: BoolProperty(
+        name="Keyed Lights",
+        description=(
+            "Key the brightness and colour the cutscene gives level lights, and switch them on and off, on "
+            "the lights a level import made (import the level first)"
+        ),
+        default=True,
+    )
     import_materials: BoolProperty(name="Materials & Textures", default=True)
     max_texture_size: EnumProperty(name="Max Texture Size", items=TEX_SIZE_ITEMS, default="1024")
 
@@ -876,6 +895,7 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
             )
             actors = None
             effects = None
+            finder = ActorFinder(pkg, resolver)
             want_actors = self.characters or self.props
             if want_actors or self.moved_actors or self.effects:
                 mat_builder = (
@@ -884,7 +904,6 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
                     else None
                 )
                 mesh_builder = MeshBuilder(resolver=resolver, mat_builder=mat_builder)
-                finder = ActorFinder(pkg, resolver)
                 if want_actors:
                     faces = None
                     if self.player_save.strip() and self.player != "NONE":
@@ -915,6 +934,12 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
             if self.light_rigs and actors is not None and actors.armatures:
                 lights = build_cutscene_lights(
                     pkg, cs, resolver, actors.armatures, collection=stats.collection, scene=context.scene,
+                )
+            keyed = None
+            if self.keyed_materials or self.keyed_lights:
+                keyed = build_cutscene_keyed(
+                    pkg, cs, resolver, scene=context.scene,
+                    materials=self.keyed_materials, lights=self.keyed_lights, finder=finder,
                 )
         issues.print_report(f"{pkg.name} cutscene import")
         msg = f"Imported {cs.name}: {stats.cameras} cameras, {stats.markers} cuts, {stats.frames} frames"
@@ -965,6 +990,25 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
                     print(f"    {n} {label}")
             if lights.missing_rigs:
                 print(f"    light rigs not found: {', '.join(lights.missing_rigs)}")
+        if keyed is not None:
+            if keyed.params:
+                msg += f", {len(keyed.params)} keyed material parameters"
+                print(f"    material parameters keyed on {keyed.materials} materials: {', '.join(keyed.params)}")
+            if keyed.unwired:
+                print(f"    keyed onto a node the material graph doesn't use (wire it by hand): {', '.join(keyed.unwired)}")
+            if keyed.lights:
+                msg += f", {len(keyed.lights)} keyed lights"
+                print(f"    level lights keyed ({keyed.light_objects} objects): {', '.join(keyed.lights)}")
+            for label, names in (
+                ("material instances no material in the file uses (import the level first)", keyed.missing_materials),
+                ("lights not in the scene (import the level first)", keyed.missing_lights),
+                ("keyed actors spawned by the game at runtime", keyed.runtime),
+                ("keyed actors given to the cutscene at runtime", keyed.unbound),
+            ):
+                if names:
+                    print(f"    {label}: {', '.join(names)}")
+            if keyed.other:
+                print("    tracks not keyed: " + ", ".join(f"{n} {c}" for c, n in sorted(keyed.other.items())))
         if stats.gameplay_cuts:
             print(f"    {stats.gameplay_cuts} cuts back to the gameplay camera (no marker; the previous camera stays live)")
         if stats.skipped_cameras:

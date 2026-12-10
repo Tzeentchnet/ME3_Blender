@@ -18,9 +18,11 @@ from me3_io.matinee import (
     find_tagged_actor,
     group_toggle,
     group_visibility,
+    light_color,
     list_cutscenes,
     locate_group_actor,
     look_at_rotator,
+    material_instance_of,
     parse_cutscene,
     parse_cutscenes,
     resolve_move_camera,
@@ -587,3 +589,92 @@ def test_placed_groups_and_their_actors(effects_pkgs):
     assert locate_group_actor(cine, cs.group("Husk"), siblings()) is None  # spawned at runtime
     assert locate_group_actor(cine, cs.group("Player"), siblings()) is None
     assert find_tagged_actor(other, "boom_fx") == 3
+
+
+@pytest.fixture(scope="module")
+def keyed_pkg():
+    """A cutscene that keys a lamp's brightness and colour, two parameters of a panel's
+    MaterialInstanceActor (and one more on a disabled track), a fog's density, and switches an
+    emitter; the director cuts to a camera that also keys its FOV."""
+    b = PccBuilder()
+    cls = {n: b.add_import("Engine", "Class", n) for n in (
+        "Sequence", "InterpData", "InterpGroup", "InterpGroupDirector", "InterpTrackDirector", "InterpTrackMove",
+        "InterpTrackFloatProp", "InterpTrackColorProp", "InterpTrackFloatMaterialParam",
+        "InterpTrackVectorMaterialParam", "InterpTrackToggle", "Level", "MaterialInstanceActor",
+        "MaterialInstanceConstant", "PointLight",
+    )}
+    net = struct.pack("<i", 0)
+
+    def export(cls_name, name, props, outer=0, number=0):
+        return b.add_export(cls[cls_name], name, data=net + props, outer=outer, number=number)
+
+    def fprop(name, *pts):
+        return Props(b).name("PropertyName", name).struct("FloatTrack", "InterpCurveFloat", _curve(b, *pts))
+
+    def vprop(prop, name, *pts):
+        return Props(b).name(prop, name).struct("VectorTrack", "InterpCurveVector", _curve(b, *pts))
+
+    SEQ, DATA, DIRG, CAM, LAMP, PANEL, FOG, SMOKE = range(1, 9)
+    T_CUT, T_MOVE, T_FOV, T_BRIGHT, T_COLOR, T_RADIUS, T_EMIS, T_BASE, T_OFF, T_DENSITY, T_TOGGLE = range(9, 20)
+    LEVEL, MIA, MIC, LIGHT = range(20, 24)
+
+    assert export("Sequence", "Main_Sequence", Props(b).end()) == SEQ
+    export("InterpData", "InterpData", Props(b).array("InterpGroups", 6, _objs(DIRG, CAM, LAMP, PANEL, FOG, SMOKE))
+           .float("InterpLength", 4.0).end(), outer=SEQ)
+    export("InterpGroupDirector", "InterpGroupDirector", Props(b).array("InterpTracks", 1, _objs(T_CUT)).end(), outer=DATA)
+    for i, (name, tracks) in enumerate([
+        ("Cam", (T_MOVE, T_FOV)), ("Lamp", (T_BRIGHT, T_COLOR, T_RADIUS)), ("Panel", (T_EMIS, T_BASE, T_OFF)),
+        ("Fog", (T_DENSITY,)), ("Smoke", (T_TOGGLE,)),
+    ]):
+        export("InterpGroup", "InterpGroup", Props(b).array("InterpTracks", len(tracks), _objs(*tracks))
+               .name("GroupName", name).end(), outer=DATA, number=i + 1)
+    assert export("InterpTrackDirector", "Director", Props(b).array("CutTrack", 1, Props(b).name("TargetCamGroup", "Cam").end()).end(), outer=DIRG) == T_CUT
+    export("InterpTrackMove", "Move", Props(b).struct("PosTrack", "InterpCurveVector", _curve(b, _point(b, 0.0, (0.0, 0.0, 0.0)))).end(), outer=CAM)
+    export("InterpTrackFloatProp", "FOVAngle", fprop("FOVAngle", _point(b, 0.0, 40.0)).end(), outer=CAM)
+    export("InterpTrackFloatProp", "Brightness", fprop("PointLightComponent0.Brightness",
+           _point(b, 0.0, 0.25), _point(b, 1.0, 1.5), _point(b, 2.0, 0.25)).end(), outer=LAMP)
+    export("InterpTrackColorProp", "LightColor", vprop("PropertyName", "PointLightComponent0.LightColor",
+           _point(b, 0.0, (0.41, 0.0, 0.0))).end(), outer=LAMP)
+    export("InterpTrackFloatProp", "Radius", fprop("PointLightComponent0.Radius", _point(b, 0.0, 512.0)).end(), outer=LAMP)
+    export("InterpTrackFloatMaterialParam", "Emis", Props(b).name("ParamName", "Emiss_Intensity")
+           .struct("FloatTrack", "InterpCurveFloat", _curve(b, _point(b, 0.0, 0.05, "CIM_Constant"), _point(b, 1.0, 0.3))).end(), outer=PANEL)
+    export("InterpTrackVectorMaterialParam", "Base", vprop("ParamName", "Emissive_Base_Color",
+           _point(b, 0.0, (1.0, 0.5, 0.0))).end(), outer=PANEL)
+    export("InterpTrackFloatMaterialParam", "Off", Props(b).name("ParamName", "Glitch_Depth").bool("bDisableTrack", True)
+           .struct("FloatTrack", "InterpCurveFloat", _curve(b, _point(b, 0.0, 1.0))).end(), outer=PANEL)
+    export("InterpTrackFloatProp", "Density", fprop("HeightFogComponent0.Density", _point(b, 0.0, 0.02)).end(), outer=FOG)
+    export("InterpTrackToggle", "Toggle", Props(b).array("ToggleTrack", 1, Props(b).float("Time", 1.0)
+           .enum("ToggleAction", "ETrackToggleAction", "ETTA_On").end()).end(), outer=SMOKE)
+    assert export("Level", "PersistentLevel", Props(b).end()) == LEVEL
+    export("MaterialInstanceActor", "MaterialInstanceActor", Props(b).object("MatInst", MIC).end(), outer=LEVEL)
+    export("MaterialInstanceConstant", "Panel_MIC", Props(b).end())
+    assert export("PointLight", "PointLight", Props(b).end(), outer=LEVEL) == LIGHT
+    return ME3Package("BioD_Keyed.pcc", raw_bytes=b.build())
+
+
+def test_keyed_material_and_light_tracks(keyed_pkg):
+    cs = parse_cutscenes(keyed_pkg)[0]
+    lamp, panel, fog = cs.group("Lamp"), cs.group("Panel"), cs.group("Fog")
+    # Brightness and LightColor of a light component; its Radius is not keyed
+    assert [(t.class_name, t.light_property) for t in lamp.light_tracks] == [
+        ("InterpTrackFloatProp", "brightness"), ("InterpTrackColorProp", "color")]
+    assert lamp.material_param_tracks == [] and fog.light_tracks == [] and fog.material_param_tracks == []
+    assert lamp.light_tracks[0].float_curve.eval(1.0) == pytest.approx(1.5)
+    # ParamName names the parameter; the disabled track is left out
+    assert [(t.property_name, t.is_material_param) for t in panel.material_param_tracks] == [
+        ("Emiss_Intensity", True), ("Emissive_Base_Color", True)]
+    assert panel.material_param_tracks[0].float_curve.eval(0.5) == pytest.approx(0.05)  # stepped
+    assert not cs.group("Cam").tracks[1].light_property  # FOVAngle
+    # The camera (it has a FOV track) and the fog are left out; the toggle may switch a light
+    assert [g.name for g in cs.keyed_groups()] == ["Lamp", "Panel", "Smoke"]
+
+
+def test_material_instance_of(keyed_pkg):
+    assert material_instance_of(keyed_pkg, 21) == 22
+    assert material_instance_of(keyed_pkg, 23) == 0  # a light, not a MaterialInstanceActor
+    assert material_instance_of(keyed_pkg, 0) == 0 and material_instance_of(keyed_pkg, -1) == 0
+
+
+def test_light_color():
+    assert light_color((0.41, 0.0, 0.0)) == pytest.approx((0.41, 0.0, 0.0))
+    assert light_color((2.0, -0.5, 0.5, 1.0)) == (1.0, 0.0, 0.5)

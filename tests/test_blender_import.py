@@ -1,4 +1,4 @@
-"""Headless Blender 5.2 integration test for Mass Effect 3 Importer extension.
+"""Headless Blender 5.2 integration test for the Mass Explorer extension.
 
 Needs a Mass Effect 3 install. Set ME3_ROOT to its folder (the one containing BIOGame);
 the test is skipped when it is unset. The test saves and reloads a .blend in ME3_TEST_OUT

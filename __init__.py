@@ -1,4 +1,4 @@
-"""Mass Effect 3 Importer Blender 5.2 Extension (Mass Effect 3, and the Legendary Edition's three games)."""
+"""Mass Explorer: a Blender 5.x extension that imports Mass Effect 3 and the Legendary Edition's three games."""
 
 from __future__ import annotations
 

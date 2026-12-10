@@ -91,12 +91,12 @@ def vector_switched_off(vec_name: str, switches: Optional[Dict[str, bool]]) -> b
     return False
 
 
-def pick_generic_tint(
+def generic_tint_param(
     vectors: Dict[str, Tuple[float, float, float, float]],
     has_diffuse_texture: bool,
     switches: Optional[Dict[str, bool]] = None,
-) -> Optional[Tuple[float, float, float, float]]:
-    """Choose a diffuse tint for the generic material path, or None.
+) -> Optional[Tuple[str, Tuple[float, float, float, float]]]:
+    """Choose a diffuse tint for the generic material path: (parameter name, value), or None.
 
     Explicit tint names win. Otherwise the first vector whose name suggests a diffuse
     colour, skipping emissive/specular/rim/etc. colours and selector masks. When there
@@ -104,7 +104,7 @@ def pick_generic_tint(
     blacken the texture (e.g. Emis_Color = 0 on character heads). A vector whose
     '<name>_Switch' static switch is off is ignored too.
     """
-    low_map = {k.lower(): v for k, v in vectors.items()}
+    names = {k.lower(): k for k in vectors}
 
     def usable(name: str, val) -> bool:
         if any(tok in name for tok in _SELECTOR_VEC_KEYWORDS + _NON_DIFFUSE_VEC_KEYWORDS):
@@ -114,13 +114,23 @@ def pick_generic_tint(
         return not (has_diffuse_texture and is_near_black(val))
 
     for name in _GENERIC_TINT_NAMES:
-        val = low_map.get(name.lower())
-        if val is not None and usable(name.lower(), val):
-            return val
-    for name, val in low_map.items():
-        if any(k in name for k in ("diff", "color", "tint", "albedo")) and usable(name, val):
-            return val
+        key = names.get(name.lower())
+        if key is not None and usable(key.lower(), vectors[key]):
+            return key, vectors[key]
+    for low, key in names.items():
+        if any(k in low for k in ("diff", "color", "tint", "albedo")) and usable(low, vectors[key]):
+            return key, vectors[key]
     return None
+
+
+def pick_generic_tint(
+    vectors: Dict[str, Tuple[float, float, float, float]],
+    has_diffuse_texture: bool,
+    switches: Optional[Dict[str, bool]] = None,
+) -> Optional[Tuple[float, float, float, float]]:
+    """The value generic_tint_param picks, or None."""
+    hit = generic_tint_param(vectors, has_diffuse_texture, switches)
+    return hit[1] if hit is not None else None
 
 
 def character_family(mdata: MaterialData) -> Optional[str]:

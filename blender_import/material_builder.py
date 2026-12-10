@@ -28,7 +28,7 @@ from ..me3_io.material import (
     opacity_mask_connected,
     is_smoke_card,
     parse_material,
-    pick_generic_tint as _pick_generic_tint,
+    generic_tint_param as _generic_tint_param,
     vector_switched_off as _vector_switched_off,
     volumetric_kind,
 )
@@ -42,13 +42,24 @@ from .reuse import DatablockIndex
 # Skin transmission (subsurface) colours on character head masters
 _TRANSMISSION_VEC_NAMES = ("TMIS_COLOR", "HED_TClr_Vector", "Tmission_Color")
 _TRANSMISSION_SCALAR_NAMES = ("TMis_Scalar", "HED_TMis_Scalar")
+# Scalars that scale a master's whole emissive, per the compiled shaders: Flicker_Club
+# (Flicker_Volumetric_1SIDE_MM, Flicker_LD_Hardsurfaces_BrightnessToggle_MM), LightOpac
+# (Club_HardsurfacesFlicker_MM), Emiss_Intensity (LD_Hardsurfaces_MM_DUP). Cutscenes key them to
+# flicker and switch lights.
+_EMISSIVE_SCALE_NAMES = ("Flicker_Club", "LightOpac", "Emiss_Intensity")
 _EMISSIVE_VEC_NAMES = ("Emissive_color", "Emis_Color", "Emissive", "QRN_ARM_ALL_Emis_Colour_Vector")
 _ALPHA_FORMATS = ("PF_DXT5", "PF_DXT3", "PF_A8R8G8B8")
 # Texture2D AddressX / AddressY -> Image Texture extension
 _ADDRESS_EXTENSION = {"TA_Wrap": "REPEAT", "TA_Clamp": "EXTEND", "TA_Mirror": "MIRROR"}
 # Bump when material graphs change: it is part of the reuse key of materials and meshes, so
 # a new import into an older .blend builds the new graphs instead of reusing the old ones.
-MATERIAL_GRAPH_VERSION = 9
+MATERIAL_GRAPH_VERSION = 10
+
+# Parameters a cutscene may key (emissive colours, tints, a glow's colour and opacity) are
+# built as Value / RGB nodes named PARAM_NODE_PREFIX + the parameter's name, holding the
+# instance's own value: InterpTrackFloatMaterialParam / VectorMaterialParam keys go on them
+# (blender_import/cutscene_builder.build_cutscene_keyed).
+PARAM_NODE_PREFIX = "ME3 Param "
 
 
 def _texture_has_alpha(ref: TextureRef) -> bool:
@@ -80,6 +91,87 @@ def _get_vec_ci(mdata: MaterialData, *names: str) -> Optional[Tuple[float, float
         if hit is not None:
             return hit
     return None
+
+
+def _named_vec(mdata: MaterialData, *names: str) -> Optional[Tuple[str, Tuple[float, float, float, float]]]:
+    """(the name the material stores it under, value) of the first vector parameter found."""
+    low_map = {k.lower(): k for k in mdata.vectors}
+    for name in names:
+        key = low_map.get(name.lower())
+        if key is not None:
+            return key, mdata.vectors[key]
+    return None
+
+
+def _named_scalar(mdata: MaterialData, *names: str) -> Optional[Tuple[str, float]]:
+    low_map = {k.lower(): k for k in mdata.scalars}
+    for name in names:
+        key = low_map.get(name.lower())
+        if key is not None:
+            return key, mdata.scalars[key]
+    return None
+
+
+def param_node_name(param: str) -> str:
+    return f"{PARAM_NODE_PREFIX}{param}"
+
+
+def find_param_node(node_tree: Optional[bpy.types.NodeTree], param: str) -> Optional[bpy.types.Node]:
+    """The node that holds parameter `param` in a material's graph (names compare case-insensitively,
+    as UE3 names do), or None."""
+    if node_tree is None:
+        return None
+    want = param_node_name(param).lower()
+    return next((n for n in node_tree.nodes if n.name.lower() == want), None)
+
+
+def _param_rgb(
+    nodes,
+    links,
+    param: str,
+    value: Tuple[float, ...],
+    loc: Tuple[int, int],
+    clamp_max: Optional[float] = None,
+):
+    """An RGB node holding vector parameter `param` (its raw value), clamped to 0..clamp_max
+    downstream as _clamp_rgb does, so a keyed value goes through the same clamp. Returns the
+    output socket to link."""
+    node = nodes.new("ShaderNodeRGB")
+    node.name = param_node_name(param)
+    node.label = param
+    node.location = loc
+    node.outputs[0].default_value = (float(value[0]), float(value[1]), float(value[2]), 1.0)
+    sock = node.outputs[0]
+    if clamp_max is not None:
+        lo = nodes.new("ShaderNodeVectorMath")
+        lo.operation = "MAXIMUM"
+        lo.location = (loc[0] + 180, loc[1])
+        lo.inputs[1].default_value = (0.0, 0.0, 0.0)
+        links.new(sock, lo.inputs[0])
+        hi = nodes.new("ShaderNodeVectorMath")
+        hi.operation = "MINIMUM"
+        hi.location = (loc[0] + 340, loc[1])
+        hi.inputs[1].default_value = (clamp_max, clamp_max, clamp_max)
+        links.new(lo.outputs["Vector"], hi.inputs[0])
+        sock = hi.outputs["Vector"]
+    return sock
+
+
+def _param_value(nodes, param: str, value: float, loc: Tuple[int, int]):
+    """A Value node holding scalar parameter `param`. Returns its output socket."""
+    node = nodes.new("ShaderNodeValue")
+    node.name = param_node_name(param)
+    node.label = param
+    node.location = loc
+    node.outputs[0].default_value = float(value)
+    return node.outputs[0]
+
+
+def _multiply_colors(nodes, links, a_sock, b_sock, loc: Tuple[int, int]):
+    mix = _make_mix_rgba(nodes, "MULTIPLY", 1.0, loc)
+    links.new(a_sock, _mix_rgba_socket(mix, "A"))
+    links.new(b_sock, _mix_rgba_socket(mix, "B"))
+    return _mix_rgba_socket(mix, "Result", is_output=True)
 
 
 def _get_scalar_ci(mdata: MaterialData, *names: str, default: Optional[float] = None) -> Optional[float]:
@@ -469,13 +561,10 @@ class MaterialBuilder:
         alpha_sock = diff_node.outputs["Alpha"] if diff_node is not None else None
 
         if _get_switch_ci(mdata, "Diff_Tint_Switch"):
-            tint = _get_vec_ci(mdata, "Diff_tint")
+            tint = _named_vec(mdata, "Diff_tint")
             if tint is not None:
-                ctint = _clamp_rgb(tint, 2.0)
-                if color_sock is not None:
-                    color_sock = _make_multiply_tint(nodes, links, color_sock, ctint, (-180, 260))
-                else:
-                    bsdf.inputs["Base Color"].default_value = ctint
+                tint_sock = _param_rgb(nodes, links, *tint, (-720, 460), clamp_max=2.0)
+                color_sock = _multiply_colors(nodes, links, color_sock, tint_sock, (-180, 260)) if color_sock is not None else tint_sock
         if color_sock is not None:
             links.new(color_sock, bsdf.inputs["Base Color"])
 
@@ -538,9 +627,10 @@ class MaterialBuilder:
                 if em_node is not None:
                     emis_sock = em_node.outputs["Color"]
             if emis_sock is not None:
-                ecol = _get_vec_ci(mdata, "Emis_Color_Intensity")
+                ecol = _named_vec(mdata, "Emis_Color_Intensity")
                 if ecol is not None:
-                    emis_sock = _make_multiply_tint(nodes, links, emis_sock, _clamp_rgb(ecol, 3.0), (-180, -700))
+                    tint_sock = _param_rgb(nodes, links, *ecol, (-720, -860), clamp_max=3.0)
+                    emis_sock = _multiply_colors(nodes, links, emis_sock, tint_sock, (-180, -700))
                 links.new(emis_sock, bsdf.inputs["Emission Color"])
                 bsdf.inputs["Emission Strength"].default_value = 1.5
 
@@ -630,9 +720,10 @@ class MaterialBuilder:
         color_sock = diff_node.outputs["Color"] if diff_node is not None else None
         alpha_sock = diff_node.outputs["Alpha"] if diff_node is not None else None
 
-        tint = _get_vec_ci(mdata, "Simple_Diffuse_Tint", "Diff_tint")
+        tint = _named_vec(mdata, "Simple_Diffuse_Tint", "Diff_tint")
         if color_sock is not None and tint is not None:
-            color_sock = _make_multiply_tint(nodes, links, color_sock, _clamp_rgb(tint, 2.0), (-180, 260))
+            tint_sock = _param_rgb(nodes, links, *tint, (-720, 460), clamp_max=2.0)
+            color_sock = _multiply_colors(nodes, links, color_sock, tint_sock, (-180, 260))
         if color_sock is not None:
             links.new(color_sock, bsdf.inputs["Base Color"])
 
@@ -733,17 +824,29 @@ class MaterialBuilder:
             em_ref = _get_tex_ci(mdata, "Emis_Sheet", "LD_Hardsurfaces_Sheet01_Emis")
             em_node = self._add_tex_node(nodes, links, em_ref, (-1100, -600), "Emis_Sheet (B panel, R hotspot)", force_non_color=True)
             if em_node is not None:
-                base_col = _get_vec_ci(mdata, "Emissive_Base_Color") or (0.5, 0.75, 0.8, 1.0)
-                hot_col = _get_vec_ci(mdata, "Emis_Hotspot_Color") or (1.5, 1.0, 1.0, 1.0)
+                base_col = _named_vec(mdata, "Emissive_Base_Color", "Emissive_Base_Color_1") or ("Emissive_Base_Color", (0.5, 0.75, 0.8, 1.0))
+                hot_col = _named_vec(mdata, "Emis_Hotspot_Color") or ("Emis_Hotspot_Color", (1.5, 1.0, 1.0, 1.0))
                 esep = nodes.new("ShaderNodeSeparateColor")
                 esep.location = (-860, -600)
                 links.new(em_node.outputs["Color"], esep.inputs["Color"])
+                base_sock = _param_rgb(nodes, links, *base_col, (-1200, -840), clamp_max=3.0)
+                # Switchable masters (LD_Hardsurfaces_MM_DUP, Club_HardsurfacesFlicker_MM) blend to a
+                # second panel colour: lerp(Emissive_Base_Color(_1), Emissive_Base_Color_2, switch)
+                base2 = _named_vec(mdata, "Emissive_Base_Color_2")
+                switch = _named_scalar(mdata, "Emissive_Switch", "Color_Change")
+                if base2 is not None and switch is not None:
+                    lerp = _make_mix_rgba(nodes, "MIX", 0.0, (-900, -840))
+                    links.new(_param_value(nodes, *switch, (-1200, -1160)), lerp.inputs["Factor"])
+                    links.new(base_sock, _mix_rgba_socket(lerp, "A"))
+                    links.new(_param_rgb(nodes, links, *base2, (-1200, -1000), clamp_max=3.0), _mix_rgba_socket(lerp, "B"))
+                    base_sock = _mix_rgba_socket(lerp, "Result", is_output=True)
+                hot_sock = _param_rgb(nodes, links, *hot_col, (-1200, -1300), clamp_max=3.0)
                 terms = []
-                for chan, col, y in (("Blue", base_col, -540), ("Red", hot_col, -700)):
+                for chan, sock, y in (("Blue", base_sock, -540), ("Red", hot_sock, -700)):
                     sc = nodes.new("ShaderNodeVectorMath")
                     sc.operation = "SCALE"
                     sc.location = (-660, y)
-                    sc.inputs[0].default_value = _clamp_rgb(col, 3.0)[:3]
+                    links.new(sock, sc.inputs[0])
                     links.new(esep.outputs[chan], sc.inputs["Scale"])
                     terms.append(sc.outputs["Vector"])
                 add = nodes.new("ShaderNodeVectorMath")
@@ -945,13 +1048,10 @@ class MaterialBuilder:
         color_sock = diff_node.outputs["Color"] if diff_node is not None else None
         alpha_sock = diff_node.outputs["Alpha"] if diff_node is not None else None
 
-        tint = _pick_generic_tint(mdata.vectors, has_diffuse_texture=color_sock is not None, switches=mdata.static_switches)
+        tint = _generic_tint_param(mdata.vectors, has_diffuse_texture=color_sock is not None, switches=mdata.static_switches)
         if tint is not None:
-            ctint = _clamp_rgb(tint, 2.0)
-            if color_sock is not None:
-                color_sock = _make_multiply_tint(nodes, links, color_sock, ctint, (-180, 260))
-            else:
-                bsdf.inputs["Base Color"].default_value = ctint
+            tint_sock = _param_rgb(nodes, links, *tint, (-720, 460), clamp_max=2.0)
+            color_sock = _multiply_colors(nodes, links, color_sock, tint_sock, (-180, 260)) if color_sock is not None else tint_sock
         if color_sock is not None:
             links.new(color_sock, bsdf.inputs["Base Color"])
 
@@ -996,23 +1096,27 @@ class MaterialBuilder:
                 # Plates often sit at low mask values; only the bright strips are lights
                 mask_sock = _make_map_range(nodes, links, mask_sock, 0.0, 1.0, (-240, -620))
                 mask_sock.node.inputs["From Min"].default_value = 0.5
-                ecol = _get_vec_ci(mdata, *_EMISSIVE_VEC_NAMES)
-                if ecol is None or _is_near_black(ecol):
-                    ecol = (1.0, 1.0, 1.0, 1.0)
-                em_sock = _make_multiply_tint(nodes, links, mask_sock, _clamp_rgb(ecol, 1.0), (-180, -520))
+                ecol = _named_vec(mdata, *_EMISSIVE_VEC_NAMES)
+                if ecol is None:
+                    em_sock = _make_multiply_tint(nodes, links, mask_sock, (1.0, 1.0, 1.0, 1.0), (-180, -520))
+                else:
+                    # A black colour shows white (the master lights it some other way); keys
+                    # from a cutscene set the real value
+                    value = (1.0, 1.0, 1.0, 1.0) if _is_near_black(ecol[1]) else ecol[1]
+                    tint_sock = _param_rgb(nodes, links, ecol[0], value, (-760, -820), clamp_max=1.0)
+                    em_sock = _multiply_colors(nodes, links, mask_sock, tint_sock, (-180, -520))
                 links.new(em_sock, bsdf.inputs["Emission Color"])
                 bsdf.inputs["Emission Strength"].default_value = 2.0
             elif emis_node is not None:
                 links.new(emis_node.outputs["Color"], bsdf.inputs["Emission Color"])
                 bsdf.inputs["Emission Strength"].default_value = 1.5
             elif "emmisive" in mdata.name.lower() or "emissive" in mdata.name.lower():
-                bright = _get_vec_ci(mdata, "Color/Bright")
+                bright = _named_vec(mdata, "Color/Bright")
                 if bright is not None:
+                    bright_sock = _param_rgb(nodes, links, *bright, (-760, -820), clamp_max=2.0)
                     if color_sock is not None:
-                        em_sock = _make_multiply_tint(nodes, links, color_sock, _clamp_rgb(bright, 2.0), (-180, -520))
-                        links.new(em_sock, bsdf.inputs["Emission Color"])
-                    else:
-                        bsdf.inputs["Emission Color"].default_value = _clamp_rgb(bright, 2.0)
+                        bright_sock = _multiply_colors(nodes, links, color_sock, bright_sock, (-180, -520))
+                    links.new(bright_sock, bsdf.inputs["Emission Color"])
                     bsdf.inputs["Emission Strength"].default_value = 1.5
 
         opac_node = self._add_tex_node(nodes, links, mdata.opacity_tex, (-420, 520), "Opacity", force_non_color=True)
@@ -1045,11 +1149,11 @@ class MaterialBuilder:
         Opacity; their Density and Distance feed the depth fade, so Density is not multiplied in
         (instances set it to 0 and still glow).
         """
-        col = _get_vec_ci(mdata, "Color") or (1.0, 1.0, 1.0, 1.0)
+        col = _named_vec(mdata, "Color") or ("Color", (1.0, 1.0, 1.0, 1.0))
         bsdf.inputs["Base Color"].default_value = (0.0, 0.0, 0.0, 1.0)
         bsdf.inputs["Roughness"].default_value = 1.0
         bsdf.inputs["Specular IOR Level"].default_value = 0.0
-        bsdf.inputs["Emission Color"].default_value = _clamp_rgb(col, 2.0)
+        links.new(_param_rgb(nodes, links, *col, (-760, -200), clamp_max=2.0), bsdf.inputs["Emission Color"])
         bsdf.inputs["Emission Strength"].default_value = 1.0
 
         # facing = |N . V| ** Falloff: 1 face-on, 0 at the silhouette
@@ -1070,14 +1174,21 @@ class MaterialBuilder:
         powr.inputs[1].default_value = max(0.0, _get_scalar_ci(mdata, "Falloff", "FalloffExponent", default=3.0))
         links.new(absn.outputs[0], powr.inputs[0])
 
-        opacity = _get_scalar_ci(mdata, "Opacity", default=1.0)
+        opacity = _param_value(nodes, *(_named_scalar(mdata, "Opacity") or ("Opacity", 1.0)), (-760, 240))
         if "falloffsphere" not in mdata.root_material.lower():
-            opacity *= _get_scalar_ci(mdata, "Density", default=1.0)
+            dens = _named_scalar(mdata, "Density")
+            if dens is not None:
+                times = nodes.new("ShaderNodeMath")
+                times.operation = "MULTIPLY"
+                times.location = (-560, 240)
+                links.new(opacity, times.inputs[0])
+                links.new(_param_value(nodes, *dens, (-760, 160)), times.inputs[1])
+                opacity = times.outputs[0]
         alpha = nodes.new("ShaderNodeMath")
         alpha.operation = "MULTIPLY"
         alpha.use_clamp = True
         alpha.location = (-240, 420)
-        alpha.inputs[1].default_value = max(0.0, opacity)
+        links.new(opacity, alpha.inputs[1])
         links.new(powr.outputs[0], alpha.inputs[0])
         alpha_sock = alpha.outputs[0]
 
@@ -1121,11 +1232,13 @@ class MaterialBuilder:
         mat.surface_render_method = "BLENDED"
 
     def _build_fogsheet(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
-        fog_vec = _get_vec_ci(mdata, "Color (A is luminosity)", "Color")
-        fog_col = _clamp_rgb(fog_vec, 1.5) if fog_vec is not None else (0.4, 0.45, 0.5, 1.0)
+        fog_vec = _named_vec(mdata, "Color (A is luminosity)", "Color")
         bsdf.inputs["Base Color"].default_value = (0.0, 0.0, 0.0, 1.0)
         bsdf.inputs["Roughness"].default_value = 1.0
-        bsdf.inputs["Emission Color"].default_value = fog_col
+        if fog_vec is not None:
+            links.new(_param_rgb(nodes, links, *fog_vec, (-760, -200), clamp_max=1.5), bsdf.inputs["Emission Color"])
+        else:
+            bsdf.inputs["Emission Color"].default_value = (0.4, 0.45, 0.5, 1.0)
         bsdf.inputs["Emission Strength"].default_value = 1.0
 
         falloff_node = self._add_tex_node(nodes, links, _get_tex_ci(mdata, "FalloffTexture"), (-520, 320), "FalloffTexture", force_non_color=True)
@@ -1783,5 +1896,26 @@ class MaterialBuilder:
             if family:
                 mat["me3_material_family"] = family
 
+        scale = _named_scalar(mdata, *_EMISSIVE_SCALE_NAMES)
+        if scale is not None:
+            _scale_emission(nodes, links, bsdf, scale)
+
         self._mat_cache[key] = mat
         return mat
+
+
+def _scale_emission(nodes, links, bsdf, scale: Tuple[str, float]) -> None:
+    """Multiply the graph's emission strength (the BSDF's, and an additive Emission node's) by the
+    Value node of scalar parameter `scale`."""
+    value = _param_value(nodes, *scale, (-200, -900))
+    targets = [bsdf.inputs["Emission Strength"]] + [n.inputs["Strength"] for n in nodes if n.bl_idname == "ShaderNodeEmission"]
+    for i, sock in enumerate(targets):
+        mul = nodes.new("ShaderNodeMath")
+        mul.operation = "MULTIPLY"
+        mul.location = (-40, -900 - 160 * i)
+        if sock.is_linked:
+            links.new(sock.links[0].from_socket, mul.inputs[0])
+        else:
+            mul.inputs[0].default_value = sock.default_value
+        links.new(value, mul.inputs[1])
+        links.new(mul.outputs[0], sock)

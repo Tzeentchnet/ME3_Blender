@@ -18,7 +18,11 @@ authored cutscenes are imported from an external tool and baked to world space:
 * any other group moves its actor with an InterpTrackMove (ships, rockets, emitters, characters
   that play gestures), shows and hides it with an InterpTrackVisibility and switches its
   particle system with an InterpTrackToggle. The actor is bound by a Kismet variable or found by
-  its Tag, often in another package of the map (effect_groups, switch_states).
+  its Tag, often in another package of the map (effect_groups, switch_states);
+* InterpTrackFloatMaterialParam / VectorMaterialParam tracks key a parameter of the
+  MaterialInstanceConstant a MaterialInstanceActor holds (hologram glitches, barrier colours,
+  emissive pulses), and InterpTrackFloatProp / ColorProp tracks key a light actor's Brightness
+  and LightColor (light_property); Cutscene.keyed_groups lists both.
 
 Everything here is Blender-independent; blender_import/cutscene_builder.py builds the scene.
 """
@@ -224,6 +228,26 @@ class InterpTrack:
     def is_move(self) -> bool:
         return self.class_name.endswith("TrackMove")
 
+    @property
+    def is_material_param(self) -> bool:
+        """InterpTrackFloatMaterialParam (float_curve) or InterpTrackVectorMaterialParam
+        (vector_curve): keys parameter `property_name` of a MaterialInstanceActor's MatInst."""
+        return self.class_name.endswith("MaterialParam") and bool(self.property_name) and bool(self.float_curve or self.vector_curve)
+
+    @property
+    def light_property(self) -> str:
+        """"brightness" or "color" for a FloatProp / ColorProp track on a light component's
+        Brightness or LightColor (PointLightComponent0.Brightness), else ""."""
+        comp, _, prop = self.property_name.rpartition(".")
+        if "lightcomponent" not in comp.lower():
+            return ""
+        prop = prop.lower()
+        if prop == "brightness" and self.float_curve:
+            return "brightness"
+        if prop == "lightcolor" and self.vector_curve:
+            return "color"
+        return ""
+
     def anim_at(self, t: float, seq_length: Callable[[str], Optional[float]]) -> Optional[Tuple[AnimKey, float]]:
         """InterpTrackAnimControl::GetAnimForTime: (key, position in seconds into its sequence) at `t`.
 
@@ -336,6 +360,14 @@ class InterpGroup:
     def tag(self) -> str:
         """The Tag the group's actor is found by at runtime, or ""."""
         return self.find_actor or (self.binding.tags[0] if self.binding.tags else "")
+
+    @property
+    def material_param_tracks(self) -> List[InterpTrack]:
+        return [t for t in self.tracks if not t.disabled and t.is_material_param]
+
+    @property
+    def light_tracks(self) -> List[InterpTrack]:
+        return [t for t in self.tracks if not t.disabled and t.light_property]
 
     def float_prop(self, name: str) -> Optional[InterpTrack]:
         low = name.lower()
@@ -451,6 +483,17 @@ class Cutscene:
             if id(g) not in skip and not g.is_director and g.anim_track is None
             and not g.binding.player and g.find_actor.lower() != "player"
             and (g.keyed_move_track is not None or g.visibility_track is not None or g.toggle_track is not None)
+        ]
+
+    def keyed_groups(self) -> List[InterpGroup]:
+        """Groups that key a material parameter or a light's brightness or colour, or switch an
+        actor that may be a light (a Toggle track). Cameras, booms and the director are left out."""
+        rigs = self.camera_rigs()
+        skip = {id(r.camera_group) for r in rigs} | {id(r.anim_group) for r in rigs if r.anim_group is not None}
+        return [
+            g for g in self.groups
+            if id(g) not in skip and not g.is_director
+            and (g.material_param_tracks or g.light_tracks or g.toggle_track is not None)
         ]
 
     def _boom_for(self, cam: InterpGroup) -> Optional[InterpGroup]:
@@ -828,6 +871,25 @@ def actor_placement(pkg: ME3Package, actor_uid: int) -> Placement:
         elif low == "drawscale3d" and isinstance(it.value, tuple) and len(it.value) == 3:
             ds3 = it.value
     return loc, rot, ds, ds3
+
+
+def material_instance_of(pkg: ME3Package, actor_uid: int) -> int:
+    """The MatInst (export or import uindex) of a MaterialInstanceActor, or 0."""
+    exp = pkg.get_export(actor_uid) if actor_uid > 0 else None
+    if exp is None or exp.class_name != "MaterialInstanceActor":
+        return 0
+    props, _ = parse_export_properties(pkg, exp)
+    mi = props.get("MatInst", 0)
+    return mi if isinstance(mi, int) else 0
+
+
+def light_color(value: Sequence[float]) -> Tuple[float, float, float]:
+    """A ColorProp key on LightColor as the linear colour the light ends up with.
+
+    UE3 turns the key (a linear colour) into the FColor property with a 1/2.2 power, and the light
+    reads the FColor back with a 2.2 power (level._srgb_byte_to_linear): the key itself, clamped to
+    0..1, give or take the byte rounding."""
+    return tuple(max(0.0, min(1.0, float(c))) for c in value[:3])  # type: ignore[return-value]
 
 
 def find_tagged_actor(pkg: ME3Package, tag: str) -> int:

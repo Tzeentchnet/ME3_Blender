@@ -322,12 +322,7 @@ def _import_single_level_data(
             bl_type = "SUN" if li.light_type == "DIRECTIONAL" else li.light_type
             ldata = bpy.data.lights.new(name=li.name, type=bl_type)
             ldata.color = li.color
-            # Rough intensity mapping; the UE3 values are kept as custom properties for re-balancing.
-            # Sun: UE3 shades with albedo * Brightness, Blender with albedo / pi * strength.
-            if bl_type == "SUN":
-                ldata.energy = li.brightness * math.pi
-            else:
-                ldata.energy = li.brightness * 100.0
+            ldata.energy = light_energy(bl_type, li.brightness)
             if bl_type == "SPOT":
                 ldata.spot_size = math.radians(max(1.0, min(180.0, li.outer_cone_deg * 2.0)))
                 if li.outer_cone_deg > 0:
@@ -343,6 +338,9 @@ def _import_single_level_data(
             ldata["me3_falloff_exponent"] = li.falloff_exponent
 
             lobj = bpy.data.objects.new(name=li.name, object_data=ldata)
+            # What a cutscene finds the light by, to key its brightness and colour
+            lobj["me3_actor"] = li.name
+            lobj["me3_package"] = lvl.package_name
             if links is not None:
                 links.add_light(lobj, li.lightmap_guid, li.lighting_channels)
             lobj.matrix_world = ue3_matrix_to_blender(_offset_ue3_matrix(li.local_to_world, offset))
@@ -351,6 +349,13 @@ def _import_single_level_data(
                 lobj.hide_render = True
             light_col.objects.link(lobj)
             stats.lights += 1
+
+
+def light_energy(bl_type: str, brightness: float) -> float:
+    """Blender light energy for a UE3 Brightness. A rough mapping; each light keeps its UE3 values
+    as custom properties for re-balancing. Sun: UE3 shades with albedo * Brightness, Blender with
+    albedo / pi * strength."""
+    return brightness * math.pi if bl_type == "SUN" else brightness * 100.0
 
 
 class LightLinks:
