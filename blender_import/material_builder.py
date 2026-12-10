@@ -13,6 +13,7 @@ from ..me3_io.material import (
     MaterialData,
     TextureRef,
     character_family,
+    emissive_texture_use,
     flat_material_kind,
     is_frame_window,
     is_ld_hardsurfaces,
@@ -39,7 +40,7 @@ _EMISSIVE_VEC_NAMES = ("Emissive_color", "Emis_Color", "Emissive", "QRN_ARM_ALL_
 _ALPHA_FORMATS = ("PF_DXT5", "PF_DXT3", "PF_A8R8G8B8")
 # Bump when material graphs change: it is part of the reuse key of materials and meshes, so
 # a new import into an older .blend builds the new graphs instead of reusing the old ones.
-MATERIAL_GRAPH_VERSION = 3
+MATERIAL_GRAPH_VERSION = 4
 
 
 def _texture_has_alpha(ref: TextureRef) -> bool:
@@ -882,15 +883,9 @@ class MaterialBuilder:
 
         emis_allowed = _get_switch_ci(mdata, "Emis_Switch", default=True)
         if emis_allowed:
-            emis_ref = mdata.emissive_tex
-            is_mask = emis_ref is not None and (
-                "mask" in emis_ref.param_name.lower()
-                or (
-                    mdata.specular_tex is not None
-                    and emis_ref.export.uindex == mdata.specular_tex.export.uindex
-                    and emis_ref.pkg is mdata.specular_tex.pkg
-                )
-            )
+            emis_use = emissive_texture_use(mdata)
+            emis_ref = mdata.emissive_tex if emis_use in ("mask", "color") else None
+            is_mask = emis_use == "mask"
             emis_node = self._add_tex_node(nodes, links, emis_ref, (-420, -520), "Emissive", force_non_color=is_mask)
             if emis_node is not None and is_mask:
                 # A packed mask (e.g. Mask_emissive pointing at the spec map): light only where

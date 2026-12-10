@@ -200,7 +200,10 @@ def run_blender_tests() -> None:
         sep = clip.inputs[0].links[0].from_node
         assert sep.type == "SEPARATE_COLOR" and clip.inputs[0].links[0].from_socket.name == "Red"
         assert sep.inputs[0].links[0].from_node.image.name.startswith("Pres_Branch_01_Mask")
-    print("[PASS] Packed-sheet materials: LD_Hardsurfaces masks tinted, FrameWindow facade, flat screen/light, water, foliage mask")
+        # Cerberus gunship: Emissive_Dup_Map reuses the spec map, whose alpha marks large hull areas
+        gun = _shuttle_mat("CBT_AGS_NKDa_MAT_1a_INST", resolver.get_package("BioD_Cat002_180Gunship")).node_tree.nodes["Principled BSDF"]
+        assert gun.inputs["Base Color"].links and not gun.inputs["Emission Color"].links, "gunship spec map used as emission"
+    print("[PASS] Packed-sheet materials: LD_Hardsurfaces masks tinted, FrameWindow facade, flat screen/light, water, foliage mask, gunship")
 
     # 3b. Character materials: hair/lash/eye/visor families, skin transmission is not a tint,
     # spec-map emissive masks use one channel, and alpha is a packed channel

@@ -8,6 +8,7 @@ from me3_io.material import (
     MaterialData,
     _classify_texture_slot,
     character_family,
+    emissive_texture_use,
     flat_material_kind,
     is_frame_window,
     is_ld_hardsurfaces,
@@ -170,3 +171,34 @@ def test_is_water():
     assert is_water(water)
     assert not is_water(_mat("Water_Opaque_Floor"))  # opaque: an ordinary surface
     assert not is_water(_mat("Glass_MM"))
+
+
+def _tex(param, tex, uindex, pkg="P"):
+    return SimpleNamespace(param_name=param, pkg=SimpleNamespace(name=pkg), export=SimpleNamespace(object_name=tex, uindex=uindex))
+
+
+def test_emissive_texture_use():
+    m = _mat("HMM_ARM_SAN_Master")
+    assert emissive_texture_use(m) is None
+    # James's armour: a mask parameter on the spec map lights only its alpha strips
+    m.specular_tex = _tex("Specular_Map", "HMM_ARM_SANa_Spec", 5)
+    m.emissive_tex = _tex("Mask_emissive", "HMM_ARM_SANa_Spec", 5)
+    assert emissive_texture_use(m) == "mask"
+    # Cerberus gunship: the spec map duplicated for a stripped effect is not a light
+    gun = _mat("CBT_AGS_NKDa_MAT_1a")
+    gun.specular_tex = _tex("Specular_Map", "CBT_AGS_Spec", 7)
+    gun.emissive_tex = _tex("Emissive_Dup_Map", "CBT_AGS_Spec", 7)
+    assert emissive_texture_use(gun) == "skip"
+    # Same name in another package is a different texture: its colour is the emission
+    gun.emissive_tex = _tex("Emissive_Dup_Map", "CBT_AGS_Spec", 7, pkg="Other")
+    assert emissive_texture_use(gun) == "color"
+    # A non-spec texture that also fills the spec slot keeps the mask treatment
+    pool = _mat("PoolBottom_Mat")
+    pool.specular_tex = _tex("Specular", "PoolBottom_Diff", 3)
+    pool.emissive_tex = _tex("Emissive", "PoolBottom_Diff", 3)
+    assert emissive_texture_use(pool) == "mask"
+    # A dedicated emissive texture is used as colour
+    lit = _mat("ME3_OPAQUE_MM")
+    lit.specular_tex = _tex("Spec", "Panel_Spec", 1)
+    lit.emissive_tex = _tex("Emis", "Panel_Emis", 2)
+    assert emissive_texture_use(lit) == "color"

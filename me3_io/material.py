@@ -236,6 +236,30 @@ def flat_material_kind(mdata: MaterialData) -> Optional[str]:
     return None
 
 
+def emissive_texture_use(mdata: MaterialData) -> Optional[str]:
+    """How the generic graph should use mdata.emissive_tex.
+
+    'mask': a packed mask, lit only where its alpha (or red) is high: a parameter named
+    as a mask (Mask_emissive -> HMM_ARM_SANa_Spec on James's armour), or the specular
+    texture reused under another name (PoolBottom_Mat's Emissive -> PoolBottom_Diff).
+    'skip': a texture named as a spec map, reused for emission under a name that does not
+    say mask (Emissive_Dup_Map -> CBT_AGS_Spec on the Cerberus gunship). The master took
+    the emission from it through stripped expressions (its alpha marks large hull areas
+    for an effect), so neither its colour nor its alpha is a light. 'color': anything else,
+    the texture's colour is the emission. None: no emissive texture.
+    """
+    ref = mdata.emissive_tex
+    if ref is None:
+        return None
+    if "mask" in ref.param_name.lower():
+        return "mask"
+    spec = mdata.specular_tex
+    if spec is None or _ref_key(ref) != _ref_key(spec):
+        return "color"
+    name = ref.export.object_name
+    return "skip" if _classify_texture_slot(name, name) == "specular" else "mask"
+
+
 def _classify_texture_slot(param_name: str, tex_name: str) -> str:
     p = param_name.lower()
     t = tex_name.lower()
