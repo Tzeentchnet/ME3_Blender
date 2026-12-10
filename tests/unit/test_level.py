@@ -63,3 +63,31 @@ def test_cinematic_stages():
     insts = [inst(3, parent=2), inst(2, parent=1), inst(1, stage=True), inst(4), inst(5, parent=4), inst(6, parent=99)]
     assert stage_component_uids(insts) == {1, 2, 3}
     assert stage_component_uids([inst(7, parent=8), inst(8, parent=7)]) == set()  # a cycle ends
+
+
+def _channels(**flags):
+    from me3_io.properties import PropertyCollection, PropertyItem
+
+    items = []
+    for key, on in flags.items():
+        name, _, num = key.rpartition("_") if key[-1].isdigit() else (key, "", "")
+        items.append(PropertyItem(name=name, prop_type="BoolProperty", value=on, name_number=int(num) + 1 if num else 0))
+    return PropertyCollection(items, 0)
+
+
+def test_lighting_channels():
+    from me3_io.level import light_lighting_channels, lighting_channel_flags, primitive_lighting_channels
+
+    # FName numbers keep Cinematic_1 and Cinematic_2 apart
+    assert lighting_channel_flags(_channels(Cinematic_1=True, Cinematic_2=False)) == {"Cinematic_1": True, "Cinematic_2": False}
+    # A light stores only what differs from its template; the rest comes from the archetype, then the class
+    assert light_lighting_channels([None]) == {"BSP", "Static", "Dynamic", "CompositeDynamic"}
+    light = _channels(BSP=False, Static=False, CompositeDynamic=True)
+    template = _channels(Dynamic=False, CompositeDynamic=False)
+    assert light_lighting_channels([light, template]) == {"CompositeDynamic"}  # a character light
+    assert light_lighting_channels([_channels(Unnamed_1=True)]) == {"BSP", "Static", "Dynamic", "CompositeDynamic", "Unnamed_1"}
+    # Meshes: uninitialized ones join Static (fixed) or Dynamic (movable), keeping what is ticked
+    assert primitive_lighting_channels(None, movable=False) == {"Static"}
+    assert primitive_lighting_channels(_channels(Unnamed_1=True), movable=False) == {"Static", "Unnamed_1"}
+    assert primitive_lighting_channels(_channels(bInitialized=True, Unnamed_1=True), movable=False) == {"Unnamed_1"}
+    assert primitive_lighting_channels(None, movable=True, light_environment=True) == {"Dynamic", "CompositeDynamic"}

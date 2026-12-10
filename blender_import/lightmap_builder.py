@@ -289,6 +289,7 @@ class LightMapBuilder:
             return self._group
         for ng in bpy.data.node_groups:
             if ng.get(ME3_KEY) == GROUP_KEY and ng.library is None:
+                _no_diffuse_bounce(ng)  # groups from older imports get it too
                 self._group = ng
                 return ng
         ng = bpy.data.node_groups.new(GROUP_NAME, "ShaderNodeTree")
@@ -317,21 +318,38 @@ class LightMapBuilder:
         ng.links.new(mul.outputs["Result"], emis.inputs["Color"])
         ng.links.new(strength.outputs[0], emis.inputs["Strength"])
         ng.links.new(emis.outputs["Emission"], n_out.inputs["Emission"])
+        _no_diffuse_bounce(ng)
         self._group = ng
         return ng
 
-    # ---- lights ----
 
-    def receivers_collection(self, name: str) -> Optional[bpy.types.Collection]:
-        """A collection (not linked to the scene) of every light-mapped object, for light linking."""
-        if not self.lit_objects:
-            return None
-        col = bpy.data.collections.new(name)
-        for obj in self.lit_objects:
-            col.objects.link(obj)
-        for child in col.collection_objects:
-            child.light_linking.link_state = "EXCLUDE"
-        return col
+_BOUNCE_NODE = "No Diffuse Bounce"
+
+
+def _no_diffuse_bounce(ng: bpy.types.ShaderNodeTree) -> None:
+    """Light-maps already hold the bounced light: keep their emission out of diffuse rays, so
+    Cycles (and EEVEE ray tracing) doesn't bounce it onto other surfaces a second time.
+    Camera and glossy rays still see it."""
+    if ng.nodes.get(_BOUNCE_NODE) is not None:
+        return
+    strength = ng.nodes.get("Strength")
+    emis = next((n for n in ng.nodes if n.type == "EMISSION"), None)
+    if strength is None or emis is None:
+        return
+    path = ng.nodes.new("ShaderNodeLightPath")
+    path.location = (-500, -320)
+    gate = ng.nodes.new("ShaderNodeMath")
+    gate.name = gate.label = _BOUNCE_NODE
+    gate.operation = "MULTIPLY"
+    gate.location = (-80, -260)
+    inv = ng.nodes.new("ShaderNodeMath")
+    inv.operation = "SUBTRACT"
+    inv.inputs[0].default_value = 1.0
+    inv.location = (-250, -380)
+    ng.links.new(path.outputs["Is Diffuse Ray"], inv.inputs[1])
+    ng.links.new(strength.outputs[0], gate.inputs[0])
+    ng.links.new(inv.outputs[0], gate.inputs[1])
+    ng.links.new(gate.outputs[0], emis.inputs["Strength"])
 
 
 def exclude_from_light(light_obj: bpy.types.Object, receivers: bpy.types.Collection) -> None:

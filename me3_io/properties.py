@@ -63,6 +63,12 @@ class PropertyItem:
     array_index: int = 0
     struct_type: str = ""
     enum_type: str = ""
+    # FName number of the property's name: Cinematic_1 is "Cinematic" with number 2
+    name_number: int = 0
+
+    @property
+    def full_name(self) -> str:
+        return f"{self.name}_{self.name_number - 1}" if self.name_number > 0 else self.name
 
 
 class PropertyCollection:
@@ -334,6 +340,7 @@ def read_tagged_properties(
                 name=pname.name,
                 prop_type=ptype.name,
                 value=val,
+                name_number=pname.number,
                 array_index=arr_idx,
                 struct_type=struct_type,
                 enum_type=enum_type,

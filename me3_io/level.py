@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Collection, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Collection, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
 
@@ -81,6 +81,8 @@ class StaticMeshInstance:
     # Baked lighting; its texture uindices belong to light_map_pkg (the level package).
     light_map: Optional[LightMap] = None
     light_map_pkg: Optional[ME3Package] = None
+    # Lighting channels the mesh is in (see primitive_lighting_channels)
+    lighting_channels: FrozenSet[str] = frozenset(("Static",))
 
 
 @dataclass(slots=True)
@@ -96,6 +98,7 @@ class SkeletalMeshInstance:
     actor_class: str = ""
     # A cinematic BioStage rig (see is_cinematic_stage)
     stage: bool = False
+    lighting_channels: FrozenSet[str] = frozenset(("Dynamic", "CompositeDynamic"))
 
 
 def is_cinematic_stage(actor_name: str, actor_class: str) -> bool:
@@ -136,6 +139,8 @@ class LightInstance:
     outer_cone_deg: float = 44.0
     enabled: bool = True
     lightmap_guid: Optional[bytes] = None  # light-maps list the GUIDs of the lights baked into them
+    # Lighting channels the light reaches: it lights a mesh only if their channels overlap
+    lighting_channels: FrozenSet[str] = frozenset(("BSP", "Static", "Dynamic", "CompositeDynamic"))
 
 
 @dataclass(slots=True)
@@ -220,7 +225,7 @@ def _resolve_component_props_with_archetype(
     """Parse component properties and inherit missing mesh/material/transform keys along archetype chain."""
     cprops, c_rem = parse_export_properties(pkg, c_exp)
     merged: Dict[str, Tuple[ME3Package, object]] = {}
-    track_keys = ("StaticMesh", "SkeletalMesh", "Materials", "Translation", "Rotation", "Scale", "Scale3D", "HiddenGame")
+    track_keys = ("StaticMesh", "SkeletalMesh", "Materials", "Translation", "Rotation", "Scale", "Scale3D", "HiddenGame", "LightingChannels")
     for k in track_keys:
         if k in cprops:
             merged[k] = (pkg, cprops.get(k))
@@ -284,6 +289,52 @@ _LIGHT_DEFAULTS: Dict[str, object] = {
 }
 
 
+# Engine.Default__LightComponent: lights reach BSP, static and dynamic primitives and
+# character light environments (CompositeDynamic) unless a template or the light says not.
+LIGHT_CHANNEL_DEFAULTS: Dict[str, bool] = {"BSP": True, "Static": True, "Dynamic": True, "CompositeDynamic": True}
+# Actor classes whose meshes move, so UE3 puts them in the Dynamic channel by default
+_MOVABLE_ACTOR_TOKENS = ("interp", "kactor", "mover", "pawn", "stunt", "skeletal", "stage")
+
+
+def lighting_channel_flags(pc: Optional[PropertyCollection]) -> Dict[str, bool]:
+    """The fields a LightingChannels struct stores (only those that differ from its template),
+    keyed by full name (Cinematic_1, Unnamed_3, ...)."""
+    if not isinstance(pc, PropertyCollection):
+        return {}
+    return {it.full_name: bool(it.value) for it in pc.items}
+
+
+def light_lighting_channels(chain: Sequence[Optional[PropertyCollection]]) -> FrozenSet[str]:
+    """A light's channels: per field, the first of the light, its archetypes, then the class default."""
+    flags: Dict[str, bool] = {}
+    for pc in chain:
+        for k, v in lighting_channel_flags(pc).items():
+            flags.setdefault(k, v)
+    for k, v in LIGHT_CHANNEL_DEFAULTS.items():
+        flags.setdefault(k, v)
+    return frozenset(k for k, v in flags.items() if v and k != "bInitialized")
+
+
+def primitive_lighting_channels(
+    pc: Optional[PropertyCollection], movable: bool, light_environment: bool = False
+) -> FrozenSet[str]:
+    """A mesh's channels. Until bInitialized is set, UE3 adds Static to meshes that don't move
+    and Dynamic to those that do, keeping any channel already ticked. Meshes with a light
+    environment (skeletal props) also take the lights composited into it (CompositeDynamic)."""
+    flags = lighting_channel_flags(pc)
+    on = {k for k, v in flags.items() if v and k != "bInitialized"}
+    if not flags.get("bInitialized"):
+        on.add("Dynamic" if movable else "Static")
+    if light_environment:
+        on.add("CompositeDynamic")
+    return frozenset(on)
+
+
+def is_movable_actor_class(actor_class: str) -> bool:
+    low = actor_class.lower()
+    return any(t in low for t in _MOVABLE_ACTOR_TOKENS)
+
+
 def _srgb_byte_to_linear(c: int) -> float:
     """UE3 converts FColor to FLinearColor with a 2.2 power curve."""
     return (max(0, min(255, int(c))) / 255.0) ** 2.2
@@ -301,9 +352,10 @@ def _light_props_with_archetype(
     store the values that differ from that template.
     """
     out: Dict[str, object] = {k: cprops.get(k) for k in _LIGHT_DEFAULTS if cprops.get(k) is not None}
+    channel_chain = [cprops.get("LightingChannels")]
     cur_pkg, cur_exp = pkg, c_exp
     for _ in range(4):
-        if len(out) == len(_LIGHT_DEFAULTS) or cur_exp.archetype_index == 0:
+        if cur_exp.archetype_index == 0:
             break
         arch_uid = cur_exp.archetype_index
         ares = (
@@ -322,8 +374,10 @@ def _light_props_with_archetype(
         for k in _LIGHT_DEFAULTS:
             if k not in out and aprops.get(k) is not None:
                 out[k] = aprops.get(k)
+        channel_chain.append(aprops.get("LightingChannels"))
     for k, v in _LIGHT_DEFAULTS.items():
         out.setdefault(k, v)
+    out["LightingChannels"] = light_lighting_channels(channel_chain)
     return out
 
 
@@ -369,6 +423,7 @@ def _extract_light_from_component(
         enabled=bool(lp["bEnabled"]),
         # The component's own: an archetype's GUID belongs to the template, not this light
         lightmap_guid=bytes(guid) if isinstance(guid := cprops.get("LightmapGuid"), (bytes, bytearray)) else None,
+        lighting_channels=lp["LightingChannels"],
     )
 
 
@@ -597,6 +652,7 @@ def parse_level(
                         override_vertex_colors=lod.override_vertex_colors,
                         light_map=lod.light_map,
                         light_map_pkg=pkg,
+                        lighting_channels=primitive_lighting_channels(cprops.get("LightingChannels"), movable=False),
                     )
                 )
             continue
@@ -732,6 +788,10 @@ def parse_level(
                             override_vertex_colors=lod.override_vertex_colors,
                             light_map=lod.light_map,
                             light_map_pkg=pkg,
+                            lighting_channels=primitive_lighting_channels(
+                                merged["LightingChannels"][1] if "LightingChannels" in merged else None,
+                                movable=is_movable_actor_class(cls),
+                            ),
                         )
                     )
                 except Exception as ex:
@@ -770,6 +830,11 @@ def parse_level(
                             parent_component_uid=pac_uid,
                             actor_class=cls,
                             stage=is_cinematic_stage(a_exp.object_name, cls),
+                            lighting_channels=primitive_lighting_channels(
+                                merged["LightingChannels"][1] if "LightingChannels" in merged else None,
+                                movable=True,
+                                light_environment=True,
+                            ),
                         )
                     )
                 except Exception as ex:

@@ -79,7 +79,7 @@ Selecting a `BioP_*` level lists its streaming sub-levels under the level list, 
 | Hide Volumetrics | On by default. Hides light shafts, glow shells and fog sheets (objects whose materials all come from a volumetric master) in the viewport: their eye is off in the Outliner, and Alt+H shows them again. They still render |
 | Max Tex Size | Largest mip imported: 512, 1024, 2048 or 4096 px |
 
-Each level becomes a collection, with one child collection per sub-level and a `<level>_Lights` collection. Identical meshes share one mesh datablock across instances (skeletal props share their armature too).
+Each level becomes a collection, with one child collection per sub-level and a `<level>_Lights` collection. Lights keep the game's **lighting channels**: a UE3 light only lights meshes that share a channel with it, and most lights in a level are character lights (channel `CompositeDynamic` only) that never touch the walls. Each light is light-linked away from the level meshes it doesn't light in the game, through `<level>_LightLink` collections (not linked to the scene; lights with the same channels share one). A light's channels are in its `me3_lighting_channels` custom property. Identical meshes share one mesh datablock across instances (skeletal props share their armature too).
 
 Some instances have their own per-vertex data: painted vertex colours, and vertex light-maps. Those instances still use the shared mesh. Each import keeps the per-instance values in hidden point-only `<level>_VertexData_*` objects, and an **ME3 Color** or **ME3 me3_lightmap** Geometry Nodes modifier on the instance adds them to its mesh as a colour attribute. Applying the modifier gives the object its own mesh with the colours baked in. Painted colours whose vertex count doesn't match the mesh are ignored, as in the game.
 
@@ -90,12 +90,12 @@ Later imports into the same `.blend`, including after saving and reopening it, r
 Most of a level's in-game lighting is baked into light-maps; the lights themselves mostly light characters. With **Light-Maps** on:
 
 - Each light-mapped mesh gets a variant of its material (`<material>_LM`) that adds *base colour × light-map* as emission to the material's BSDF, the way the game multiplies a light-map into the diffuse colour.
-- Lights baked into those light-maps are light-linked away from the light-mapped meshes (through a `<level>_Lightmapped` collection), so they still light characters and other unbaked objects without lighting the level twice.
-- One shared node group, **ME3 Baked Light**, holds a *Strength* value that scales every light-map in the file at once.
+- Lights baked into those light-maps are also light-linked away from the light-mapped meshes (marked `me3_baked`), so they still light characters and other unbaked objects without lighting the level twice.
+- One shared node group, **ME3 Baked Light**, holds a *Strength* value that scales every light-map in the file at once. Its emission is left out of diffuse bounces (*No Diffuse Bounce*), because the light-maps already hold the bounced light; in Cycles it would otherwise light the level a second time.
 
 ME3 has seven light-map types. Texture light-maps are read from atlases in the shader; each instance's place in the atlas is stored in object custom properties (`me3_lm_uv_scale`, `me3_lm_uv_bias`, `me3_lm_scale0`...). Vertex light-maps reach each instance as the `me3_lightmap` colour attribute (see below), so the instances still share their mesh.
 
-Use the **Standard** view transform to see the light-maps as the game shows them; AgX and Filmic compress the brighter values. Normal maps don't yet change the baked light: every surface is shaded as if flat.
+To preview the in-game look: import with **Light-Maps** on, use **Rendered** shading in EEVEE, set **Color Management > View Transform** to **Standard** (AgX and Filmic compress the brighter values), and set the World's strength to 0. The world's ambient light isn't in the game; the light-maps already hold the sky light. What is left is what the game shows: light-maps, plus the few unbaked lights that light the level's meshes (movable and toggleable lights). Character lights light only characters and skeletal props. Normal maps don't yet change the baked light: every surface is shaded as if flat.
 
 ### 2. File → Import menu
 

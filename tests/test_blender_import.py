@@ -504,6 +504,19 @@ def run_blender_tests() -> None:
     # Hide Lights is off by default
     cat_lights = [o for o in bpy.data.collections["BioP_Cat002"].all_objects if o.type == "LIGHT"]
     assert stats.lights_hidden == 0 and not any(o.hide_get() for o in cat_lights)
+    # Lighting channels: character lights (CompositeDynamic only) leave every static mesh out
+    char_lights = [o for o in cat_lights if o["me3_lighting_channels"] == "CompositeDynamic"]
+    assert char_lights and stats.lights_linked >= len(char_lights), (len(char_lights), stats.lights_linked)
+    excluded = char_lights[0].light_linking.receiver_collection
+    assert excluded is not None and {o.as_pointer() for o in static_objs} <= {o.as_pointer() for o in excluded.objects}
+    assert all(c.light_linking.link_state == "EXCLUDE" for c in excluded.collection_objects)
+    world_lights = [o for o in cat_lights if "Static" in o["me3_lighting_channels"].split(", ")]
+    # ...while a world light leaves out only the few meshes on other channels
+    def _left_out(o):
+        rc = o.light_linking.receiver_collection
+        return len(rc.objects) if rc is not None else 0
+    assert world_lights and min(_left_out(o) for o in world_lights) < len(static_objs) // 4, [_left_out(o) for o in world_lights[:5]]
+    print(f"[PASS] Lighting channels: {len(char_lights)} character lights skip the level, {stats.lights_linked} lights light-linked")
     print(f"[PASS] Mesh Names: {len(static_objs)} static objects named after their mesh, actor kept in me3_actor")
     # Cinematic Stages (default Hide): the shuttle's BioStage rig goes to an excluded _Stages collection
     stage_col = bpy.data.collections.get("BioA_Cat002_050Shuttle_Stages")
@@ -549,6 +562,8 @@ def run_blender_tests() -> None:
     baked_lights = [o for o in lm_col.all_objects if o.type == "LIGHT" and o.get("me3_baked")]
     assert lm_stats.lightmapped_instances == len(lit) >= 10 and vert_lit and tex_lit, (lm_stats.lightmapped_instances, len(lit), len(vert_lit), len(tex_lit))
     assert baked_lights and baked_lights[0].light_linking.receiver_collection is not None
+    bounce = bpy.data.node_groups["ME3 Baked Light"].nodes.get("No Diffuse Bounce")
+    assert bounce is not None and bounce.outputs[0].links[0].to_node.type == "EMISSION"
     assert all(o.data.get("me3_key") is not None for o in vert_lit), "vertex light-mapped instance lost its shared mesh"
     for o in vert_lit:
         _check_vertex_data(o, "me3_lightmap")

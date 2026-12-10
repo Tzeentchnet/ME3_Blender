@@ -62,6 +62,7 @@ class LevelImportStats:
     lightmapped_instances: int = 0
     volumetrics_hidden: int = 0
     lights_hidden: int = 0
+    lights_linked: int = 0  # lights light-linked away from meshes they don't light in the game
     skipped_characters: int = 0
     stages_hidden: int = 0
     stages_skipped: int = 0
@@ -205,7 +206,7 @@ def _import_single_level_data(
     seen_unique_meshes: Set[str],
     offset: Tuple[float, float, float] = (0.0, 0.0, 0.0),
     lm_builder: Optional[LightMapBuilder] = None,
-    light_objs: Optional[List[Tuple[bpy.types.Object, Optional[bytes]]]] = None,
+    links: Optional[LightLinks] = None,
     vertex_data: Optional[VertexDataStore] = None,
 ) -> None:
     hidden_col = _HiddenCollection(target_col, f"{lvl.package_name}_Hidden")
@@ -226,6 +227,8 @@ def _import_single_level_data(
                 vertex_data.add(obj, "Color", vcols)
             obj.matrix_world = ue3_matrix_to_blender(_offset_ue3_matrix(inst.local_to_world, offset))
             (hidden_col.get() if inst.hidden else target_col).objects.link(obj)
+            if links is not None:
+                links.add_receiver(obj, inst.lighting_channels)
             _apply_material_overrides(obj, inst.material_overrides, mat_builder)
             if lm_builder is not None and inst.light_map is not None:
                 try:
@@ -284,6 +287,8 @@ def _import_single_level_data(
                 if s_inst.component_uid:
                     comp_armatures[s_inst.component_uid] = arm_obj
                 _apply_material_overrides(mesh_obj, s_inst.material_overrides, mat_builder)
+                if links is not None:
+                    links.add_receiver(mesh_obj, s_inst.lighting_channels)
                 stats.skeletal_instances += 1
                 if staged:
                     stats.stages_hidden += s_inst.stage
@@ -319,8 +324,8 @@ def _import_single_level_data(
             ldata["me3_falloff_exponent"] = li.falloff_exponent
 
             lobj = bpy.data.objects.new(name=li.name, object_data=ldata)
-            if light_objs is not None:
-                light_objs.append((lobj, li.lightmap_guid))
+            if links is not None:
+                links.add_light(lobj, li.lightmap_guid, li.lighting_channels)
             lobj.matrix_world = ue3_matrix_to_blender(_offset_ue3_matrix(li.local_to_world, offset))
             if not li.enabled:
                 lobj.hide_viewport = True
@@ -329,21 +334,63 @@ def _import_single_level_data(
             stats.lights += 1
 
 
-def _link_baked_lights(
-    lm_builder: LightMapBuilder,
-    light_objs: List[Tuple[bpy.types.Object, Optional[bytes]]],
-    collection_name: str,
-) -> None:
-    """Stop lights that are baked into light-maps from lighting the light-mapped objects again."""
-    baked = [lobj for lobj, guid in light_objs if guid is not None and guid in lm_builder.baked_light_guids]
-    if not baked:
-        return
-    receivers = lm_builder.receivers_collection(collection_name)
-    if receivers is None:
-        return
-    for lobj in baked:
-        exclude_from_light(lobj, receivers)
-        lobj["me3_baked"] = True
+class LightLinks:
+    """The lights and meshes of one level import, light-linked once it is done (see link).
+
+    UE3 lights a mesh only if their lighting channels overlap: most lights that light
+    characters (CompositeDynamic only) never touch the level's static meshes. Lights baked
+    into light-maps don't light the light-mapped meshes again either.
+    """
+
+    def __init__(self) -> None:
+        self.lights: List[Tuple[bpy.types.Object, Optional[bytes], FrozenSet[str]]] = []
+        self.receivers: List[Tuple[bpy.types.Object, FrozenSet[str]]] = []
+
+    def add_light(self, lobj: bpy.types.Object, guid: Optional[bytes], channels: FrozenSet[str]) -> None:
+        self.lights.append((lobj, guid, channels))
+        lobj["me3_lighting_channels"] = ", ".join(sorted(channels))
+
+    def add_receiver(self, obj: bpy.types.Object, channels: FrozenSet[str]) -> None:
+        self.receivers.append((obj, channels))
+
+    def light_objects(self):
+        return (lobj for lobj, _guid, _ch in self.lights)
+
+    def link(self, name: str, lm_builder: Optional[LightMapBuilder]) -> int:
+        """Exclude each light from the meshes it doesn't light in the game. Lights with the same
+        channels (and baked state) share one receiver collection. Returns how many lights."""
+        baked_guids = lm_builder.baked_light_guids if lm_builder is not None else set()
+        lit = lm_builder.lit_objects if lm_builder is not None else []
+        groups: Dict[Tuple[FrozenSet[str], bool], Optional[bpy.types.Collection]] = {}
+        linked = 0
+        for lobj, guid, channels in self.lights:
+            baked = guid is not None and guid in baked_guids
+            if baked:
+                lobj["me3_baked"] = True
+            key = (channels, baked)
+            if key not in groups:
+                excluded = [obj for obj, obj_ch in self.receivers if not (obj_ch & channels)]
+                if baked:
+                    seen = {obj.as_pointer() for obj in excluded}
+                    excluded += [obj for obj in lit if obj.as_pointer() not in seen]
+                groups[key] = self._collection(name, excluded, channels, baked) if excluded else None
+            col = groups[key]
+            if col is not None:
+                exclude_from_light(lobj, col)
+                linked += 1
+        return linked
+
+    @staticmethod
+    def _collection(name: str, objects, channels: FrozenSet[str], baked: bool) -> bpy.types.Collection:
+        """A collection (not linked to the scene) of the objects a light leaves out."""
+        col = bpy.data.collections.new(f"{name}_LightLink")
+        col["me3_light_channels"] = ", ".join(sorted(channels))
+        col["me3_baked"] = baked
+        for obj in objects:
+            col.objects.link(obj)
+        for child in col.collection_objects:
+            child.light_linking.link_state = "EXCLUDE"
+        return col
 
 
 def level_hint_packages(root_pkg: ME3Package, resolver: AssetResolver, streaming_names: List[str]) -> List[str]:
@@ -392,14 +439,14 @@ def _import_one_level(
     total: int,
     offset: Tuple[float, float, float] = (0.0, 0.0, 0.0),
     lm_builder: Optional[LightMapBuilder] = None,
-    light_objs: Optional[List[Tuple[bpy.types.Object, Optional[bytes]]]] = None,
+    links: Optional[LightLinks] = None,
     vertex_data: Optional[VertexDataStore] = None,
 ) -> None:
     t0 = time.perf_counter()
     before = stats.static_instances
     _import_single_level_data(
         lvl, col, mesh_builder, mat_builder, options, stats, seen_unique_meshes, offset=offset,
-        lm_builder=lm_builder, light_objs=light_objs, vertex_data=vertex_data,
+        lm_builder=lm_builder, links=links, vertex_data=vertex_data,
     )
     stats.sublevels_loaded += 1
     print(
@@ -445,23 +492,22 @@ def import_level_package(
     hints = level_hint_packages(root_pkg, resolver, [s.package_name for s in parse_streaming_levels(root_pkg)])
     t0 = time.perf_counter()
     with resolver.collect_issues() as issues, resolver.hint_scope(hints), resolver.large_cache():
-        light_objs: List[Tuple[bpy.types.Object, Optional[bytes]]] = []
+        links = LightLinks()
         vertex_data = VertexDataStore(f"{root_pkg.name}_VertexData")
         _import_level_tree(
-            root_pkg, root_col, resolver, options, stats, mesh_builder, mat_builder, lm_builder, light_objs, vertex_data
+            root_pkg, root_col, resolver, options, stats, mesh_builder, mat_builder, lm_builder, links, vertex_data
         )
         vertex_data.finish()
-        if lm_builder is not None:
-            _link_baked_lights(lm_builder, light_objs, f"{root_pkg.name}_Lightmapped")
+        stats.lights_linked = links.link(root_pkg.name, lm_builder)
         if options.hide_volumetrics and mat_builder is not None:
             stats.volumetrics_hidden = hide_volumetric_objects(root_col.all_objects)
         if options.hide_lights:
-            stats.lights_hidden = hide_lights(lobj for lobj, _guid in light_objs)
+            stats.lights_hidden = hide_lights(links.light_objects())
     stats.issues = issues
     print(
         f"[ME3] Imported {root_pkg.name}: {stats.sublevels_loaded} level(s), {stats.static_instances} static "
         f"({stats.unique_static_meshes} unique, {stats.lightmapped_instances} light-mapped), "
-        f"{stats.skeletal_instances} skeletal, {stats.lights} lights ({stats.lights_hidden} hidden), "
+        f"{stats.skeletal_instances} skeletal, {stats.lights} lights ({stats.lights_hidden} hidden, {stats.lights_linked} light-linked), "
         f"{stats.volumetrics_hidden} volumetric hidden, "
         f"{stats.stages_hidden} stages hidden, {stats.stages_skipped} stages skipped, "
         f"{stats.skipped_characters} characters skipped in {time.perf_counter() - t0:.1f}s"
@@ -481,7 +527,7 @@ def _import_level_tree(
     mesh_builder: MeshBuilder,
     mat_builder: Optional[MaterialBuilder],
     lm_builder: Optional[LightMapBuilder] = None,
-    light_objs: Optional[List[Tuple[bpy.types.Object, Optional[bytes]]]] = None,
+    links: Optional[LightLinks] = None,
     vertex_data: Optional[VertexDataStore] = None,
 ) -> None:
     seen_unique_meshes: Set[str] = set()
@@ -518,7 +564,7 @@ def _import_level_tree(
     try:
         _import_one_level(
             root_lvl, root_col, mesh_builder, mat_builder, options, stats, seen_unique_meshes, 1, total,
-            lm_builder=lm_builder, light_objs=light_objs, vertex_data=vertex_data,
+            lm_builder=lm_builder, links=links, vertex_data=vertex_data,
         )
 
         for idx, sref in enumerate(todo, start=2):
@@ -533,7 +579,7 @@ def _import_level_tree(
             sub_lvl = _parse(sub_pkg)
             _import_one_level(
                 sub_lvl, sub_col, mesh_builder, mat_builder, options, stats, seen_unique_meshes, idx, total,
-                offset=sref.offset, lm_builder=lm_builder, light_objs=light_objs, vertex_data=vertex_data,
+                offset=sref.offset, lm_builder=lm_builder, links=links, vertex_data=vertex_data,
             )
     finally:
         if wm is not None:
