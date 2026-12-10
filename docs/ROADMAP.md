@@ -224,4 +224,4 @@ These are bigger bets. Each needs a short spike before it's scheduled.
 5. ~~Cross-import asset reuse (N3), the sub-level checklist (N5) and SFAR block reads (3.7).~~ Done.
 6. Baked lighting mode. First version done (N7); open items listed there.
 7. ~~A spike on material graph translation.~~ Done: not feasible, cooked materials keep only parameter nodes (see §4).
-8. Cinematics (§4.2). Spike done; cutscene cameras (boom and Move-track), characters, skeletal props, light rigs, moved actors and effects imported. Shepard's face, keyed materials and lights next.
+8. Cinematics (§4.2). Spike done; cutscene cameras (boom and Move-track), characters, skeletal props, light rigs, moved actors and effects imported. Shepard's face, keyed materials and lights next. The remaining work is collected in [cutscene-plan](cutscene-plan.md).
