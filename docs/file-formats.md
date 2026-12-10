@@ -429,15 +429,17 @@ Source frames are `1/30 s` apart: every sampled sequence has `SequenceLength == 
 
 All `NoW` codecs reconstruct `w = sqrt(max(0, 1 - (x^2 + y^2 + z^2)))` (normalizing `(x, y, z, 0)` if `x^2 + y^2 + z^2 >= 1`).
 
-| Format | Per-Track Header | Per-Key Payload | Decoding |
+**Every rotation track with more than one key starts with a 24-byte header** (`mins` `<3f`, `rngs` `<3f`), whatever its format. Stock UE3 writes it for `ACF_IntervalFixed32NoW` only; BioWare's compressor writes it for `ACF_Float96NoW` and `ACF_BioFixed48` too, and only `ACF_IntervalFixed32NoW` uses the values. A track with one key is stored as `ACF_Float96NoW` without the header. Checked from the gaps between `CompressedTrackOffsets` on about 68,600 multi-key rotation tracks sampled in the 2012 game and the Legendary Edition's three games: every one fits `24 + num_keys x key size` (then the key times, for `AKF_VariableKeyLerp`), for both formats and both key encodings. Translation tracks have no header unless their format is `ACF_IntervalFixed32NoW` (`ACF_None` tracks are exactly `12 x num_keys` bytes). Read as keys, the header shifts every value by two keys and puts the variable key times inside the values: Float96NoW sequences then hold one wrong pose (fixed; see [workdone.md](workdone.md) N8).
+
+| Format | Per-Track Header (`num_keys > 1`) | Per-Key Payload | Decoding |
 | --- | --- | --- | --- |
-| `ACF_Float96NoW` or `num_keys == 1` | None | `12 bytes` (`<3f`) | `(x, y, z)` + reconstructed `w`. |
-| `None`, `ACF_None` | None | `16 bytes` (`<4f`) | Direct `(x, y, z, w)`. |
-| `ACF_BioFixed48` | `24 bytes` (6 floats, skipped) | `6 bytes` (`<3H`) | BioWare 15-bit smallest-three quaternion: `shift = ((u0 >> 15) << 1) \| (u1 >> 15)` selects omitted largest component (`0=X, 1=Y, 2=Z, 3=W`); remaining 3 components decoded via `((u & 0x7FFF) / 32767.0 * 2.0 - 1.0) / sqrt(2)`. |
-| `ACF_Fixed48NoW` | None | `6 bytes` (`<3H`) | `(u - 32767.0) / 32767.0` for `x, y, z` + reconstructed `w`. |
+| `ACF_Float96NoW`, or any format when `num_keys == 1` | `24 bytes` (unused); none for a single key | `12 bytes` (`<3f`) | `(x, y, z)` + reconstructed `w`. |
+| `None`, `ACF_None` | `24 bytes` (unused; not seen in the data) | `16 bytes` (`<4f`) | Direct `(x, y, z, w)`. |
+| `ACF_BioFixed48` | `24 bytes` (unused) | `6 bytes` (`<3H`) | BioWare 15-bit smallest-three quaternion: `shift = ((u0 >> 15) << 1) \| (u1 >> 15)` selects omitted largest component (`0=X, 1=Y, 2=Z, 3=W`); remaining 3 components decoded via `((u & 0x7FFF) / 32767.0 * 2.0 - 1.0) / sqrt(2)`. |
+| `ACF_Fixed48NoW` | `24 bytes` (unused; not seen in the data) | `6 bytes` (`<3H`) | `(u - 32767.0) / 32767.0` for `x, y, z` + reconstructed `w`. |
 | `ACF_IntervalFixed32NoW` | `24 bytes` (`mins` `<3f`, `rngs` `<3f`) | `4 bytes` (`uint32`) | Unsigned `11 / 11 / 10` bitfields scaled into `[mins, mins + rngs]` + reconstructed `w`. |
-| `ACF_Fixed32NoW` | None | `4 bytes` (`uint32`) | Signed `11 / 11 / 10` bitfields: `(ix - 1023)/1023`, `(iy - 1023)/1023`, `(iz - 511)/511` + reconstructed `w`. |
-| `ACF_Identity` | None | `0 bytes` | `(0.0, 0.0, 0.0, 1.0)` for all keys. |
+| `ACF_Fixed32NoW` | `24 bytes` (unused; not seen in the data) | `4 bytes` (`uint32`) | Signed `11 / 11 / 10` bitfields: `(ix - 1023)/1023`, `(iy - 1023)/1023`, `(iz - 511)/511` + reconstructed `w`. |
+| `ACF_Identity` | `24 bytes` (unused; not seen in the data) | `0 bytes` | `(0.0, 0.0, 0.0, 1.0)` for all keys. |
 
 ---
 

@@ -191,7 +191,7 @@ def _decode_rot_track(
     # A track with more than one key starts with a 24-byte header (float3 mins, float3 ranges)
     # whatever its format: BioWare's compressor writes it for Float96NoW and BioFixed48 too, where
     # stock UE3 writes it for IntervalFixed32NoW only. Checked on every multi-key rotation track
-    # sampled in all four games (about 45,000; Float96NoW and BioFixed48, constant and variable
+    # sampled in all four games (about 68,600; Float96NoW and BioFixed48, constant and variable
     # keys). A single key is always Float96NoW, without the header.
     mins = rngs = (0.0, 0.0, 0.0)
     if num_keys > 1:

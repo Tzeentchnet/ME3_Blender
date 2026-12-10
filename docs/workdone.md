@@ -119,6 +119,16 @@ Five of the six are fixed. Item c (game tangents) is open and on the [roadmap](R
 
 The open items (the brightness check, the specular term, the defaults) are on the [roadmap](ROADMAP.md) under N7.
 
+### N8 [High] Float96NoW animations hold one wrong pose ✅ Fixed
+
+**Found:** in the Earth trial cutscene (`BioD_ProEar_140Invasion`), Shepard snapped into a mid-air pose at frame 415 and held it, with only the root moving, until about frame 1100. In the 12.6 s sequence `proear_trial_reapers_11` (frames 718-1096) Shepard didn't move at all. Shepard's keys 5 to 12 play sequences stored as `ACF_Float96NoW`; the `ACF_BioFixed48` ones around them played correctly. The decoded variable key times of the Float96NoW tracks were not frame numbers (`61, 97, 135, 186, 157, 14` in a 31-frame sequence; `28075, 47866, …` in sequence 11), so Blender keyed them outside the sequence.
+
+**Cause:** every multi-key rotation track starts with a 24-byte `mins` / `rngs` header, in every format ([file-formats](file-formats.md) §3.5). The reader skipped it for BioFixed48 and IntervalFixed32NoW only. For Float96NoW it read the header as two keys, which shifted every value by two keys and put the key times inside the values. In the Blender Actions, Shepard's Float96NoW sequences had 4 to 74 moving rotation curves out of 292, the BioFixed48 ones 216 to 241.
+
+**Evidence:** the gap from one track's offset to the next fits `24 + num_keys x key size`, then the aligned key times, on every multi-key rotation track sampled: 6,301 in three ME3 packages, about 21,800 in 25 more, and about 40,000 in 45 packages of the Legendary Edition's three games. That covers both Float96NoW and BioFixed48, with constant and variable keys.
+
+**Fix:** `_decode_rot_track` reads the header whenever a track has more than one key; IntervalFixed32NoW uses it, the others skip it. Every animation import with Float96NoW sequences was affected, not only cutscenes (Shepard's first and fourth sequences too, but they are near-still idles). Checked: the decoded key times count up from 0 in all 17 of Shepard's sequences. Re-imported, Shepard turns and runs at frame 415, dives at 560, gets up by 640 and lies in changing poses through 900 (side renders, before and after, in `E:\tests\ME3_Blender_20261210_pcanim`). Tests: the variable-key unit test carries the header, and a new one checks that a single key has none. Both Blender suites pass on 5.2.2.
+
 ---
 
 ## 3. Releases
@@ -255,3 +265,4 @@ What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3)
 10. Cinematics: Shepard's face and the NPCs' morph heads.
 11. The name: *Mass Explorer* (L12).
 12. Cinematics: keyed materials and lights.
+13. N8: the rotation header of Float96NoW animation tracks.
