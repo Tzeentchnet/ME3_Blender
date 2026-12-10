@@ -29,6 +29,7 @@ The first version and the shading pass are done (the *Light-Maps* option, shaded
 | Item | Left open |
 | --- | --- |
 | Character materials (1.1) | Armour tint masks (`MultiPlayer` tint `B` channel), EDI's visor, MP weapon masters |
+| Tint masters (1.1) | Translated from the 2012 game's shaders; the Legendary Edition's (SM5, §3 L6) are not read, so its extra parameters are left out (`CubeMap_Intensity_Scalar` on clothes and armour, `SkinLightScattering` on clothes; the second game's hover cars add `APL_VEH_CitadelCar_Mask` and a window pattern). The hover cars' cube-map reflection is left out. The game's Phong highlight has no Fresnel: in Blender, dark glossy cloth (black fatigues, Phong power about 70) reads as more like latex at grazing angles. Clothes take the instance's `SkinTone`; whether the game hands them the wearer's morph-head skin tone was not checked. Compare with in-game captures |
 | Asset reuse (N3) | Skeletal meshes are still built on every import. Their armature sharing has its own rules, and a character is rarely imported twice |
 | Lights (N4) | `FalloffExponent` has no Blender equivalent; each light keeps it as a custom property |
 | CI (1.4) | `extension validate` is not in CI: download.blender.org refuses automated downloads, so CI can't fetch Blender reliably |
@@ -53,7 +54,7 @@ The character workflow (model, then animations) is the most common use and has t
 | Item | Effort | Notes |
 | --- | --- | --- |
 | Morph targets as shape keys | L | `MorphTargetSet` on heads; prerequisite for facial animation |
-| Character materials left over | M | Armour tint masks, EDI's visor, MP weapon masters (see §1). The armour tint master is shared by all three games (§3, L5) |
+| Character materials left over | M | Armour tint masks, EDI's visor, MP weapon masters (see §1) |
 
 ### 1.2: Level fidelity
 
@@ -102,7 +103,7 @@ Decals are already planned (1.2) and matter as much here: 2,553 `DecalActor`s in
 
 | # | Item | Games | Effort | Notes |
 | --- | --- | --- | --- | --- |
-| L5 | Graphs for the first two games' masters | 1, 2 | M per family | The hand-built master graphs were written for Mass Effect 3 and match almost nothing here: 4 of 3,159 sampled materials in Mass Effect 1 and 147 of 2,975 in Mass Effect 2 (`Placeable_MM`), against about 10% in Mass Effect 3. The generic graph takes 81% in both games (71% in the 2012 Mass Effect 3, 74% in the Legendary Edition's). Head, hair, eye and lash masters are shared with the third game and already get their own graphs (559 and 341 materials). Most used masters on the generic path: Mass Effect 1 `APL__MASTER__Mat` (141), `Containment_Cells_Master_Mat` (122), `TNT_MASTER_MAT` (109), `HMM_ARM_MASTER_MAT` (98), `APL__Interactive__Mat` (98); Mass Effect 2 `Opaque_MM` (189), `TNT_MASTER_MAT` (92), `TNT_ARM_MASTER_MAT` (55). The `TNT_*` armour tint masters are generic in Mass Effect 3 too (the open item of 1.1), so one builder serves all three. Mass Effect 1 spreads its materials over many masters (618 in the sample), so there a better generic graph pays more than builders per master |
+| L5 | Graphs for the first two games' masters | 1, 2 | M per family | The hand-built master graphs were written for Mass Effect 3 and match almost nothing here: 4 of 3,159 sampled materials in Mass Effect 1 and 147 of 2,975 in Mass Effect 2 (`Placeable_MM`), against about 10% in Mass Effect 3. The generic graph takes 81% in both games (71% in the 2012 Mass Effect 3, 74% in the Legendary Edition's). Head, hair, eye and lash masters are shared with the third game and already get their own graphs (559 and 341 materials). Most used masters on the generic path: Mass Effect 1 `APL__MASTER__Mat` (141), `Containment_Cells_Master_Mat` (122), `TNT_MASTER_MAT` (109), `HMM_ARM_MASTER_MAT` (98), `APL__Interactive__Mat` (98); Mass Effect 2 `Opaque_MM` (189), `TNT_MASTER_MAT` (92), `TNT_ARM_MASTER_MAT` (55). The `TNT_*` armour tint masters now have their own graphs in all three games (see [workdone.md](workdone.md) 1.1). Mass Effect 1 spreads its materials over many masters (618 in the sample), so there a better generic graph pays more than builders per master |
 | L6 | Shader-cache tools for the Legendary Edition | 1, 2, 3 | M | The exact route used for Mass Effect 3 masters reads a material's uniform expressions and compiled pixel shader from `RefShaderCache-PC-D3D-SM3.upk` ([file formats](file-formats.md) 3.4). The Legendary Edition ships `RefShaderCache-PC-D3D-SM5.upk`: Direct3D 11 bytecode in a cache layout that has not been read yet. Until it is, the masters in L5 have to be built from parameter names |
 | L7 | BC7 green flip | 1, 2, 3 | S | A BC7 normal map's green channel is flipped in the compressed blocks. Block modes with p-bits can't flip exactly: up to 8/255 off in mode 0, 1/255 in mode 6 ([file formats](file-formats.md) 3.3). Not visible in shading so far. If it ever is, decode only those blocks and re-encode them in an exact mode |
 
@@ -151,7 +152,6 @@ Automatic translation of compiled material shaders to node graphs was checked an
 
 1. Baked lighting: the brightness check and the defaults under N7 (the shading itself is done).
 2. Cinematics (§4.1): conversations, after a spike on `BioConversation`.
-3. The armour tint master (`TNT_MASTER_MAT`, `TNT_ARM_MASTER_MAT`): one builder serves all three games (1.1 and §3, L5).
-4. Mass Effect 1 and 2: material names (L4) and the most used masters (L5), which change every level import; then terrain (L1).
-5. Morph targets (1.1), which facial animation waits on.
-6. The rest of 1.2 and 1.3 as needed.
+3. Mass Effect 1 and 2: material names (L4) and the most used masters (L5), which change every level import; then terrain (L1).
+4. Morph targets (1.1), which facial animation waits on.
+5. The rest of 1.2 and 1.3 as needed.
