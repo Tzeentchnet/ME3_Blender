@@ -14,6 +14,7 @@ from ..me3_io.material import (
     TextureRef,
     character_family,
     emissive_texture_use,
+    fallback_colour_texture,
     flat_material_kind,
     is_frame_window,
     is_ld_hardsurfaces,
@@ -40,7 +41,7 @@ _EMISSIVE_VEC_NAMES = ("Emissive_color", "Emis_Color", "Emissive", "QRN_ARM_ALL_
 _ALPHA_FORMATS = ("PF_DXT5", "PF_DXT3", "PF_A8R8G8B8")
 # Bump when material graphs change: it is part of the reuse key of materials and meshes, so
 # a new import into an older .blend builds the new graphs instead of reusing the old ones.
-MATERIAL_GRAPH_VERSION = 4
+MATERIAL_GRAPH_VERSION = 5
 
 
 def _texture_has_alpha(ref: TextureRef) -> bool:
@@ -837,12 +838,7 @@ class MaterialBuilder:
         self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, color_sock, alpha_sock)
 
     def _build_generic_pbr(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
-        diff_ref = mdata.diffuse_tex or _get_tex_ci(mdata, "Texture_Name")
-        if diff_ref is None:
-            for ref in mdata.referenced_textures:
-                if ref not in (mdata.normal_tex, mdata.specular_tex, mdata.emissive_tex, mdata.opacity_tex):
-                    diff_ref = ref
-                    break
+        diff_ref = mdata.diffuse_tex or _get_tex_ci(mdata, "Texture_Name") or fallback_colour_texture(mdata)
 
         diff_node = self._add_tex_node(nodes, links, diff_ref, (-420, 260), "Diffuse")
         color_sock = diff_node.outputs["Color"] if diff_node is not None else None

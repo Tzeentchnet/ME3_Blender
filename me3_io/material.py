@@ -10,7 +10,7 @@ from .binary_reader import BinaryReader
 from .package import ExportEntry, ME3Package
 from .diagnostics import note_issue
 from .properties import PropertyCollection, parse_export_properties
-from .texture import name_suggests_normal_map, name_tokens
+from .texture import name_suggests_distortion, name_suggests_normal_map, name_tokens
 
 
 @dataclass(slots=True)
@@ -258,6 +258,23 @@ def emissive_texture_use(mdata: MaterialData) -> Optional[str]:
         return "color"
     name = ref.export.object_name
     return "skip" if _classify_texture_slot(name, name) == "specular" else "mask"
+
+
+def fallback_colour_texture(mdata: MaterialData) -> Optional[TextureRef]:
+    """The texture the generic graph uses as colour when no diffuse slot was found.
+
+    The first referenced texture that fills no other slot and whose name does not say
+    normal map or distortion. Cooking strips the expressions, so a material like
+    Temple_ForceSheild (distort_06, water_caustic_01) lists its UV-warp texture first:
+    taking that one showed the force shield as a normal map.
+    """
+    used = {_ref_key(r) for r in (mdata.normal_tex, mdata.specular_tex, mdata.emissive_tex, mdata.opacity_tex) if r is not None}
+    for ref in mdata.referenced_textures:
+        name = ref.export.object_name
+        if _ref_key(ref) in used or name_suggests_normal_map(name) or name_suggests_distortion(name):
+            continue
+        return ref
+    return None
 
 
 def _classify_texture_slot(param_name: str, tex_name: str) -> str:
@@ -601,7 +618,8 @@ def _gather_material_recursive(
 
         if mat.diffuse_tex is None and len(resolved_bin_refs) == 1:
             only_ref = resolved_bin_refs[0]
-            if _classify_texture_slot(only_ref.export.object_name, only_ref.export.object_name) not in ("normal", "specular", "emissive", "opacity"):
+            only_name = only_ref.export.object_name
+            if _classify_texture_slot(only_name, only_name) not in ("normal", "specular", "emissive", "opacity") and not name_suggests_distortion(only_name):
                 mat.diffuse_tex = only_ref
 
 

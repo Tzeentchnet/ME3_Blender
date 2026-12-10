@@ -9,6 +9,7 @@ from me3_io.material import (
     _classify_texture_slot,
     character_family,
     emissive_texture_use,
+    fallback_colour_texture,
     flat_material_kind,
     is_frame_window,
     is_ld_hardsurfaces,
@@ -202,3 +203,20 @@ def test_emissive_texture_use():
     lit.specular_tex = _tex("Spec", "Panel_Spec", 1)
     lit.emissive_tex = _tex("Emis", "Panel_Emis", 2)
     assert emissive_texture_use(lit) == "color"
+
+
+def test_fallback_colour_texture():
+    # Thessia temple force shield: the UV-warp texture is listed first, the caustics are the colour
+    shield = _mat("Temple_ForceSheild")
+    shield.referenced_textures = [_tex("distort_06", "distort_06", 1), _tex("water_caustic_01", "water_caustic_01", 2),
+                                  _tex("Temple_DoorLight", "Temple_DoorLight", 3)]
+    assert fallback_colour_texture(shield).export.object_name == "water_caustic_01"
+    # Textures already in a slot, and normal maps, are skipped too
+    m = _mat("Panel")
+    m.normal_tex = _tex("Normal", "Panel_Norm", 4)
+    m.emissive_tex = _tex("Emis", "Panel_Glow", 5)
+    m.referenced_textures = [_tex("Emis", "Panel_Glow", 5), _tex("Normal", "Panel_Norm", 4), _tex("X", "Refract_Noise", 6),
+                             _tex("Y", "Wall_N", 7)]
+    assert fallback_colour_texture(m) is None
+    m.referenced_textures.append(_tex("Z", "Panel_Paint", 8))
+    assert fallback_colour_texture(m).export.object_name == "Panel_Paint"

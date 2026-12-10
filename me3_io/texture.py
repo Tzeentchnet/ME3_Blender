@@ -24,6 +24,7 @@ from .properties import parse_export_properties
 _NAME_TOKEN_RE = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+")
 _NORMAL_TOKENS = frozenset(("norm", "normal", "normals", "normalmap", "nrm", "nrml"))
 _DIFFUSE_TOKENS = frozenset(("diff", "diffuse", "dif", "albedo", "basecolor"))
+_DISTORTION_TOKENS = frozenset(("distort", "distortion", "refract", "refraction"))
 
 
 def name_tokens(name: str) -> List[str]:
@@ -41,6 +42,12 @@ def name_suggests_normal_map(name: str) -> bool:
     if not toks or any(t in _DIFFUSE_TOKENS for t in toks):
         return False
     return any(t in _NORMAL_TOKENS for t in toks) or toks[-1] == "n"
+
+
+def name_suggests_distortion(name: str) -> bool:
+    """True for UV-offset textures like distort_06 or Refract_Noise: they warp another
+    texture's coordinates and are never a colour themselves."""
+    return any(t in _DISTORTION_TOKENS for t in name_tokens(name))
 
 
 @dataclass(slots=True)

@@ -203,7 +203,12 @@ def run_blender_tests() -> None:
         # Cerberus gunship: Emissive_Dup_Map reuses the spec map, whose alpha marks large hull areas
         gun = _shuttle_mat("CBT_AGS_NKDa_MAT_1a_INST", resolver.get_package("BioD_Cat002_180Gunship")).node_tree.nodes["Principled BSDF"]
         assert gun.inputs["Base Color"].links and not gun.inputs["Emission Color"].links, "gunship spec map used as emission"
-    print("[PASS] Packed-sheet materials: LD_Hardsurfaces masks tinted, FrameWindow facade, flat screen/light, water, foliage mask, gunship")
+        # Temple force shield: additive caustics, not its distortion map (listed first)
+        shield = _shuttle_mat("Temple_ForceSheild", resolver.get_package("BioD_Cat002_600Cover"))
+        imgs = [n.image.name for n in shield.node_tree.nodes if n.type == "TEX_IMAGE"]
+        assert len(imgs) == 1 and imgs[0].startswith("water_caustic_01"), imgs
+        assert any(n.type == "EMISSION" and n.inputs["Color"].links for n in shield.node_tree.nodes)
+    print("[PASS] Packed-sheet materials: LD_Hardsurfaces masks tinted, FrameWindow facade, flat screen/light, water, foliage mask, gunship, force shield")
 
     # 3b. Character materials: hair/lash/eye/visor families, skin transmission is not a tint,
     # spec-map emissive masks use one channel, and alpha is a packed channel
