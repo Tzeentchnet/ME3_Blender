@@ -508,11 +508,14 @@ def parse_level(
             note_issue(resolver, "actor", f"{pkg.name}.{a_exp.object_name}", ex)
             continue
 
-        if not include_hidden and (
+        # Hidden actors are mostly shown by Kismet during scenes. With include_hidden they
+        # are kept, and their meshes are flagged hidden.
+        actor_hidden = (
             bool(aprops.get("bHidden", False))
             or bool(aprops.get("bHiddenEd", False))
             or bool(aprops.get("bOnlyOwnerSee", False))
-        ):
+        )
+        if actor_hidden and not include_hidden:
             continue
 
         # A. StaticMeshCollectionActor
@@ -543,7 +546,7 @@ def parse_level(
                 except Exception as ex:
                     note_issue(resolver, "component", f"{pkg.name}.{c_exp.object_name}", ex)
                     continue
-                hidden = bool(cprops.get("HiddenGame", False))
+                hidden = actor_hidden or bool(cprops.get("HiddenGame", False))
                 if hidden and not include_hidden:
                     continue
                 sm_uid = cprops.get("StaticMesh", 0)
@@ -669,7 +672,7 @@ def parse_level(
                 try:
                     _cprops, c_rem, merged = _comp_props(c_exp)
                     hidden_entry = merged.get("HiddenGame")
-                    hidden = bool(hidden_entry[1]) if hidden_entry else False
+                    hidden = actor_hidden or (bool(hidden_entry[1]) if hidden_entry else False)
                     if not include_hidden and hidden:
                         continue
                     sm_entry = merged.get("StaticMesh")
@@ -710,7 +713,7 @@ def parse_level(
                 try:
                     _cprops, _c_rem, merged = _comp_props(c_exp)
                     hidden_entry = merged.get("HiddenGame")
-                    hidden = bool(hidden_entry[1]) if hidden_entry else False
+                    hidden = actor_hidden or (bool(hidden_entry[1]) if hidden_entry else False)
                     if not include_hidden and hidden:
                         continue
                     m_res = _skeletal_mesh_of(merged)

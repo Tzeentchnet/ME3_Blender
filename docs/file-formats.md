@@ -282,6 +282,12 @@ Immediately following tagged properties, `parse_skeletal_mesh` reads:
        | `16..23` *(if packed)* or `16..27` *(if unpacked)* | `Position` | Packed: `4 x int16` (`(p[:3] / 32767.0) * extension + origin`); Unpacked: `3 x float32` |
        | `pos_end..stride` | `UV[0..N-1]` | `(stride - uv_off) // uv_step` channels (`8` bytes `float32` x 2 if `full_uv`, else `4` bytes `float16` x 2) |
 
+   `InfluenceWeights` sum to exactly 255 on every vertex, and no vertex lists a bone twice (checked on 87 meshes, 355,145 vertices), so the weights are used as stored.
+
+#### Sockets (`parse_skeletal_mesh_sockets`)
+
+The `Sockets` property is an array of `SkeletalMeshSocket` exports whose outer is the mesh. Each has tagged properties `SocketName`, `BoneName` (`NameProperty`), and `RelativeLocation` (`Vector`), `RelativeRotation` (`Rotator`) and `RelativeScale` (`Vector`), which default to zero, zero and one. The socket's transform is `Scale * Rotation * Translation` (UE3 row-vector order) in the bone's frame. Names are generic (`Socket_01` ...), and heads and headgear repeat the body's sockets, so the importer keeps the first socket of each name per armature.
+
 ---
 
 ### 3.3 `Texture2D` ([`me3_io/texture.py`](../me3_io/texture.py))

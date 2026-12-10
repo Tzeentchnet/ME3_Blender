@@ -62,6 +62,45 @@ def _get_or_create_collection(name: str, parent: bpy.types.Collection) -> bpy.ty
     return col
 
 
+def _find_layer_collection(
+    layer_col: bpy.types.LayerCollection, col: bpy.types.Collection
+) -> Optional[bpy.types.LayerCollection]:
+    if layer_col.collection == col:
+        return layer_col
+    for child in layer_col.children:
+        found = _find_layer_collection(child, col)
+        if found is not None:
+            return found
+    return None
+
+
+def exclude_from_view_layer(col: bpy.types.Collection, context=None) -> bool:
+    """Untick the collection in the active view layer (it stays in the file). True if done."""
+    view_layer = getattr(context or bpy.context, "view_layer", None)
+    if view_layer is None:
+        return False
+    lc = _find_layer_collection(view_layer.layer_collection, col)
+    if lc is None:
+        return False
+    lc.exclude = True
+    return True
+
+
+class _HiddenCollection:
+    """The level's `<level>_Hidden` collection, made on first use and excluded from the view layer."""
+
+    def __init__(self, parent: bpy.types.Collection, name: str) -> None:
+        self._parent = parent
+        self._name = name
+        self._col: Optional[bpy.types.Collection] = None
+
+    def get(self) -> bpy.types.Collection:
+        if self._col is None:
+            self._col = _get_or_create_collection(self._name, self._parent)
+            exclude_from_view_layer(self._col)
+        return self._col
+
+
 def _offset_ue3_matrix(
     l2w: Tuple[float, ...],
     offset: Tuple[float, float, float],
@@ -106,6 +145,7 @@ def _import_single_level_data(
     lm_builder: Optional[LightMapBuilder] = None,
     light_objs: Optional[List[Tuple[bpy.types.Object, Optional[bytes]]]] = None,
 ) -> None:
+    hidden_col = _HiddenCollection(target_col, f"{lvl.package_name}_Hidden")
     if options.import_static_meshes:
         for inst in lvl.static_instances:
             seen_unique_meshes.add(inst.mesh_pkg.canonical_object_key(inst.mesh_export.uindex))
@@ -125,7 +165,7 @@ def _import_single_level_data(
 
             obj = bpy.data.objects.new(name=inst.name, object_data=inst_mesh)
             obj.matrix_world = ue3_matrix_to_blender(_offset_ue3_matrix(inst.local_to_world, offset))
-            target_col.objects.link(obj)
+            (hidden_col.get() if inst.hidden else target_col).objects.link(obj)
             _apply_material_overrides(obj, inst.material_overrides, mat_builder)
             if lm_builder is not None and inst.light_map is not None:
                 try:
@@ -163,7 +203,7 @@ def _import_single_level_data(
                 arm_obj, mesh_obj, _sk = mesh_builder.build_skeletal_mesh(
                     s_inst.mesh_pkg,
                     s_inst.mesh_export,
-                    collection=target_col,
+                    collection=hidden_col.get() if s_inst.hidden else target_col,
                     name_override=s_inst.name,
                     target_armature=target_arm,
                     # Identical props (doors, ...) share datablocks; rigs that get parts attached don't.

@@ -70,6 +70,7 @@ Selecting a `BioP_*` level lists its streaming sub-levels under the level list, 
 | Design Levels (BioD_*) | Include design/gameplay sub-levels (props, characters, set dressing). With the checklist, this sets whether `BioD_*` entries start ticked |
 | Static Meshes / Skeletal Meshes / Lights | Toggle each actor type |
 | Ignore Characters | On by default. Leaves out characters (pawns, and cinematic stunt actors with a character rig) along with their heads, hair, headgear and held props. Skeletal props such as doors, bed sheets and vehicles are still imported. Turn it off to get the characters placed in their cutscene positions |
+| Hidden Actors | Off by default. Also imports actors and meshes hidden when the level starts (mostly props and characters that scripted scenes show, and alternative states of a room). They go into a `<level>_Hidden` collection that is excluded from the view layer; tick it in the Outliner to show them |
 | Materials & Textures | Build node materials and pack textures |
 | Baked Lighting | Off by default; needs materials. Shows the game's baked light-maps, for the in-game look without re-lighting (see [Baked lighting](#baked-lighting)) |
 | Max Tex Size | Largest mip imported: 512, 1024, 2048 or 4096 px |
@@ -98,7 +99,7 @@ Use the **Standard** view transform to see the light-maps as the game shows them
 | Mass Effect 3 Models (.pcc) | `import_scene.me3_models` | Every `StaticMesh` and/or `SkeletalMesh` in the package, into a `<package>_Models` collection |
 | Mass Effect 3 Animations (.pcc) | `import_scene.me3_animset` | Every `AnimSequence` in the package's AnimSets, as Actions on the **active armature** |
 
-**Models options:** *StaticMeshes*, *SkeletalMeshes*, *Link Character Parts to Body Armature* (binds head, hair and headgear to the body rig via `ParentAnimComponent`), *Hide Effect Meshes*, *Materials & Textures*, *Max Texture Size*, *Name Filter* (case-insensitive substring).
+**Models options:** *StaticMeshes*, *SkeletalMeshes*, *Link Character Parts to Body Armature* (binds head, hair and headgear to the body rig via `ParentAnimComponent`), *Sockets* (adds each SkeletalMesh socket, the points the game attaches weapons, props and effects to, as an empty parented to its bone; on by default), *Hide Effect Meshes*, *Materials & Textures*, *Max Texture Size*, *Name Filter* (case-insensitive substring).
 
 > Character packages (`BioH_*`) also hold VFX meshes for powers (shockwaves, biotic spheres and similar) that would sit at the world origin on top of the character. With **Hide Effect Meshes** on (the default), a package's StaticMeshes go into a `<package>_EffectMeshes` collection that is excluded from the view layer whenever the package also contains SkeletalMeshes. Tick the collection's checkbox in the Outliner to show them.
 

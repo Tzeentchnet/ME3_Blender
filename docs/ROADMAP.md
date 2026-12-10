@@ -21,7 +21,9 @@ This roadmap has three parts. It checks which [audit](AUDIT.md) findings are sti
 | 3.9 Animation timing | ✅ Fixed in 1.0.1 | Keys are resampled onto whole scene frames from the 30 fps source and sped up by `RateScale`. Each Action has its own frame range, and the scene frame rate is left alone |
 | 3.10 Duplicate assets, memory | ✅ Fixed | `BioP_Nor`: ~8 s / 1.6 GB (was 494 s / 6 GB). Sub-item 4 (clear `_RESOLVER_CACHE` on unregister) fixed in 1.0.1 |
 | 3.11 d | ✅ Fixed | LZO decoder removed: all 3,580 ME3 PC packages use zlib. LZO packages and LZO texture data raise `NotImplementedError` |
-| 3.11 h, j, k | ❌ Open | `include_hidden` not in the UI, weights not renormalised, per-instance mesh copies for vertex colours |
+| 3.11 h | ✅ Fixed | *Hidden Actors* option (sidebar and File → Import). Hidden instances go into an excluded `<level>_Hidden` collection. An actor's `bHidden` now also marks its components, which only carried `HiddenGame` before. Hidden meshes are common on the Normandy (most `BioA_Nor_*` rooms have some) |
+| 3.11 j | ✅ No change needed | Checked 87 skeletal meshes (355,145 vertices): every vertex's byte weights sum to exactly 255, and no vertex lists a bone twice. Blender's Armature modifier also normalises at deform time |
+| 3.11 k | ❌ Open | Per-instance mesh copies for vertex colours (see also the N7 memory item) |
 | 3.11 a, b, c, f, g | ✅ Fixed in 1.0.1 | Dead code and comments removed, `level.py` helpers merged, empty skeletal meshes skipped, the 4096 px option is labelled as a cap |
 | 3.11 e, i | ✅ Fixed | |
 | 3.12 Portable tests | ✅ Fixed | Tests read `ME3_ROOT` / `ME3_TEST_OUT` and skip without game data, and `tests/unit` runs without game data or Blender |
@@ -91,7 +93,7 @@ A `BioP_*` import takes every streaming sub-level (minus `_LOC_` and `BioS_*`), 
 | c | `static_mesh.py`, `skeletal_mesh.py` | Tangents are parsed and then discarded, along with the bitangent sign in `TangentZ.w`. Blender recomputes MikkTSpace tangents, which can show seams on mirrored UVs. Low priority, but worth a visual check on a mirrored character. |
 | d ✅ | `blender_manifest.toml` | No `[permissions]` (the add-on reads the game folder directly, so it needs `files = "…"`), no `tags`, no `website`. Required or recommended before publishing on extensions.blender.org. |
 | e ✅ | `ui/panels.py` | The level list shows lower-cased index keys (`biop_nor`) instead of the real file names. |
-| f | `tests/test_blender_import.py` | Only one Action is ever built, which is why N1 went unnoticed. |
+| f ✅ | `tests/test_blender_import.py` | Only one Action is ever built, which is why N1 went unnoticed. Fixed in 1.0.1: the multi-sequence step builds 4 Actions and checks them after save/reload. |
 
 ### N7 Baked lighting: first version ◐
 
@@ -141,8 +143,8 @@ The character workflow (model, then animations) is the most common use and has t
 | ~~AnimSet picker~~ | M | Done. The sidebar's **Animations** panel lists every sequence (frame count, RateScale, AnimSet) from headers only, with a search field and tick boxes; only ticked sequences are decoded |
 | ~~Push imported Actions to NLA (optional)~~ | S | Done. *Push to NLA Tracks* option on both animation importers: one muted track per Action |
 | ~~Dedicated character master material builder(s)~~ | M | Done. A survey of 84 character MICs found 29 masters, so builders are per family rather than per master: hair, eyelashes, eyes and visors get their own graphs; skin transmission becomes subsurface instead of a red tint; spec-map emissive masks emit from alpha only; global `GBL_ARM_ALL_*` placeholders no longer fill slots; and images use *Channel Packed* alpha (alpha-0 texels were rendering black, e.g. Tali's suit and Ashley's eyes). Checked by rendering Ashley, Garrus, Liara, James, Tali, EDI, Kaidan and the Prothean. Open: armour tint masks (`MultiPlayer` tint `B` channel), EDI's visor, MP weapon masters |
-| SkeletalMesh sockets as empties / bones | S | `Sockets` property on SkeletalMesh; useful for attaching weapons |
-| Renormalise skin weights (3.11 j) | S | |
+| ~~SkeletalMesh sockets as empties~~ | S | Done. *Sockets* option on the Models importer (on by default): one empty per socket, parented to its bone at the game's transform. Heads repeat the body's sockets, so names are kept once per armature. The Blender test checks the transforms against the game data and that the empties follow their bones through an animation |
+| ~~Renormalise skin weights (3.11 j)~~ | S | Not needed: the stored weights already sum to 255 (see 3.11 j) |
 | Morph targets as shape keys | L | `MorphTargetSet` on heads; prerequisite for facial animation |
 
 ### 1.2: Level fidelity (≈ 2 weeks)
@@ -154,7 +156,7 @@ The character workflow (model, then animations) is the most common use and has t
 | ~~N3 cross-import asset reuse via custom properties~~ | M | Done (images, materials, static meshes) |
 | ~~3.7 Block-level SFAR reads with a small LRU of decompressed blocks~~ | M | Done: 2.6 ms per DLC texture read, was ~1.4 s |
 | **Baked lighting mode** (lightmaps) ◐ | L | First version done: *Baked Lighting* option (off by default). All seven light-map types parse (5 and 6 are unseen so far); texture and vertex light-maps show as emission on material variants, and baked lights are light-linked away from light-mapped meshes. See *N7* below for what is left |
-| Expose `include_hidden` (3.11 h) | S | |
+| ~~Expose `include_hidden` (3.11 h)~~ | S | Done |
 | Decals (`DecalActor` / `DecalComponent`) | M | Projected geometry or shrink-wrapped planes |
 | Per-instance vertex colours without full mesh copies (3.11 k) | M | Geometry Nodes, or accept and document the cost |
 

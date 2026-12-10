@@ -5,6 +5,7 @@ the test is skipped when it is unset. The test saves and reloads a .blend in ME3
 (default: the system temp folder).
 """
 
+import json
 import os
 import sys
 import tempfile
@@ -239,6 +240,31 @@ def run_blender_tests() -> None:
         arm_mods = [m for m in mobj.modifiers if m.type == "ARMATURE"]
         assert len(arm_mods) == 1 and arm_mods[0].object == gar_arm, f"Expected Armature modifier on {mname} -> {gar_arm.name}"
 
+    # Sockets: bone-parented empties, one per name (the head repeats the body's sockets)
+    socks = [o for o in gar_col.objects if o.type == "EMPTY" and o.get("me3_socket")]
+    assert socks and len({o["me3_socket"].lower() for o in socks}) == len(socks), [o.name for o in socks]
+    assert all(o.parent == gar_arm and o.parent_type == "BONE" for o in socks)
+    mb_mod = _sub("blender_import.mesh_builder")
+    raw_bones = json.loads(gar_arm["me3_ref_bones_json"])
+    ue_rest = {e[0]: m for e, m in zip(raw_bones, mb_mod._ref_bone_world_mats(raw_bones))}
+    gar_pkg = resolver.get_package("BioH_Garrus_00")
+    body_exp = next(e for e in gar_pkg.find_exports_by_class("SkeletalMesh") if e.object_name == "TUR_ARM_GARa_MDL")
+    want_socks = {s.name: s for s in _sub("me3_io.skeletal_mesh").parse_skeletal_mesh_sockets(gar_pkg, body_exp)}
+    bpy.context.view_layer.update()
+    for o in socks:
+        ws = want_socks.get(o["me3_socket"])
+        if ws is None:
+            continue
+        rel = mb_mod.ue3_matrix_to_blender(mb_mod.compose_ue3_matrix(ws.location, ws.rotation, 1.0, ws.scale))
+        got = (gar_arm.matrix_world @ ue_rest[o["me3_bone"]]).inverted() @ o.matrix_world
+        err = max(abs(got[r][c] - rel[r][c]) for r in range(4) for c in range(4))
+        assert err < 1e-4, (o.name, err)
+
+    def _sock_rel(o):
+        return (gar_arm.matrix_world @ gar_arm.pose.bones[o["me3_bone"]].matrix).inverted() @ o.matrix_world
+
+    sock_rest = {o.name: _sock_rel(o) for o in socks}
+
     def _eval_centroid(obj_eval_name: str):
         deps = bpy.context.evaluated_depsgraph_get()
         ev_obj = bpy.data.objects[obj_eval_name].evaluated_get(deps)
@@ -283,10 +309,14 @@ def run_blender_tests() -> None:
         max_disp_gear = max(max_disp_gear, (gc - rest_gear_cent).length)
         assert abs((hc - hb).length - rest_head_dist) < 0.03, f"Head mesh detached from Head bone at frame {f}"
         assert abs((gc - hb).length - rest_gear_dist) < 0.03, f"Headgear mesh detached from Head bone at frame {f}"
+        for o in socks:
+            d = _sock_rel(o) - sock_rest[o.name]
+            assert max(abs(d[r][c]) for r in range(4) for c in range(4)) < 1e-3, f"socket {o.name} left its bone at frame {f}"
 
     assert max_disp_head > 0.05, f"Expected Garrus head mesh to animate, max_disp={max_disp_head:.4f}"
     assert max_disp_gear > 0.05, f"Expected Garrus headgear mesh to animate, max_disp={max_disp_gear:.4f}"
     print(f"[PASS] Garrus unified rig & animated head/headgear: head_disp={max_disp_head:.3f}m, gear_disp={max_disp_gear:.3f}m")
+    print(f"[PASS] Sockets: {len(socks)} empties at their game transforms, following their bones")
 
     # 5b. Several sequences: every Action keeps a fake user, is named <AnimSet>.<Sequence>,
     # has its own frame range, and the scene frame rate is left alone.
@@ -343,6 +373,22 @@ def run_blender_tests() -> None:
     assert not any(o.name.startswith("SFXStuntActor_1864") for o in skip_col.objects), "Garrus imported despite ignore_characters"
     print(f"[PASS] Level ignore_characters: skipped {skip_stats.skipped_characters} character(s), kept {skip_stats.skeletal_instances} skeletal prop(s)")
     skip_col.name = "BioD_Nor_134RomGarrus_NoChars"
+
+    # 6a2. Hidden actors stay out by default; with include_hidden they go to an excluded collection
+    import_level_package("BioD_Nor_100Cabin", resolver, options=LevelImportOptions(
+        import_streaming_levels=False, import_materials=False, import_lights=False))
+    assert "BioD_Nor_100Cabin_Hidden" not in bpy.data.collections
+    bpy.data.collections["BioD_Nor_100Cabin"].name = "BioD_Nor_100Cabin_Default"
+    import_level_package("BioD_Nor_100Cabin", resolver, options=LevelImportOptions(
+        import_streaming_levels=False, import_materials=False, import_lights=False, include_hidden=True,
+        ignore_characters=False))  # the hidden armour stations have a character rig
+    hid_col = bpy.data.collections["BioD_Nor_100Cabin_Hidden"]
+    assert hid_col.name in bpy.data.collections["BioD_Nor_100Cabin"].children
+    hid_lc = level_builder._find_layer_collection(bpy.context.view_layer.layer_collection, hid_col)
+    assert hid_lc is not None and hid_lc.exclude
+    hid_types = {o.type for o in hid_col.objects}
+    assert {"MESH", "ARMATURE"} <= hid_types, hid_types
+    print(f"[PASS] Hidden actors: {len(hid_col.objects)} objects in the excluded {hid_col.name} collection")
 
     # 6b. With characters, BioD_Nor_134RomGarrus shares one Armature between Garrus body & head
     import_level_package(

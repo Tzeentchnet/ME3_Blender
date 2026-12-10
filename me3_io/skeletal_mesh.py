@@ -72,6 +72,50 @@ def _read_header_and_bones(pkg: ME3Package, exp: ExportEntry):
     return r, materials, bones
 
 
+@dataclass(slots=True)
+class MeshSocket:
+    """A SkeletalMeshSocket: a named attachment point relative to a bone (UE3 units)."""
+
+    name: str
+    bone_name: str
+    location: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+    rotation: Tuple[int, int, int] = (0, 0, 0)  # FRotator (pitch, yaw, roll), 65536 = 360 degrees
+    scale: Tuple[float, float, float] = (1.0, 1.0, 1.0)
+
+
+def _vec3(v, default):
+    return tuple(v) if isinstance(v, tuple) and len(v) == 3 else default
+
+
+def parse_skeletal_mesh_sockets(pkg: ME3Package, exp: ExportEntry) -> List[MeshSocket]:
+    """The mesh's Sockets (local SkeletalMeshSocket exports), in property order.
+
+    Sockets without a socket or bone name are skipped, and so are repeats of a name.
+    """
+    props, _ = parse_export_properties(pkg, exp)
+    out: List[MeshSocket] = []
+    seen: set = set()
+    for uid in props.get("Sockets", None) or ():
+        s_exp = pkg.get_export(uid) if isinstance(uid, int) and uid > 0 else None
+        if s_exp is None:
+            continue
+        sprops, _ = parse_export_properties(pkg, s_exp)
+        name, bone = str(sprops.get("SocketName", "") or ""), str(sprops.get("BoneName", "") or "")
+        if not name or name == "None" or not bone or bone == "None" or name.lower() in seen:
+            continue
+        seen.add(name.lower())
+        out.append(
+            MeshSocket(
+                name=name,
+                bone_name=bone,
+                location=_vec3(sprops.get("RelativeLocation"), (0.0, 0.0, 0.0)),
+                rotation=_vec3(sprops.get("RelativeRotation"), (0, 0, 0)),
+                scale=_vec3(sprops.get("RelativeScale"), (1.0, 1.0, 1.0)),
+            )
+        )
+    return out
+
+
 def parse_skeletal_mesh_bone_names(pkg: ME3Package, exp: ExportEntry) -> List[str]:
     """Read only the RefSkeleton bone names (cheap: stops before the vertex data)."""
     return [b.name for b in _read_header_and_bones(pkg, exp)[2]]

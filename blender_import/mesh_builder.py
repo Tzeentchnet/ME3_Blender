@@ -13,11 +13,13 @@ import numpy as np
 from ..me3_io.asset_resolver import AssetResolver
 from ..me3_io.diagnostics import note_issue
 from ..me3_io.package import ExportEntry, ME3Package
-from ..me3_io.skeletal_mesh import SkeletalMeshData, parse_skeletal_mesh
+from ..me3_io.level import compose_ue3_matrix
+from ..me3_io.skeletal_mesh import SkeletalMeshData, parse_skeletal_mesh, parse_skeletal_mesh_sockets
 from ..me3_io.static_mesh import StaticMeshData, parse_static_mesh
 
 from .coords import (
     ue3_indices_to_blender,
+    ue3_matrix_to_blender,
     ue3_normals_to_blender,
     ue3_positions_to_blender,
     ue3_quat_to_blender,
@@ -52,6 +54,24 @@ def _compute_bone_tail_and_roll(
         tail_dir = mathutils.Vector((0.0, 0.04, 0.0))
     z_axis = (wmat.to_3x3() @ mathutils.Vector((0.0, 0.0, 1.0))).normalized()
     return tail_dir, z_axis
+
+
+def _ref_bone_world_mats(raw_bones: list) -> List[mathutils.Matrix]:
+    """Armature-space rest matrices, in the game's bone frames, from `me3_ref_bones_json` entries.
+
+    These differ from Blender's bone matrices, whose tails and rolls are chosen for display.
+    """
+    world: List[mathutils.Matrix] = []
+    for idx, (_name, p_idx, pos, ori) in enumerate(raw_bones):
+        lmat = mathutils.Matrix.Translation(ue3_vec_to_blender(tuple(pos))) @ ue3_quat_to_blender(tuple(ori)).to_matrix().to_4x4()
+        if idx == 0 or p_idx < 0 or p_idx == idx or p_idx >= len(world):
+            world.append(lmat)
+        else:
+            world.append(world[p_idx] @ lmat)
+    return world
+
+
+SOCKET_PROP = "me3_socket"
 
 
 @contextmanager
@@ -248,20 +268,10 @@ class MeshBuilder:
         arm_data = arm_obj.data
         existing_raw = json.loads(arm_obj["me3_ref_bones_json"]) if "me3_ref_bones_json" in arm_obj else []
         existing_ue_world: Dict[str, mathutils.Matrix] = {}
-        existing_world_list: List[mathutils.Matrix] = []
         existing_idx_by_lower: Dict[str, int] = {}
 
         if existing_raw:
-            for idx, (b_name, p_idx, pos, ori) in enumerate(existing_raw):
-                lmat = (
-                    mathutils.Matrix.Translation(ue3_vec_to_blender(tuple(pos)))
-                    @ ue3_quat_to_blender(tuple(ori)).to_matrix().to_4x4()
-                )
-                if idx == 0 or p_idx < 0 or p_idx == idx or p_idx >= len(existing_world_list):
-                    wmat = lmat
-                else:
-                    wmat = existing_world_list[p_idx] @ lmat
-                existing_world_list.append(wmat)
+            for idx, ((b_name, *_), wmat) in enumerate(zip(existing_raw, _ref_bone_world_mats(existing_raw))):
                 existing_ue_world[b_name.lower()] = wmat
                 existing_idx_by_lower[b_name.lower()] = idx
         else:
@@ -442,6 +452,50 @@ class MeshBuilder:
                 self._skeletal_cache[key] = (arm_data, mesh, sk, props)
                 self._cached_armatures.add(arm_data.as_pointer())
         return arm_obj, mesh_obj, sk
+
+    def add_sockets(
+        self,
+        arm_obj: bpy.types.Object,
+        pkg: ME3Package,
+        exp: ExportEntry,
+        collection: bpy.types.Collection,
+    ) -> int:
+        """Add the mesh's sockets as empties parented to their bones; returns how many were added.
+
+        A socket whose name the armature already has (a head repeats the body's sockets)
+        or whose bone it lacks is skipped.
+        """
+        sockets = parse_skeletal_mesh_sockets(pkg, exp)
+        if not sockets or "me3_ref_bones_json" not in arm_obj:
+            return 0
+        raw = json.loads(arm_obj["me3_ref_bones_json"])
+        ue_world = {entry[0].lower(): m for entry, m in zip(raw, _ref_bone_world_mats(raw))}
+        bones = {b.name.lower(): b for b in arm_obj.data.bones}
+        have = {c.get(SOCKET_PROP, "").lower() for c in arm_obj.children}
+        base = arm_obj.name.removesuffix("_Armature")
+        added = 0
+        for sock in sockets:
+            low_bone = sock.bone_name.lower()
+            bone = bones.get(low_bone)
+            if bone is None or low_bone not in ue_world or sock.name.lower() in have:
+                continue
+            rel = ue3_matrix_to_blender(compose_ue3_matrix(sock.location, sock.rotation, 1.0, sock.scale))
+            empty = bpy.data.objects.new(f"{base}_{sock.name}", None)
+            empty.empty_display_type = "ARROWS"
+            empty.empty_display_size = 0.05
+            empty.parent = arm_obj
+            empty.parent_type = "BONE"
+            empty.parent_bone = bone.name
+            # A bone child sits at the bone's tail, so cancel the rest pose (head frame plus
+            # the tail offset); the empty then follows the bone's motion from its rest pose.
+            empty.matrix_parent_inverse = (bone.matrix_local @ mathutils.Matrix.Translation((0.0, bone.length, 0.0))).inverted()
+            empty.matrix_basis = ue_world[low_bone] @ rel
+            empty[SOCKET_PROP] = sock.name
+            empty["me3_bone"] = bone.name
+            collection.objects.link(empty)
+            have.add(sock.name.lower())
+            added += 1
+        return added
 
     @staticmethod
     def _instance_skeletal_mesh(

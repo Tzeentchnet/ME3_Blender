@@ -123,6 +123,7 @@ _KNOWN_PRIMITIVE_ARRAYS = {
     "StaticMeshComponents": ("ObjectProperty", 4),
     "LightComponents": ("ObjectProperty", 4),
     "Components": ("ObjectProperty", 4),
+    "Sockets": ("ObjectProperty", 4),
     "StreamingLevels": ("ObjectProperty", 4),
     "Sequences": ("ObjectProperty", 4),
     "PrefabArchetypes": ("ObjectProperty", 4),

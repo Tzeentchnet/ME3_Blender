@@ -12,7 +12,7 @@ from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
 
 from ..blender_import.anim_builder import build_action_on_armature, push_action_to_nla
-from ..blender_import.level_builder import LevelImportOptions, import_level_package
+from ..blender_import.level_builder import LevelImportOptions, exclude_from_view_layer, import_level_package
 from ..blender_import.material_builder import MaterialBuilder
 from ..blender_import.mesh_builder import EmptyMeshError, MeshBuilder
 from ..me3_io.animation import list_anim_sets, parse_anim_set
@@ -89,21 +89,13 @@ def clear_resolver_cache() -> None:
     _RESOLVER_CACHE.clear()
 
 
-def _find_layer_collection(
-    layer_col: bpy.types.LayerCollection, col: bpy.types.Collection
-) -> Optional[bpy.types.LayerCollection]:
-    if layer_col.collection == col:
-        return layer_col
-    for child in layer_col.children:
-        found = _find_layer_collection(child, col)
-        if found is not None:
-            return found
-    return None
-
-
 BAKED_LIGHTING_DESC = (
     "Show the game's baked light-maps on level meshes, for the in-game look without re-lighting. "
     "Lights already baked into them stop lighting light-mapped meshes (light linking). Needs materials"
+)
+INCLUDE_HIDDEN_DESC = (
+    "Also import actors hidden at level start (mostly props Kismet shows during scenes). "
+    "They go into an excluded <level>_Hidden collection"
 )
 IGNORE_CHARACTERS_DESC = (
     "Skip character actors (pawns and cinematic stunt actors with a character rig) together with "
@@ -259,6 +251,7 @@ class ME3_OT_import_selected_level(bpy.types.Operator):
             import_skeletal_meshes=props.import_skeletal_meshes,
             import_lights=props.import_lights,
             ignore_characters=props.ignore_characters,
+            include_hidden=props.include_hidden,
             import_materials=props.import_materials,
             import_textures=props.import_materials,
             max_texture_size=int(props.max_texture_size),
@@ -287,6 +280,7 @@ class IMPORT_SCENE_OT_me3_level(bpy.types.Operator, ImportHelper):
         description=IGNORE_CHARACTERS_DESC,
         default=True,
     )
+    include_hidden: BoolProperty(name="Hidden Actors", description=INCLUDE_HIDDEN_DESC, default=False)
     import_materials: BoolProperty(name="Import Materials & Textures", default=True)
     baked_lighting: BoolProperty(name="Baked Lighting", description=BAKED_LIGHTING_DESC, default=False)
     max_texture_size: EnumProperty(name="Max Texture Size", items=TEX_SIZE_ITEMS, default="1024")
@@ -300,6 +294,7 @@ class IMPORT_SCENE_OT_me3_level(bpy.types.Operator, ImportHelper):
             import_skeletal_meshes=self.import_skeletal_meshes,
             import_lights=self.import_lights,
             ignore_characters=self.ignore_characters,
+            include_hidden=self.include_hidden,
             import_materials=self.import_materials,
             import_textures=self.import_materials,
             max_texture_size=int(self.max_texture_size),
@@ -323,6 +318,12 @@ class IMPORT_SCENE_OT_me3_models(bpy.types.Operator, ImportHelper):
     link_attachments: BoolProperty(
         name="Link Character Parts to Body Armature",
         description="Attach Head, Hair, and Headgear SkeletalMeshes to their parent body Armature",
+        default=True,
+    )
+    import_sockets: BoolProperty(
+        name="Sockets",
+        description="Add each SkeletalMesh socket (weapon, prop and effect attachment points) as an empty "
+        "parented to its bone",
         default=True,
     )
     hide_static_with_skeletal: BoolProperty(
@@ -395,10 +396,7 @@ class IMPORT_SCENE_OT_me3_models(bpy.types.Operator, ImportHelper):
         if self.hide_static_with_skeletal and has_skeletal:
             static_col = bpy.data.collections.new(f"{pkg.name}_EffectMeshes")
             col.children.link(static_col)
-            lc = _find_layer_collection(context.view_layer.layer_collection, static_col)
-            if lc is not None:
-                lc.exclude = True
-                hidden = True
+            hidden = exclude_from_view_layer(static_col, context)
         count = 0
         for i, exp in enumerate(sm_exps):
             wm.progress_update(i)
@@ -456,6 +454,12 @@ class IMPORT_SCENE_OT_me3_models(bpy.types.Operator, ImportHelper):
                 continue
             except Exception as ex:
                 note_issue(resolver, "skeletal mesh", f"{pkg.name}.{exp.object_name}", ex)
+                continue
+            if self.import_sockets:
+                try:
+                    mesh_builder.add_sockets(arm_obj, pkg, exp, col)
+                except Exception as ex:
+                    note_issue(resolver, "sockets", f"{pkg.name}.{exp.object_name}", ex)
         return count
 
 
