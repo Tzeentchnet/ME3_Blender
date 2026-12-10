@@ -33,6 +33,7 @@ The first version and the shading pass are done (the *Light-Maps* option, shaded
 | Lights (N4) | `FalloffExponent` has no Blender equivalent; each light keeps it as a custom property |
 | CI (1.4) | `extension validate` is not in CI: download.blender.org refuses automated downloads, so CI can't fetch Blender reliably |
 | Cutscene light rigs (§4.1) | The key / fill split is rebuilt from the data (the game's is native code), the ambient rest is left out, the 18 camera-relative rims (`RLCT_Camera`) are placed from the key light, the 165 cinematic keys with no rig get only their rim light, and changes cut where the game blends over 0.3 s |
+| Morph heads (§4.1) | A save's morph head is found and read as the community save editors describe it, but only synthetic saves were at hand: check on real saves of both games' Shepards. The face masters' make-up, scars and `HED_Addn` stubble layer are not built, and the female base heads show a lighter patch on the right cheek with or without a morph (in the face graph, not the morph). Accessory meshes and `SFXSeqAct_SetMorphHead` (Kismet-set faces of decorator crowds) are not read. Normals stay the base head's |
 | Cutscene effects and toggles (§4.1) | 286 groups drive actors the game spawns or binds at runtime (squad mates, the arrival's shuttles and husks; the shuttle prefabs), so those shots still show empty sky; gestures; particles themselves; a one-shot trigger shows for a fixed 0.5 s; an actor hidden in the level and shown by Kismet, not by a Visibility track, shows for the whole cutscene (the Earth trial's fighter waits in the sky for a minute before its flyby); moved actors get no light environment and render dark away from level lights |
 
 The two cutscene rows are described at more length in the [cutscene plan](cutscene-plan.md).
@@ -110,7 +111,7 @@ Decals are already planned (1.2) and matter as much here: 2,553 `DecalActor`s in
 | L8 | Cutscene characters | 1, 2 | M-L | One cutscene per game was checked. Mass Effect 1's `BIOA_ICE20_03_CIN` gives 2 cameras, 7 cuts and only the player; Mass Effect 2's `BioD_ProCer_100RezRoom` gives 2 cameras, 8 cuts, the player and 2 empties. The other characters are handed to the cutscene while the game runs. The actor classes also differ from the third game: neither game has `SFXStuntActor` (5,591 in Mass Effect 3); Mass Effect 1 places `BioPawn`s (2,799) and Mass Effect 2 `SFXSkeletalMeshActorMAT`s (1,686). First step: survey how the groups of the 5,850 (Mass Effect 1) and 4,173 (Mass Effect 2) `InterpData` objects find their actors, as was done for Mass Effect 3 |
 | L9 | Cinematic lighting | 2 | M | Mass Effect 1 has no `BioEvtSysTrackLighting`, so there is nothing to import. Mass Effect 2 has 818 tracks in 118 packages, but no `SFXLightRig` class: all 323 keys sampled are cinematic keys without a rig, so **Light Rigs** gives its characters only a rim light. Find where the second game keeps the key and fill light |
 
-Conversations (§4.1) are as common here as in the third game: 762 `BioSeqAct_StartConversation` actions in Mass Effect 1 and 1,460 conversation actions in Mass Effect 2. Shepard's face and morph targets apply as well (760 and 972 `BioMorphFace` objects).
+Conversations (§4.1) are as common here as in the third game: 762 `BioSeqAct_StartConversation` actions in Mass Effect 1 and 1,460 conversation actions in Mass Effect 2. Morph targets apply as well. `BioMorphFace` (760 and 972 objects) has the third game's layout there: the creator's base faces equal their heads in both games, so the morph-head code reads them, but no cutscene of theirs has been checked with one, and their actors name it differently (no `SFXStuntActor`; see L8).
 
 ### Tests and packaging
 
@@ -130,11 +131,10 @@ Conversations (§4.1) are as common here as in the third game: 762 `BioSeqAct_St
 
 These are bigger bets. Each needs a short spike before it's scheduled.
 
-1. **Cinematics.** ◐ Cutscene cameras, characters, skeletal props, light rigs, moved actors and effects are imported (see [workdone.md](workdone.md) §4). The steps still planned:
+1. **Cinematics.** ◐ Cutscene cameras, characters (with Shepard's face and the NPCs' morph heads), skeletal props, light rigs, moved actors and effects are imported (see [workdone.md](workdone.md) §4). The steps still planned:
 
    | Step | Effort | Notes |
    | --- | --- | --- |
-   | Shepard's face | M | Apply the player's `BioMorphFace` (a default one, or one from a save) to the stand-in head: morph vertices and its material parameters. The stand-in head shows the material's placeholder colours |
    | Keyed materials and lights | M | `InterpTrackFloatMaterialParam` / `VectorMaterialParam` on `MaterialInstanceActor`s (485 tracks: hologram glitch, barrier colour, emissive pulses) need the material builder to expose the parameter as a node value; `InterpTrackFloatProp` / `ColorProp` on level lights (`PointLightComponent0.Brightness`, `LightColor`; about 160 tracks) and their Toggle tracks need the cutscene to find the level import's light objects |
    | Depth of field | S | `BioEvtSysTrackDOF` keys (focus distance, blur) onto the camera's DOF |
    | Conversations | L | One `InterpData` per line; cameras relative to the `BioStage`, gestures named in `BioEvtSysTrackGesture` from AnimSets loaded at runtime. Needs `BioConversation` parsing |
@@ -152,7 +152,7 @@ Automatic translation of compiled material shaders to node graphs was checked an
 ## 5. Suggested order
 
 1. Baked lighting: the brightness check and the defaults under N7 (the shading itself is done).
-2. Cinematics (§4.1): Shepard's face, then keyed materials and lights.
+2. Cinematics (§4.1): keyed materials and lights.
 3. The armour tint master (`TNT_MASTER_MAT`, `TNT_ARM_MASTER_MAT`): one builder serves all three games (1.1 and §3, L5).
 4. Mass Effect 1 and 2: material names (L4) and the most used masters (L5), which change every level import; then terrain (L1).
 5. Morph targets (1.1), which facial animation waits on.

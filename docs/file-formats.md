@@ -549,3 +549,41 @@ A cutscene lights each character through its own light environment (`BioDynamicL
 
   Both Earth-trial rigs come out as a warm key from 50 to 60 degrees up and a cooler fill from the far side, which is how a cinematographer would set them, and supports step 2: the brightest direction of `Anderson_trial_Rig` is its fill side, and its band-1 direction points between the two lights. The split is still a reconstruction. Three bands blur lights that sit close together, and a third of a light leaks into the direction straight behind it.
 - **Not known from the data:** whether `LightRigOrientation` turns with or against UE3 yaw, what `RimLightYaw` is measured from under `RLCT_Key` (taken as the key light's azimuth), and how the game blends between keys (`BlendTime` 0.3 s on the component).
+
+### 3.9 Morph Heads (`BioMorphFace`, a save's `MorphHead`) ([`me3_io/morph_face.py`](../me3_io/morph_face.py))
+
+A morph head is a base head mesh with new vertex positions, new local positions for the face bones, and material parameters. The game applies it at run time: the cooked head component holds only the base head. In the third game, 920 `BioMorphFace` objects sit in 193 packages, most of them NPC faces (`BioChar_*.Faces.*`); `BIOG_MORPH_FACE.pcc` holds the character creator's (`CharacterCreation_Base_Male` / `_Female`, `Player_Base_Male` / `_Female`, `Player_Iconic_Female`) and a few presets.
+
+**Who uses one.** `SFXStuntActor.MorphHead` (usually on the actor's archetype, `<name>_Con`), `SFXSkeletalMeshActor.MorphHead`, and `SFXSeqAct_SetMorphHead` (Kismet, for decorator crowds; not read). The head component's mesh is the morph's `m_oBaseHead` (`HMM_HED_PROAverage_MDL`, `HMF_HED_PROBase_MDL`), and its `Materials` are instances cooked from the morph's parameters. The game puts `m_oHairMesh` on the hair component, which is often empty in the package.
+
+**`BioMorphFace`:**
+
+| Field | Meaning |
+| --- | --- |
+| `m_oBaseHead` | The head `SkeletalMesh` |
+| `m_oHairMesh` | The hair `SkeletalMesh` (optional) |
+| `m_aFinalSkeleton` | `{nName, vPos}` per face bone (33 of the head's 42): the bone's local position after morphing. Rotations don't change |
+| `m_oMaterialOverrides` | A `BioMaterialOverride`: `m_aTextureOverrides {nName, m_pTexture}`, `m_aColorOverrides {nName, cValue}` (`LinearColor`), `m_aScalarOverrides {nName, sValue}`. The values replace the head's and hair's material parameters of those names; a master without the parameter ignores it |
+| `m_aMorphFeatures` | `{sFeatureName, Offset}`: the creator's sliders. Already in the vertices |
+| `m_nInternalMorphFaceContentVersion` | 20 |
+
+Binary, after the properties: `int32` LOD count (3), then per LOD a bulk array (`int32` element size 12, `int32` count, `count` `FVector`s). LOD 0's positions are in the base mesh's vertex order: the creator's `Player_Base_*` faces equal their base heads exactly, and NPC faces move vertices by up to 3 cm. The first two games use the same layout, with more vertices in the lower LODs.
+
+**Applying it.** The positions are for the base skeleton: vertices bound to the face bones (eyes, lids, lips, tongue) still have to move with them. Each bone's transform moves by a pure translation (only local positions change): the change of its mesh-space origin, chained as `P = P_parent + R_parent . local`, `R = R_parent . R(local orientation)`. A vertex then moves by its skin weights times those translations, as the game's skinning does with the base skeleton's inverse bind pose and the moved bones. The bones move by up to about 0.7 cm. Without this step the eyeballs sit out of their lids and the inner lip corners show through the mouth. Checked with the same chain on the base heads: each `Eye_Left` / `Eye_Right` bone lands within 0.1 cm of its eyeball's centre (the 121 or 127 vertices bound to it alone).
+
+**Default Shepards don't use one.** The default male and female Shepard have their own heads, `BIOG_HMM_HED_PROMorph.Sheppard.HMM_HED_PROSheppard_MDL` (2,413 vertices) and `BIOG_HMF_HED_PROMorph_R.PROShepard.HMF_HED_PROShepard_MDL` (2,406), with the female's hair `BIOG_HMF_HIR_PRO.Hair_PROShepard.HMF_HIR_PROShepard_MDL`. A custom Shepard is a morph on the creator's base head, `HMM_HED_PROCustom_MDL` (2,392 vertices) or `HMF_HED_PROCustom_MDL` (2,390). The Legendary Edition's third game has the same heads and faces (the creator's base heads are named `..._MDL_CC`).
+
+**In a save,** the player record has `bool HasMorphHead` (`int32`) and then the `MorphHead` struct:
+
+| Field | Type |
+| --- | --- |
+| `HairMesh` | string (full object path, or `None`) |
+| `AccessoryMeshes` | string[] |
+| `MorphFeatures` | `{string, float}[]` |
+| `OffsetBones` | `{string, FVector}[]` (as `m_aFinalSkeleton`) |
+| `Lod0Vertices` .. `Lod3Vertices` | four `FVector[]` |
+| `ScalarParameters` | `{string, float}[]` |
+| `VectorParameters` | `{string, FLinearColor}[]` |
+| `TextureParameters` | `{string, string}[]` (name, full texture path) |
+
+Strings are `int32` length then Latin-1 with a terminating zero (a negative length means UTF-16 characters); arrays are `int32` count then items. The save names no base head: the importer picks it by LOD 0's vertex count. The fields ahead of the player record vary in size, so `read_save_morph_head` finds the struct from its vertex arrays (four `FVector` arrays with falling counts, then three parameter lists that parse) and walks back to a front half that parses and ends exactly there, after a true `HasMorphHead`. This layout follows the community save editors' description; it is checked only on synthetic saves built from `BioMorphFace` objects, as no real save was at hand.

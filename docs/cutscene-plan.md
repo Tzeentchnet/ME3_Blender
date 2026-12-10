@@ -7,7 +7,7 @@ This page collects what is still planned for the cutscene import (*File → Impo
 A cutscene comes in with:
 
 - its cameras, whether they ride a `Camera_World` boom or are keyed with their own Move track, with field-of-view keys and the director's cuts as camera markers;
-- the characters and skeletal props it animates, playing their sequences on NLA strips, with a stand-in for the player;
+- the characters and skeletal props it animates, playing their sequences on NLA strips, with a stand-in for the player wearing the default Shepard's head or a save's face, and the NPCs' morph heads;
 - a key, fill and rim lamp per character from the cinematic light rigs;
 - the ships, props, emitters and lens flares it moves, shows or switches, with the actors attached to them.
 
@@ -15,19 +15,14 @@ The data layouts are in [file-formats](file-formats.md) 3.7 and 3.8, and the bui
 
 ## Planned steps
 
-The roadmap names Shepard's face and the keyed materials and lights as next. It sets no order for the other three.
+The roadmap names the keyed materials and lights as next. It sets no order for the other three.
 
 | Step | Effort | Depends on |
 | --- | --- | --- |
-| Shepard's face | M | Reading `BioMorphFace` |
 | Keyed materials and lights | M | Material parameters exposed as node values; finding the level import's lights |
 | Depth of field | S | Reading `BioEvtSysTrackDOF` |
 | Conversations | L | `BioConversation` parsing; gesture AnimSets |
 | Sidebar list | S | Nothing new |
-
-### Shepard's face (M)
-
-The stand-in Shepard's head shows the material's placeholder colours. The step applies the player's `BioMorphFace` to it: the morph's vertices and its material parameters. The face is either a default one or one read from a save.
 
 ### Keyed materials and lights (M)
 
@@ -72,6 +67,12 @@ This is the gap that shows most: the shots that depend on these actors still sho
 - A one-shot trigger shows for a fixed 0.5 s, whatever the effect's real length.
 - An actor that is hidden in the level and shown by Kismet, not by a Visibility track, shows for the whole cutscene. The Earth trial's fighter waits in the sky for a minute before its flyby.
 - Moved actors get no light environment, so they render dark away from level lights.
+
+### Shepard's face and morph heads
+
+- The save reader follows the community save editors' layout and was checked only on synthetic saves.
+- The face masters' make-up, scars and `HED_Addn` stubble layer are not built.
+- Accessory meshes and `SFXSeqAct_SetMorphHead` (faces Kismet gives to decorator crowds) are not read.
 
 ### Light rigs
 
