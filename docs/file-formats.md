@@ -397,13 +397,34 @@ All `NoW` codecs reconstruct `w = sqrt(max(0, 1 - (x^2 + y^2 + z^2)))` (normaliz
 - **Collection Actors**:
   - `StaticMeshCollectionActor` (`StaticMeshComponents` property) and `StaticLightCollectionActor` (`LightComponents` property) store a trailing array of 64-byte row-major `FMatrix` (`16 x float32`) transforms after tagged properties—one per component (or per non-zero component entry if nulls are omitted).
   - Each `StaticMeshComponent` may also have a local `Translation`/`Rotation`/`Scale`/`Scale3D` matrix pre-multiplied onto the collection matrix (`mul_ue3_row_matrices(comp_local, l2w)`).
-- **`StaticMeshComponent` Binary `LODData[0].OverrideVertexColors`**:
-  Immediately after `StaticMeshComponent` tagged properties, `_parse_smc_override_vertex_colors` reads:
-  1. `lod_cnt` (`int32`), `ShadowMaps` (`int32 cnt` + `cnt * 4` bytes), `ShadowVertexBuffers` (`int32 cnt` + `cnt * 4` bytes).
-  2. `LightMapType` (`int32`): `0` = none; `2` = texture lightmap (`g_cnt` `int32` + `g_cnt * 16 + 64` bytes); `1` = vertex lightmap (`g_cnt` `int32` + `g_cnt * 16 + 4` bytes + `FBulkData` + `36 bytes` + `FBulkData`).
-  3. `bHasOverrideVertexColors` (`uint8`): if non-zero, reads `FColorVertexBuffer` (`stride=4`, `num_v`, `elem_size=4`, `count`, followed by `count * 4` BGRA bytes swizzled to RGBA `[0..1]`).
+- **`StaticMeshComponent` Binary `LODData[0]`** ([`me3_io/lightmap.py`](../me3_io/lightmap.py), `parse_smc_lod_data`):
+  Immediately after the tagged properties:
+  1. `lod_cnt` (`int32`; `0` = no LOD data), then for LOD 0: `ShadowMaps` (`int32 cnt` + `cnt * 4` bytes), `ShadowVertexBuffers` (`int32 cnt` + `cnt * 4` bytes).
+  2. `LightMapType` (`int32`) and, for types 1-6, `LightGuids` (`int32 cnt` + `cnt * 16` bytes: the `LightmapGuid` of every light baked in). Then by type:
+
+     | Type | Kind | Layout after `LightGuids` |
+     | --- | --- | --- |
+     | 0 | none | nothing (no `LightGuids` either) |
+     | 1 | vertex, directional (stock UE3) | owner `uindex`, samples `FBulkData` (8 bytes each), 3 x `FVector` scale, an empty `FBulkData` |
+     | 2 | texture, directional (stock UE3) | 3 x (`uindex` texture, `FVector` scale), `FVector2D` CoordinateScale, `FVector2D` CoordinateBias |
+     | 3 | vertex, "vector" (BioWare) | `int32` (0), samples `FBulkData` (8 bytes each), 2 x `FVector` scale |
+     | 4 | texture, "vector" (BioWare) | 3 x (`uindex` texture, 4 floats scale RGB1, 4 floats bias RGB1), CoordinateScale, CoordinateBias |
+     | 5 | vertex, simple (BioWare) | `int32`, samples `FBulkData` (4 bytes each), 1 x `FVector` scale |
+     | 6 | texture, simple (BioWare) | as type 4 |
+
+     Survey of 40 levels (7,935 components): types 0-4 occur (119 / 926 / 837 / 1,732 / 2,403 of the non-empty ones); every parse ends exactly at the end of the export. Vertex sample counts equal the mesh's LOD0 vertex count. The layouts agree with LegendaryExplorer's `StaticMeshComponent` binary converter.
+  3. `bLoadVertexColorData` (`uint8`): if non-zero, `FColorVertexBuffer` (`stride=4`, `num_v`, then `elem_size=4`, `count` and `count * 4` BGRA bytes when `num_v > 0`), swizzled to RGBA `[0..1]`. 35% of the components with override colours have a type 3 or 4 light-map, so the light-map has to be parsed to reach them.
+
+- **Light-map decoding** (all results are linear RGB irradiance; the material multiplies it by the diffuse colour):
+  - Texture atlases are `LightMapTexture2D` exports (DXT1 colour atlases, sRGB; type 4's direction atlas `LightMapVector_Dir` is `A8R8G8B8`, `SRGB = False`, half resolution). Texture names: type 2 `NormalizedAverageColor` + `DirectionalMaxComponent`; type 4 `LightMapVector_Colour` + `LightMapVector_Dir`. Each component's region is `uv * CoordinateScale + CoordinateBias` on the mesh's `LightMapCoordinateIndex` UV channel (1 in every mesh checked). A coefficient decodes as `texel * scale + bias`.
+  - Type 1 / 2 (stock UE3 directional): colour `C` (normalised average colour) and per-basis maximum components `M_i` for the three HL2 basis vectors in tangent space. Irradiance for tangent normal `n` is `C * sum_i M_i * max(1e-4, saturate(n . B_i)^2)`; for an unperturbed normal every weight is 1/3, giving `C * mean(M)`.
+  - Type 3 / 4 ("vector"): colour `C` and a dominant light direction `L`; irradiance `C * saturate(N . L)`. Type 3's `L` is in tangent space and normalised in the shader. Type 4's is in world space and unnormalised. For flat meshes, the mean decoded direction agrees with the mean world normal under the plain UE3 axes, but about half the direction texels sampled at mesh UVs are black (`(-1, -1, -1)`), so the importer uses `C` alone for type 4 for now.
+  - Type 5 / 6 (simple): colour only. Type 6 decodes as `max(1e-4, abs(texel * scale + bias))`.
+  - Vertex samples are bytes decoded as `(b / 255) ^ 2.2` (byte 0 = 0) times the scale. Type 1 samples are two stock `FColor`s (memory order B, G, R, A): colour, then max components. Type 3 samples are colour RGB in bytes 0-2, then direction `xyz = bytes 4-6 / 127.5 - 1`, with z in byte 6 (it is >= 127, the upper hemisphere, in all 214,000 lit samples of four levels). Type 1's byte order was chosen because it matches the hue of type 2 atlases in the same rooms; type 5's is assumed to follow type 3 (no level checked uses it).
+
 - **Individual Actors & Lights**:
   - Actor world matrix (`_actor_matrix`) composes `location`/`Location`, `Rotation` (`FRotator`), `DrawScale`, and `DrawScale3D` using `ue3_rotator_to_matrix4x4` (`FRotationMatrix` row-vector convention). If `PrePivot` is non-zero, a translation matrix `-PrePivot` is pre-multiplied (`mul_ue3_row_matrices(pre_mat, base_mat)`).
   - `LightComponent` (`PointLightComponent`, `SpotLightComponent`, `DirectionalLightComponent`) reads `bEnabled`, `LightColor` (`FColor`), `Brightness`, `Radius`, `FalloffExponent`, `InnerConeAngle`, and `OuterConeAngle`. A component stores only the values that differ from its archetype, so missing keys come from the archetype chain (often a template component in the same package) and then from the native class defaults. The `Engine.pcc` CDOs (whose tagged properties start 4 bytes into the export) give `Brightness = 1.0`, `LightColor = (255, 255, 255)`, `bEnabled = True`, `Radius = 1024`, `FalloffExponent = 2`, `OuterConeAngle = 44`; `InnerConeAngle` is unset (0).
+  - `LightmapGuid` (the component's own, never inherited) identifies the light in light-maps' `LightGuids`. Every light component in the levels checked has one.
   - `LightColor` is converted to linear RGB as `(c / 255) ^ 2.2`, the curve UE3 uses for `FColor` -> `FLinearColor`. UE3 attenuation is `(1 - (d / Radius)^2) ^ FalloffExponent`, with no light beyond `Radius`.
   - `SkyLightComponent` is rare in ME3 levels: 4 in 60 sampled `BioA`/`BioP` packages, and the sampled ones have `bEnabled = False`. It is not imported.

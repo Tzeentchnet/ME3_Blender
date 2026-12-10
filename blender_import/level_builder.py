@@ -16,6 +16,7 @@ from ..me3_io.level import LevelData, parse_level, parse_streaming_levels, selec
 from ..me3_io.package import ME3Package
 
 from .coords import UE3_TO_BLENDER_SCALE, ue3_matrix_to_blender
+from .lightmap_builder import LightMapBuilder, exclude_from_light
 from .material_builder import MaterialBuilder
 from .mesh_builder import EmptyMeshError, MeshBuilder
 from .reuse import ME3_KEY
@@ -33,6 +34,9 @@ class LevelImportOptions:
     import_materials: bool = True
     import_textures: bool = True
     max_texture_size: int = 1024
+    # Show the game's baked light-maps (needs materials); lights already baked into them
+    # are light-linked away from light-mapped objects.
+    baked_lighting: bool = False
     max_streaming_levels: int = 0  # 0 = all
     # Lower-case names of the streaming levels to import (the sidebar checklist). None: all,
     # with BioD_* levels following include_design_levels.
@@ -46,6 +50,7 @@ class LevelImportStats:
     static_instances: int = 0
     skeletal_instances: int = 0
     lights: int = 0
+    lightmapped_instances: int = 0
     skipped_characters: int = 0
     missing_packages: List[str] = field(default_factory=list)
     issues: IssueLog = field(default_factory=IssueLog)
@@ -98,6 +103,8 @@ def _import_single_level_data(
     stats: LevelImportStats,
     seen_unique_meshes: Set[str],
     offset: Tuple[float, float, float] = (0.0, 0.0, 0.0),
+    lm_builder: Optional[LightMapBuilder] = None,
+    light_objs: Optional[List[Tuple[bpy.types.Object, Optional[bytes]]]] = None,
 ) -> None:
     if options.import_static_meshes:
         for inst in lvl.static_instances:
@@ -109,15 +116,23 @@ def _import_single_level_data(
                 continue
 
             inst_mesh = mesh_data
-            if inst.override_vertex_colors is not None and len(inst.override_vertex_colors) == len(mesh_data.vertices):
+            has_vcols = inst.override_vertex_colors is not None and len(inst.override_vertex_colors) == len(mesh_data.vertices)
+            if has_vcols or (lm_builder is not None and lm_builder.needs_mesh_copy(inst, mesh_data)):
                 inst_mesh = mesh_data.copy()
                 inst_mesh.pop(ME3_KEY, None)  # a one-off copy, not the shared mesh
-                mesh_builder.apply_vertex_colors(inst_mesh, inst.override_vertex_colors)
+                if has_vcols:
+                    mesh_builder.apply_vertex_colors(inst_mesh, inst.override_vertex_colors)
 
             obj = bpy.data.objects.new(name=inst.name, object_data=inst_mesh)
             obj.matrix_world = ue3_matrix_to_blender(_offset_ue3_matrix(inst.local_to_world, offset))
             target_col.objects.link(obj)
             _apply_material_overrides(obj, inst.material_overrides, mat_builder)
+            if lm_builder is not None and inst.light_map is not None:
+                try:
+                    if lm_builder.apply(obj, inst, own_mesh=inst_mesh is not mesh_data):
+                        stats.lightmapped_instances += 1
+                except Exception as ex:
+                    note_issue(mesh_builder.resolver, "light-map", inst.name, ex)
 
             stats.static_instances += 1
 
@@ -192,12 +207,31 @@ def _import_single_level_data(
             ldata["me3_falloff_exponent"] = li.falloff_exponent
 
             lobj = bpy.data.objects.new(name=li.name, object_data=ldata)
+            if light_objs is not None:
+                light_objs.append((lobj, li.lightmap_guid))
             lobj.matrix_world = ue3_matrix_to_blender(_offset_ue3_matrix(li.local_to_world, offset))
             if not li.enabled:
                 lobj.hide_viewport = True
                 lobj.hide_render = True
             light_col.objects.link(lobj)
             stats.lights += 1
+
+
+def _link_baked_lights(
+    lm_builder: LightMapBuilder,
+    light_objs: List[Tuple[bpy.types.Object, Optional[bytes]]],
+    collection_name: str,
+) -> None:
+    """Stop lights that are baked into light-maps from lighting the light-mapped objects again."""
+    baked = [lobj for lobj, guid in light_objs if guid is not None and guid in lm_builder.baked_light_guids]
+    if not baked:
+        return
+    receivers = lm_builder.receivers_collection(collection_name)
+    if receivers is None:
+        return
+    for lobj in baked:
+        exclude_from_light(lobj, receivers)
+        lobj["me3_baked"] = True
 
 
 def level_hint_packages(root_pkg: ME3Package, resolver: AssetResolver, streaming_names: List[str]) -> List[str]:
@@ -245,10 +279,15 @@ def _import_one_level(
     idx: int,
     total: int,
     offset: Tuple[float, float, float] = (0.0, 0.0, 0.0),
+    lm_builder: Optional[LightMapBuilder] = None,
+    light_objs: Optional[List[Tuple[bpy.types.Object, Optional[bytes]]]] = None,
 ) -> None:
     t0 = time.perf_counter()
     before = stats.static_instances
-    _import_single_level_data(lvl, col, mesh_builder, mat_builder, options, stats, seen_unique_meshes, offset=offset)
+    _import_single_level_data(
+        lvl, col, mesh_builder, mat_builder, options, stats, seen_unique_meshes, offset=offset,
+        lm_builder=lm_builder, light_objs=light_objs,
+    )
     stats.sublevels_loaded += 1
     print(
         f"[ME3] ({idx}/{total}) {lvl.package_name}: {stats.static_instances - before} static instances, "
@@ -286,17 +325,22 @@ def import_level_package(
         else None
     )
     mesh_builder = MeshBuilder(resolver=resolver, mat_builder=mat_builder)
+    lm_builder = LightMapBuilder(resolver, mat_builder) if options.baked_lighting and mat_builder is not None else None
 
     stats = LevelImportStats()
 
     hints = level_hint_packages(root_pkg, resolver, [s.package_name for s in parse_streaming_levels(root_pkg)])
     t0 = time.perf_counter()
     with resolver.collect_issues() as issues, resolver.hint_scope(hints), resolver.large_cache():
-        _import_level_tree(root_pkg, root_col, resolver, options, stats, mesh_builder, mat_builder)
+        light_objs: List[Tuple[bpy.types.Object, Optional[bytes]]] = []
+        _import_level_tree(root_pkg, root_col, resolver, options, stats, mesh_builder, mat_builder, lm_builder, light_objs)
+        if lm_builder is not None:
+            _link_baked_lights(lm_builder, light_objs, f"{root_pkg.name}_Lightmapped")
     stats.issues = issues
     print(
         f"[ME3] Imported {root_pkg.name}: {stats.sublevels_loaded} level(s), {stats.static_instances} static "
-        f"({stats.unique_static_meshes} unique), {stats.skeletal_instances} skeletal, {stats.lights} lights, "
+        f"({stats.unique_static_meshes} unique, {stats.lightmapped_instances} light-mapped), "
+        f"{stats.skeletal_instances} skeletal, {stats.lights} lights, "
         f"{stats.skipped_characters} characters skipped in {time.perf_counter() - t0:.1f}s"
     )
     if stats.missing_packages:
@@ -313,6 +357,8 @@ def _import_level_tree(
     stats: LevelImportStats,
     mesh_builder: MeshBuilder,
     mat_builder: Optional[MaterialBuilder],
+    lm_builder: Optional[LightMapBuilder] = None,
+    light_objs: Optional[List[Tuple[bpy.types.Object, Optional[bytes]]]] = None,
 ) -> None:
     seen_unique_meshes: Set[str] = set()
     character_cache: Dict[str, bool] = {}
@@ -346,7 +392,10 @@ def _import_level_tree(
     if wm is not None:
         wm.progress_begin(0, total)
     try:
-        _import_one_level(root_lvl, root_col, mesh_builder, mat_builder, options, stats, seen_unique_meshes, 1, total)
+        _import_one_level(
+            root_lvl, root_col, mesh_builder, mat_builder, options, stats, seen_unique_meshes, 1, total,
+            lm_builder=lm_builder, light_objs=light_objs,
+        )
 
         for idx, sref in enumerate(todo, start=2):
             if wm is not None:
@@ -360,7 +409,7 @@ def _import_level_tree(
             sub_lvl = _parse(sub_pkg)
             _import_one_level(
                 sub_lvl, sub_col, mesh_builder, mat_builder, options, stats, seen_unique_meshes, idx, total,
-                offset=sref.offset,
+                offset=sref.offset, lm_builder=lm_builder, light_objs=light_objs,
             )
     finally:
         if wm is not None:

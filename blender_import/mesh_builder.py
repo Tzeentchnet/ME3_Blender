@@ -23,6 +23,7 @@ from .coords import (
     ue3_quat_to_blender,
     ue3_vec_to_blender,
 )
+from .lightmap_builder import LIGHTMAP_UV_PROP
 from .material_builder import MaterialBuilder
 from .reuse import DatablockIndex
 
@@ -232,6 +233,7 @@ class MeshBuilder:
             sections=sm.sections,
             pkg=pkg,
         )
+        mesh[LIGHTMAP_UV_PROP] = sm.lightmap_uv_index
         self._existing_meshes.add(reuse_key, mesh)
         self._static_cache[key] = mesh
         return mesh

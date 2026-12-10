@@ -31,6 +31,7 @@ class StaticMeshData:
     colors: Optional[np.ndarray] # float32 (N, 4) or None
     indices: np.ndarray          # uint32 (M,)
     sections: List[MeshSection]
+    lightmap_uv_index: int = 0   # LightMapCoordinateIndex: the UV channel baked light-maps use
 
 
 def _unpack_packed_normals_vec(raw_u32: np.ndarray) -> np.ndarray:
@@ -57,7 +58,8 @@ def _skip_bulk_data(r: BinaryReader) -> None:
 
 def parse_static_mesh(pkg: ME3Package, exp: ExportEntry) -> StaticMeshData:
     """Parse LOD0 geometry, UVs, normals, vertex colors, and material sections from a StaticMesh export."""
-    _props, r = parse_export_properties(pkg, exp)
+    props, r = parse_export_properties(pkg, exp)
+    lm_index = props.get("LightMapCoordinateIndex")
 
     # FBoxSphereBounds (28) + BodySetup (4)
     _bounds = r.read_box_sphere_bounds()
@@ -156,4 +158,5 @@ def parse_static_mesh(pkg: ME3Package, exp: ExportEntry) -> StaticMeshData:
         colors=colors,
         indices=indices,
         sections=sections,
+        lightmap_uv_index=lm_index if isinstance(lm_index, int) and lm_index >= 0 else 0,
     )

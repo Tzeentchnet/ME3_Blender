@@ -93,6 +93,23 @@ A `BioP_*` import takes every streaming sub-level (minus `_LOC_` and `BioS_*`), 
 | e ✅ | `ui/panels.py` | The level list shows lower-cased index keys (`biop_nor`) instead of the real file names. |
 | f | `tests/test_blender_import.py` | Only one Action is ever built, which is why N1 went unnoticed. |
 
+### N7 Baked lighting: first version ◐
+
+**Found:** ME3 has seven light-map types, not just UE3's `LightMap2D`: 1-2 are stock UE3 directional (vertex / texture), 3-6 are BioWare's ("vector" and "simple", vertex / texture). In 40 sampled levels, 44% of light-mapped components are vertex light-maps (types 1 and 3), and type 4 is the most common type. The old LODData walk gave up on types 3 and 4, which also lost the override vertex colours behind them (35% of the components that have any). Layouts and decoding are in [file-formats.md](file-formats.md) §3.6.
+
+**Done:** `me3_io/lightmap.py` (parser, vertex decode; 9 unit tests), `blender_import/lightmap_builder.py`, the *Baked Lighting* option. `test_blender_import.py` covers it on `BioA_Nor_200` (both kinds, save/reload). Checked in Blender 5.2 on `BioA_Nor_100Cabin` (426 of 458 instances light-mapped), `BioA_Cat002_500Cathedral` (464 / 464) and `BioA_Cat002_600CathedralInt` (657 / 661): no black surfaces, save/reload keeps variants and light linking. Lights-only renders of these levels are mostly black.
+
+**Open:**
+
+| Item | Notes |
+| --- | --- |
+| Type 4 direction | Colour only for now. The world-space direction atlas agrees with mesh normals on average, but about half the texels sampled are black. Work out whether black means "no direction" (a shader fallback) before using `saturate(N . L)` |
+| Normal-map response | Types 1-3 are shaded for the unperturbed normal. Needs the tangent frame in the shader (Blender's Tangent node on the light-map UV) |
+| Type 1 / type 5 byte order | Type 1 chosen by hue agreement with type 2 atlases (3 of 4 levels); type 5 not seen |
+| Brightness check | Compare against in-game screenshots; the shared *Strength* value is the knob |
+| Default on? | Once the above is settled; also consider turning off shadows on baked lights (226 shadowed lights overflow EEVEE's shadow buffer in `BioA_Cat002_600CathedralInt`) |
+| Vertex light-map memory | `BioP_Nor` (12,344 instances, 10,434 light-mapped): 14.4 s / 1.75 GB peak with Baked Lighting, 8.1 s / 1.27 GB without. Vertex light-maps add one mesh copy per instance (842 → 7,765 meshes); a shared mesh plus a per-instance attribute (Geometry Nodes) would avoid that, as for 3.11 k |
+
 ---
 
 ## 3. Releases
@@ -136,7 +153,7 @@ The character workflow (model, then animations) is the most common use and has t
 | ~~N5 streaming sub-level checklist~~ | M | Done |
 | ~~N3 cross-import asset reuse via custom properties~~ | M | Done (images, materials, static meshes) |
 | ~~3.7 Block-level SFAR reads with a small LRU of decompressed blocks~~ | M | Done: 2.6 ms per DLC texture read, was ~1.4 s |
-| **Baked lighting mode** (lightmaps) | L | Levels ship with `LightMap2D` textures, and the lightmap UV channel is already imported as `UVMap_1`. `level.py` already walks past the lightmap data in `StaticMeshComponent` LODData. Importing it and multiplying it into the material (behind an option) would give the in-game look without re-lighting. This is the largest single quality win for levels. |
+| **Baked lighting mode** (lightmaps) ◐ | L | First version done: *Baked Lighting* option (off by default). All seven light-map types parse (5 and 6 are unseen so far); texture and vertex light-maps show as emission on material variants, and baked lights are light-linked away from light-mapped meshes. See *N7* below for what is left |
 | Expose `include_hidden` (3.11 h) | S | |
 | Decals (`DecalActor` / `DecalComponent`) | M | Projected geometry or shrink-wrapped planes |
 | Per-instance vertex colours without full mesh copies (3.11 k) | M | Geometry Nodes, or accept and document the cost |
@@ -182,5 +199,5 @@ These are bigger bets. Each needs a short spike before it's scheduled.
 3. ~~Character materials and the AnimSet picker (1.1).~~ Done.
 4. ~~Game-free tests and CI (1.4)~~ Done, apart from the release zip.
 5. ~~Cross-import asset reuse (N3), the sub-level checklist (N5) and SFAR block reads (3.7).~~ Done.
-6. Baked lighting mode.
+6. Baked lighting mode. First version done (N7); open items listed there.
 7. ~~A spike on material graph translation.~~ Done: not feasible, cooked materials keep only parameter nodes (see §4).

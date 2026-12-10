@@ -9,13 +9,10 @@ from typing import Collection, Dict, List, Optional, Sequence, Set, Tuple
 import numpy as np
 
 from .asset_resolver import AssetResolver
-from .binary_reader import (
-    BULKDATA_STORE_IN_SEPARATE_FILE,
-    BULKDATA_UNUSED,
-    BinaryReader,
-)
+from .binary_reader import BinaryReader
 from .package import ExportEntry, ME3Package
 from .diagnostics import note_issue
+from .lightmap import LightMap, SmcLodData, parse_smc_lod_data
 from .properties import PropertyCollection, parse_export_properties
 from .skeletal_mesh import is_character_skeleton, parse_skeletal_mesh_bone_names
 
@@ -81,6 +78,9 @@ class StaticMeshInstance:
     material_overrides: List[Optional[Tuple[ME3Package, ExportEntry]]] = field(default_factory=list)
     hidden: bool = False
     override_vertex_colors: Optional[np.ndarray] = None
+    # Baked lighting; its texture uindices belong to light_map_pkg (the level package).
+    light_map: Optional[LightMap] = None
+    light_map_pkg: Optional[ME3Package] = None
 
 
 @dataclass(slots=True)
@@ -108,6 +108,7 @@ class LightInstance:
     inner_cone_deg: float = 0.0
     outer_cone_deg: float = 44.0
     enabled: bool = True
+    lightmap_guid: Optional[bytes] = None  # light-maps list the GUIDs of the lights baked into them
 
 
 @dataclass(slots=True)
@@ -175,65 +176,13 @@ def _component_local_matrix(props: "PropertyCollection | Dict[str, object]") -> 
     return compose_ue3_matrix(t, r, s, s3)
 
 
-def _parse_smc_override_vertex_colors(r: BinaryReader) -> Optional[np.ndarray]:
-    """Parse StaticMeshComponent LODData[0].OverrideVertexColors into float32 (N, 4) RGBA.
-
-    Returns None when the component has none; raises on data that runs past the export.
-    """
-    if r.remaining() < 16:
-        return None
-    lod_cnt = r.read_i32()
-    if lod_cnt <= 0 or lod_cnt > 8:
-        return None
-    sm_cnt = r.read_i32()
-    if sm_cnt < 0 or sm_cnt > 4096:
-        return None
-    r.skip(sm_cnt * 4)
-    svb_cnt = r.read_i32()
-    if svb_cnt < 0 or svb_cnt > 4096:
-        return None
-    r.skip(svb_cnt * 4)
-    lm_type = r.read_i32()
-    if lm_type == 0:
-        pass
-    elif lm_type == 2:
-        g_cnt = r.read_i32()
-        if g_cnt < 0 or g_cnt > 4096:
-            return None
-        r.skip(g_cnt * 16 + 64)
-    elif lm_type == 1:
-        g_cnt = r.read_i32()
-        if g_cnt < 0 or g_cnt > 4096:
-            return None
-        r.skip(g_cnt * 16 + 4)
-        fl, _cnt, sz, _off = r.unpack("<4i")
-        if not (fl & BULKDATA_UNUSED) and not (fl & BULKDATA_STORE_IN_SEPARATE_FILE) and sz > 0:
-            r.skip(sz)
-        r.skip(36)
-        fl, _cnt, sz, _off = r.unpack("<4i")
-        if not (fl & BULKDATA_UNUSED) and not (fl & BULKDATA_STORE_IN_SEPARATE_FILE) and sz > 0:
-            r.skip(sz)
-    else:
-        return None
-    if r.remaining() < 1:
-        return None
-    has_vc = r.read_u8()
-    if not has_vc or r.remaining() < 16:
-        return None
-    stride, num_v, es, ec = r.unpack("<4i")
-    if stride != 4 or es != 4 or num_v != ec or ec <= 0 or r.remaining() < ec * 4:
-        return None
-    raw = r.read_bytes(ec * 4)
-    bgra = np.frombuffer(raw, dtype=np.uint8).reshape(ec, 4).astype(np.float32) / 255.0
-    return np.ascontiguousarray(bgra[:, [2, 1, 0, 3]])
-
-
-def _override_vertex_colors(r: BinaryReader, owner: object, what: str) -> Optional[np.ndarray]:
+def _lod_data(r: BinaryReader, owner: object, what: str) -> SmcLodData:
+    """A StaticMeshComponent's light-map and override vertex colours; empty if they don't parse."""
     try:
-        return _parse_smc_override_vertex_colors(r)
+        return parse_smc_lod_data(r)
     except Exception as ex:
-        note_issue(owner, "vertex colours", what, ex)
-        return None
+        note_issue(owner, "light-map / vertex colours", what, ex)
+        return SmcLodData()
 
 
 def _resolve_component_props_with_archetype(
@@ -391,6 +340,8 @@ def _extract_light_from_component(
         inner_cone_deg=_num("InnerConeAngle"),
         outer_cone_deg=_num("OuterConeAngle"),
         enabled=bool(lp["bEnabled"]),
+        # The component's own: an archetype's GUID belongs to the template, not this light
+        lightmap_guid=bytes(guid) if isinstance(guid := cprops.get("LightmapGuid"), (bytes, bytearray)) else None,
     )
 
 
@@ -604,7 +555,7 @@ def parse_level(
                 comp_local = _component_local_matrix(cprops)
                 inst_l2w = mul_ue3_row_matrices(comp_local, l2w) if comp_local is not None else l2w
                 overrides = _resolve_material_overrides(pkg, cprops.get("Materials", []), resolver)
-                vcols = _override_vertex_colors(c_rem, resolver, f"{pkg.name}.{c_exp.object_name}")
+                lod = _lod_data(c_rem, resolver, f"{pkg.name}.{c_exp.object_name}")
                 level_data.static_instances.append(
                     StaticMeshInstance(
                         name=f"{c_exp.object_name}_{c_exp.uindex}",
@@ -613,7 +564,9 @@ def parse_level(
                         local_to_world=inst_l2w,
                         material_overrides=overrides,
                         hidden=hidden,
-                        override_vertex_colors=vcols,
+                        override_vertex_colors=lod.override_vertex_colors,
+                        light_map=lod.light_map,
+                        light_map_pkg=pkg,
                     )
                 )
             continue
@@ -737,7 +690,7 @@ def parse_level(
                         if mat_entry is not None
                         else []
                     )
-                    vcols = _override_vertex_colors(c_rem, resolver, f"{pkg.name}.{c_exp.object_name}")
+                    lod = _lod_data(c_rem, resolver, f"{pkg.name}.{c_exp.object_name}")
                     level_data.static_instances.append(
                         StaticMeshInstance(
                             name=f"{a_exp.object_name}_{a_exp.uindex}",
@@ -746,7 +699,9 @@ def parse_level(
                             local_to_world=l2w,
                             material_overrides=overrides,
                             hidden=hidden,
-                            override_vertex_colors=vcols,
+                            override_vertex_colors=lod.override_vertex_colors,
+                            light_map=lod.light_map,
+                            light_map_pkg=pkg,
                         )
                     )
                 except Exception as ex:

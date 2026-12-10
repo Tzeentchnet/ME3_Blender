@@ -71,11 +71,24 @@ Selecting a `BioP_*` level lists its streaming sub-levels under the level list, 
 | Static Meshes / Skeletal Meshes / Lights | Toggle each actor type |
 | Ignore Characters | On by default. Leaves out characters (pawns, and cinematic stunt actors with a character rig) along with their heads, hair, headgear and held props. Skeletal props such as doors, bed sheets and vehicles are still imported. Turn it off to get the characters placed in their cutscene positions |
 | Materials & Textures | Build node materials and pack textures |
+| Baked Lighting | Off by default; needs materials. Shows the game's baked light-maps, for the in-game look without re-lighting (see [Baked lighting](#baked-lighting)) |
 | Max Tex Size | Largest mip imported: 512, 1024, 2048 or 4096 px |
 
 Each level becomes a collection, with one child collection per sub-level and a `<level>_Lights` collection. Identical meshes share one mesh datablock across instances (skeletal props share their armature too).
 
 Later imports into the same `.blend`, including after saving and reopening it, reuse the textures, materials and static meshes earlier imports built, so importing more sub-levels or a second character doesn't add `.001` copies. Each one carries an `me3_key` custom property that records the asset and the texture settings it was built with; importing with a different **Max Tex Size**, or with materials off, builds separate copies.
+
+#### Baked lighting
+
+Most of a level's in-game lighting is baked into light-maps; the lights themselves mostly light characters. With **Baked Lighting** on:
+
+- Each light-mapped mesh gets a variant of its material (`<material>_LM`) that adds *base colour × light-map* as emission to the material's BSDF, the way the game multiplies a light-map into the diffuse colour.
+- Lights baked into those light-maps are light-linked away from the light-mapped meshes (through a `<level>_Lightmapped` collection), so they still light characters and other unbaked objects without lighting the level twice.
+- One shared node group, **ME3 Baked Light**, holds a *Strength* value that scales every light-map in the file at once.
+
+ME3 has seven light-map types. Texture light-maps are read from atlases in the shader; each instance's place in the atlas is stored in object custom properties (`me3_lm_uv_scale`, `me3_lm_uv_bias`, `me3_lm_scale0`...). Vertex light-maps are stored on the instance's own copy of its mesh as the `me3_lightmap` colour attribute, so those instances don't share mesh data.
+
+Use the **Standard** view transform to see the light-maps as the game shows them; AgX and Filmic compress the brighter values. Normal maps don't yet change the baked light: every surface is shaded as if flat.
 
 ### 2. File → Import menu
 
@@ -118,9 +131,9 @@ To choose individual sequences instead of importing a whole package:
 ## Limitations
 
 - Only LOD0 is imported for static and skeletal meshes.
-- Lightmaps, collision, kismet/sequence logic, particle systems, landscapes/terrain, decals and post-process volumes are not imported.
+- Collision, kismet/sequence logic, particle systems, landscapes/terrain, decals and post-process volumes are not imported.
 - Morph targets and face morphs (`BioMorphFace`) are not applied.
-- Light intensities are rough conversions; expect to re-balance lighting. Each light keeps its UE3 `me3_brightness`, `me3_radius` and `me3_falloff_exponent` as custom properties. Lights end at their UE3 radius in EEVEE (*Custom Distance*). Cycles ignores that setting. Much of a level's in-game look likely comes from baked lightmaps, which are not imported yet.
+- Light intensities are rough conversions; expect to re-balance lighting. Each light keeps its UE3 `me3_brightness`, `me3_radius` and `me3_falloff_exponent` as custom properties. Lights end at their UE3 radius in EEVEE (*Custom Distance*). Cycles ignores that setting. For the in-game look, use **Baked Lighting** instead of re-balancing.
 - **Large levels are big scenes.** A whole hub with all sub-levels (for example `BioP_Nor`: 111 sub-levels, 12k instances, ~600 materials) imports in about 8 seconds and 1.6 GB of RAM with default options, or 15 seconds and 2.3 GB with characters (Blender 5.2, 1024 px textures). Progress is shown in the status bar and the console. Textures are decoded only when first displayed, so switching to Material Preview or Rendered shading is where the remaining cost lands: Blender then compiles every material and uploads every texture. For big maps, inspect in Solid shading first, or import individual `BioA_*` sub-levels.
 - Items that fail to import (a mesh, texture, material, actor or animation) are skipped so the rest of the import can finish. The import then shows a warning with the number of failures, and lists each one in the console (**Window → Toggle System Console**). Level imports also print one progress line per sub-level there.
 
@@ -162,8 +175,8 @@ $env:ME3_ROOT = "D:\Games\Mass Effect 3"
 | Path | Purpose |
 | --- | --- |
 | `__init__.py` | Extension entry point: preferences, File → Import menu entries, registration |
-| `me3_io/` | Blender-independent readers: `.pcc` packages, `.sfar` DLC archives, `.tfc` texture caches, UE3 properties, meshes, textures, materials, animations, levels |
-| `blender_import/` | Scene construction: coordinate conversion, mesh/armature, material, animation and level builders |
+| `me3_io/` | Blender-independent readers: `.pcc` packages, `.sfar` DLC archives, `.tfc` texture caches, UE3 properties, meshes, textures, materials, animations, levels, light-maps |
+| `blender_import/` | Scene construction: coordinate conversion, mesh/armature, material, animation, level and baked-lighting builders |
 | `ui/` | Operators and the ME3 sidebar panel |
 | `tests/` | `unit/`: game-free pytest suite. Parser and Blender integration scripts (need a game install) |
 | `docs/` | File-format notes and importer architecture |

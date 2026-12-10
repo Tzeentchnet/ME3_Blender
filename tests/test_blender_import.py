@@ -379,6 +379,22 @@ def run_blender_tests() -> None:
     assert spot.use_custom_distance and abs(spot.cutoff_distance - spot["me3_radius"] * 0.01) < 1e-4
     print(f"[PASS] Level assembly BioP_Cat002 (5 streaming): sublevels={stats.sublevels_loaded}, static={stats.static_instances} ({stats.unique_static_meshes} unique), skel={stats.skeletal_instances}, lights={stats.lights}")
 
+    # 7b. Baked lighting: BioA_Nor_200 has vertex (type 1) and texture (type 2) light-maps
+    lm_stats = import_level_package("BioA_Nor_200", resolver, options=LevelImportOptions(
+        import_streaming_levels=False, max_texture_size=512, baked_lighting=True))
+    lm_col = bpy.data.collections["BioA_Nor_200"]
+    lit = [o for o in lm_col.all_objects if o.type == "MESH"
+           and any(s.material is not None and s.material.get("me3_lightmap_base") for s in o.material_slots)]
+    vert_lit = [o for o in lit if o.data.color_attributes.get("me3_lightmap") is not None]
+    tex_lit = [o for o in lit if "me3_lm_uv_scale" in o]
+    baked_lights = [o for o in lm_col.all_objects if o.type == "LIGHT" and o.get("me3_baked")]
+    assert lm_stats.lightmapped_instances == len(lit) >= 10 and vert_lit and tex_lit, (lm_stats.lightmapped_instances, len(lit), len(vert_lit), len(tex_lit))
+    assert baked_lights and baked_lights[0].light_linking.receiver_collection is not None
+    assert all(o.data.get("me3_key") is None for o in vert_lit), "vertex light-map written to a shared mesh"
+    lm_variant_count = sum(1 for m in bpy.data.materials if m.get("me3_lightmap_base"))
+    print(f"[PASS] Baked lighting BioA_Nor_200: {len(vert_lit)} vertex + {len(tex_lit)} texture light-mapped, "
+          f"{lm_variant_count} material variants, {len(baked_lights)} baked lights light-linked")
+
     # 8. Save and reload the .blend: packed data serializes and no imported Action is dropped
     out_blend = os.path.join(OUT_DIR, "me3_test_scene.blend")
     os.makedirs(OUT_DIR, exist_ok=True)
@@ -387,6 +403,9 @@ def run_blender_tests() -> None:
     bpy.ops.wm.open_mainfile(filepath=out_blend)
     missing = [n for n in kept_actions if n not in bpy.data.actions]
     assert not missing, f"Actions lost on save/reload: {missing}"
+    assert sum(1 for m in bpy.data.materials if m.get("me3_lightmap_base")) == lm_variant_count
+    rc = next(o for o in bpy.data.objects if o.type == "LIGHT" and o.get("me3_baked")).light_linking.receiver_collection
+    assert rc is not None and len(rc.objects) >= 10, "light linking lost on save/reload"
     print(f"[PASS] Saved and reloaded .blend ({os.path.getsize(out_blend):,} bytes), {len(bpy.data.actions)} Actions kept: {out_blend}")
 
     # 9. Re-importing the level into the reloaded file reuses its meshes, materials and images

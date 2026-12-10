@@ -101,6 +101,10 @@ def _find_layer_collection(
     return None
 
 
+BAKED_LIGHTING_DESC = (
+    "Show the game's baked light-maps on level meshes, for the in-game look without re-lighting. "
+    "Lights already baked into them stop lighting light-mapped meshes (light linking). Needs materials"
+)
 IGNORE_CHARACTERS_DESC = (
     "Skip character actors (pawns and cinematic stunt actors with a character rig) together with "
     "their heads, hair, headgear and held props. Skeletal props such as doors are still imported"
@@ -258,6 +262,7 @@ class ME3_OT_import_selected_level(bpy.types.Operator):
             import_materials=props.import_materials,
             import_textures=props.import_materials,
             max_texture_size=int(props.max_texture_size),
+            baked_lighting=props.baked_lighting,
             streaming_level_filter=sublevel_filter_for(props, item),
         )
         return _run_guarded(self, f"Importing {item.name}", lambda: _import_level(self, item.name, resolver, opts))
@@ -283,6 +288,7 @@ class IMPORT_SCENE_OT_me3_level(bpy.types.Operator, ImportHelper):
         default=True,
     )
     import_materials: BoolProperty(name="Import Materials & Textures", default=True)
+    baked_lighting: BoolProperty(name="Baked Lighting", description=BAKED_LIGHTING_DESC, default=False)
     max_texture_size: EnumProperty(name="Max Texture Size", items=TEX_SIZE_ITEMS, default="1024")
 
     def execute(self, context):
@@ -297,6 +303,7 @@ class IMPORT_SCENE_OT_me3_level(bpy.types.Operator, ImportHelper):
             import_materials=self.import_materials,
             import_textures=self.import_materials,
             max_texture_size=int(self.max_texture_size),
+            baked_lighting=self.baked_lighting,
         )
         name = os.path.basename(self.filepath)
         return _run_guarded(self, f"Importing {name}", lambda: _import_level(self, self.filepath, resolver, opts))

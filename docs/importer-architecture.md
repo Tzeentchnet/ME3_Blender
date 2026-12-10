@@ -30,12 +30,13 @@ All modules in `me3_io/` depend only on Python standard library and NumPy (`bpy`
 | [`sfar.py`](../me3_io/sfar.py) | `SfarEntry` | `md5`, `block_size_idx`, `uncompressed_size`, `data_offset`, `path` |
 | [`properties.py`](../me3_io/properties.py) | `PropertyItem` | `name`, `prop_type`, `value`, `array_index`, `struct_type`, `enum_type` |
 | [`properties.py`](../me3_io/properties.py) | `PropertyCollection` | `items`, `by_name`, `binary_offset` |
-| [`static_mesh.py`](../me3_io/static_mesh.py) | `MeshSection`, `StaticMeshData` | `sections` (`material_uid`, `first_index`, `num_triangles`, `material_index`); `positions`, `normals`, `tangents`, `uvs`, `colors`, `indices` |
+| [`static_mesh.py`](../me3_io/static_mesh.py) | `MeshSection`, `StaticMeshData` | `sections` (`material_uid`, `first_index`, `num_triangles`, `material_index`); `positions`, `normals`, `tangents`, `uvs`, `colors`, `indices`, `lightmap_uv_index` |
+| [`lightmap.py`](../me3_io/lightmap.py) | `LightMap`, `SmcLodData` | `kind` (0-6), `light_guids`, `textures` / `scales` / `biases`, `coordinate_scale` / `coordinate_bias`, raw vertex `samples`; `vertex_irradiance()` decodes vertex light-maps |
 | [`skeletal_mesh.py`](../me3_io/skeletal_mesh.py) | `RefBone`, `SkelChunk`, `SkeletalMeshData` | `bones` (`name`, `parent_index`, `position`, `orientation`); `materials`, `positions`, `normals`, `tangents`, `uvs`, `bone_indices`, `bone_weights`, `indices`, `sections` |
 | [`texture.py`](../me3_io/texture.py) | `TextureMip`, `Texture2DData` | `width`, `height`, `pixel_format`, `tfc_name`, `srgb`, `is_normal_map`, `rgba` (`float32 (H, W, 4)` bottom-up, `decode=True`), `dds` (DDS file bytes of the chosen mip, `as_dds=True`) |
 | [`material.py`](../me3_io/material.py) | `TextureRef`, `MaterialData` | `blend_mode`, `two_sided`, `unlit`, `root_material`, `opacity_mask_clip`, `diffuse_tex`/`normal_tex`/`specular_tex`/`emissive_tex`/`opacity_tex`, `all_textures`, `vectors`, `scalars`, `static_switches`, `referenced_textures` |
 | [`animation.py`](../me3_io/animation.py) | `BoneTrack`, `AnimSequenceData`, `AnimSetData`, `SequenceInfo`, `AnimSetInfo` | `track_bone_names`, `use_translation_bones`, `sequences` (`length`, `num_frames`, `rate_scale`, `tracks` of `pos_keys` and `rot_keys`). `list_anim_sets` returns `AnimSetInfo` (`name`, `uindex`, sequence headers) without decoding keys; `parse_anim_set(..., only=names)` decodes only the named sequences |
-| [`level.py`](../me3_io/level.py) | `StaticMeshInstance`, `SkeletalMeshInstance`, `LightInstance`, `StreamingLevelRef`, `LevelData` | `package_name`, `streaming_levels`, `static_instances` (`local_to_world`, `material_overrides`, `override_vertex_colors`), `skeletal_instances` (`component_uid`, `parent_component_uid`, `actor_class`), `lights`, `skipped_characters` |
+| [`level.py`](../me3_io/level.py) | `StaticMeshInstance`, `SkeletalMeshInstance`, `LightInstance`, `StreamingLevelRef`, `LevelData` | `package_name`, `streaming_levels`, `static_instances` (`local_to_world`, `material_overrides`, `override_vertex_colors`, `light_map` / `light_map_pkg`), `skeletal_instances` (`component_uid`, `parent_component_uid`, `actor_class`), `lights`, `skipped_characters`; `LightInstance.lightmap_guid` |
 
 ### 2.2 `AssetResolver` ([`me3_io/asset_resolver.py`](../me3_io/asset_resolver.py))
 
@@ -168,15 +169,23 @@ UE3 uses a **left-handed Z-up centimeter** coordinate system; Blender uses a **r
 ### 3.5 `level_builder` ([`blender_import/level_builder.py`](../blender_import/level_builder.py))
 
 - **Configuration & Stats**:
-  - `LevelImportOptions`: `import_streaming_levels`, `include_design_levels`, `include_hidden`, `import_static_meshes`, `import_skeletal_meshes`, `import_lights`, `ignore_characters` (default `True`), `import_materials`, `import_textures`, `max_texture_size` (default `1024`), `max_streaming_levels` (`0` = all).
-  - `LevelImportStats`: `sublevels_loaded`, `unique_static_meshes`, `static_instances`, `skeletal_instances`, `lights`, `skipped_characters`, `missing_packages`.
+  - `LevelImportOptions`: `import_streaming_levels`, `include_design_levels`, `include_hidden`, `import_static_meshes`, `import_skeletal_meshes`, `import_lights`, `ignore_characters` (default `True`), `import_materials`, `import_textures`, `max_texture_size` (default `1024`), `baked_lighting` (default `False`), `max_streaming_levels` (`0` = all).
+  - `LevelImportStats`: `sublevels_loaded`, `unique_static_meshes`, `static_instances`, `lightmapped_instances`, `skeletal_instances`, `lights`, `skipped_characters`, `missing_packages`.
 - **Assembly Pipeline (`import_level_package`)**:
   1. Creates a root Collection named after the root package and shares one `MaterialBuilder` and `MeshBuilder` across the root level and all sub-levels.
   2. Iterates `root_lvl.streaming_levels` (optional cap `max_streaming_levels`), skipping already-visited packages, `"_loc_"` packages, `"bios_*"` packages, and `"biod_*"` packages when `include_design_levels=False`; records unresolved names in `stats.missing_packages`.
   3. Places each sub-level in its own child Collection and shifts world matrices by `StreamingLevelRef.offset` prior to `ue3_matrix_to_blender`.
-  4. **Static Mesh Instancing**: Shares `bpy.types.Mesh` datablocks across instances; copies the mesh only when `override_vertex_colors` matches vertex count. Applies `material_overrides` with `slot.link = "OBJECT"`.
+  4. **Static Mesh Instancing**: Shares `bpy.types.Mesh` datablocks across instances; copies the mesh only when `override_vertex_colors` matches vertex count, or (with `baked_lighting`) for a vertex light-map. Applies `material_overrides` with `slot.link = "OBJECT"`, then `LightMapBuilder.apply` (see 3.6).
   5. **Skeletal Mesh Instancing**: Topologically orders instances by `parent_component_uid` -> `component_uid` so parent body armatures are built first and child attachments share the parent `Armature` (skipping redundant `matrix_world` assignment on child armatures).
   6. **Lights**: Creates `<pkg>_Lights` child collections; maps `DIRECTIONAL` -> `SUN` (`energy = brightness * pi`, since Blender shades with `albedo / pi * strength` where UE3 uses `albedo * brightness`), `POINT` / `SPOT` (`energy = brightness * 100`), converts `outer_cone_deg * 2` to `spot_size` and `(1 - inner/outer)` to `spot_blend`, sets `use_custom_distance` / `cutoff_distance = radius * 0.01` (EEVEE only) and `shadow_soft_size` from `radius * 0.01 * 0.05`, stores `me3_brightness`, `me3_radius`, `me3_falloff_exponent` custom properties, and hides disabled lights in viewport/render.
+  7. **Baked light linking** (`baked_lighting`): after all sub-levels, every light whose `LightmapGuid` appears in an imported light-map's `LightGuids` gets `light_linking.receiver_collection` = `<root>_Lightmapped` (all light-mapped objects, link state `EXCLUDE`) and an `me3_baked` custom property.
+
+### 3.6 `lightmap_builder` ([`blender_import/lightmap_builder.py`](../blender_import/lightmap_builder.py))
+
+- `LightMapBuilder.apply(obj, inst, own_mesh)` replaces each material slot with a variant (`<material>_LM`, keyed in `me3_key` by base material, light-map mode, UV map and atlas images, so later imports reuse it). The variant links the Principled BSDF's Base Color source and an irradiance socket into the shared **ME3 Baked Light** group (`Emission(base * irradiance * Strength)`), and inserts an Add Shader after every link out of the BSDF.
+- **Vertex types (1, 3, 5)**: `vertex_irradiance` (flat normal) goes on the instance's mesh copy as the `me3_lightmap` `FLOAT_COLOR` point attribute, read by a Geometry Attribute node.
+- **Texture types (2, 4, 6)**: an Image Texture per used atlas (`get_or_create_image`, sRGB), sampled at `UVMap_<LightMapCoordinateIndex> * me3_lm_uv_scale + me3_lm_uv_bias` (object attributes; V flipped as `v * sy + (1 - sy - by)`). Decoded as `texel * me3_lm_scaleN + me3_lm_biasN`. Type 2: `colour * dot(max components, 1/3)`. Type 4: colour only. Type 6: `max(1e-4, |colour|)`.
+- Meshes record their light-map UV channel in the `me3_lightmap_uv` custom property (`MeshBuilder.get_or_create_static_mesh`).
 
 ---
 

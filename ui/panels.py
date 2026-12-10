@@ -5,7 +5,7 @@ from __future__ import annotations
 import bpy
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
-from .operators import IGNORE_CHARACTERS_DESC, PUSH_TO_NLA_DESC, TEX_SIZE_ITEMS, refresh_sublevel_list
+from .operators import BAKED_LIGHTING_DESC, IGNORE_CHARACTERS_DESC, PUSH_TO_NLA_DESC, TEX_SIZE_ITEMS, refresh_sublevel_list
 
 
 def anim_item_shown(item, text: str) -> bool:
@@ -73,6 +73,7 @@ class ME3SceneProperties(bpy.types.PropertyGroup):
     ignore_characters: BoolProperty(name="Ignore Characters", description=IGNORE_CHARACTERS_DESC, default=True)
     import_materials: BoolProperty(name="Materials & Textures", default=True)
     max_texture_size: EnumProperty(name="Max Tex Size", items=TEX_SIZE_ITEMS, default="1024")
+    baked_lighting: BoolProperty(name="Baked Lighting", description=BAKED_LIGHTING_DESC, default=False)
 
     anim_package: StringProperty(
         name="Package",
@@ -188,6 +189,9 @@ class VIEW3D_PT_me3_importer(bpy.types.Panel):
             sub.prop(props, "ignore_characters")
             col.prop(props, "import_lights")
             col.prop(props, "import_materials")
+            sub = col.row()
+            sub.active = props.import_materials
+            sub.prop(props, "baked_lighting")
             col.prop(props, "max_texture_size")
             box.operator("me3.import_selected_level", icon="IMPORT")
 
