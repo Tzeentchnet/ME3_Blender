@@ -27,6 +27,10 @@ def anim_item_shown(item, text: str) -> bool:
     return not text or text in item.name.lower()
 
 
+def cutscene_item_shown(item, props) -> bool:
+    return anim_item_shown(item, props.cutscene_filter) and (item.cameras > 0 or not props.cutscene_cameras_only)
+
+
 class ME3LevelListItem(bpy.types.PropertyGroup):
     name: StringProperty(name="Package")
     kind: StringProperty(name="Type")
@@ -59,6 +63,14 @@ class ME3AnimSequenceItem(bpy.types.PropertyGroup):
     length: FloatProperty(name="Length", subtype="TIME_ABSOLUTE", unit="TIME_ABSOLUTE")
     rate_scale: FloatProperty(name="Rate Scale")
     selected: BoolProperty(name="Import", default=False)
+
+
+class ME3CutsceneItem(bpy.types.PropertyGroup):
+    name: StringProperty(name="Cutscene")  # unique in the package (matinee.list_cutscenes)
+    length: FloatProperty(name="Length", subtype="TIME_ABSOLUTE", unit="TIME_ABSOLUTE")
+    groups: IntProperty(name="Groups")
+    cameras: IntProperty(name="Cameras")
+    cuts: IntProperty(name="Cuts")
 
 
 class ME3SceneProperties(bpy.types.PropertyGroup):
@@ -140,6 +152,28 @@ class ME3SceneProperties(bpy.types.PropertyGroup):
     )
     anim_push_to_nla: BoolProperty(name="Push to NLA Tracks", description=PUSH_TO_NLA_DESC, default=False)
 
+    cutscene_package: StringProperty(
+        name="Package",
+        description="Cutscene package: a .pcc file, or a package name from the game folder (e.g. BioD_ProEar_140Invasion)",
+        subtype="FILE_PATH",
+        default="",
+    )
+    cutscene_package_loaded: StringProperty(name="Listed Package", default="")
+    cutscene_items: CollectionProperty(type=ME3CutsceneItem)
+    active_cutscene_index: IntProperty(name="Active Cutscene", default=0)
+    cutscene_filter: StringProperty(
+        name="Filter",
+        description="Show only cutscenes whose name contains this text (case ignored)",
+        default="",
+        options={"TEXTEDIT_UPDATE"},
+    )
+    cutscene_cameras_only: BoolProperty(
+        name="With Cameras Only",
+        description="Show only the cutscenes that have a camera. The others move actors without one and can "
+        "still be imported",
+        default=True,
+    )
+
 
 class ME3_UL_level_list(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
@@ -192,6 +226,26 @@ class ME3_UL_anim_list(bpy.types.UIList):
         sub.alignment = "RIGHT"
         speed = f" x{item.rate_scale:.2g}" if abs(item.rate_scale - 1.0) > 1e-3 else ""
         sub.label(text=f"{item.num_frames}f{speed}  {item.anim_set}")
+
+
+class ME3_UL_cutscene_list(bpy.types.UIList):
+    """A package's cutscenes with their length, cameras and cuts, filtered by the scene's
+    cutscene_filter text and the cameras-only switch."""
+
+    def filter_items(self, context, data, propname):
+        items = getattr(data, propname)
+        return [self.bitflag_filter_item if cutscene_item_shown(it, data) else 0 for it in items], []
+
+    def draw_filter(self, context, layout):
+        pass  # filtering is driven by the fields above the list
+
+    def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
+        row = layout.row(align=True)
+        row.active = item.cameras > 0
+        row.label(text=item.name, icon="SEQUENCE")
+        sub = row.row()
+        sub.alignment = "RIGHT"
+        sub.label(text=f"{item.length:.1f} s  {item.cameras} cam  {item.cuts} cuts")
 
 
 class VIEW3D_PT_me3_importer(bpy.types.Panel):
@@ -308,3 +362,38 @@ class VIEW3D_PT_me3_animations(bpy.types.Panel):
         sub = col.row()
         sub.enabled = ticked > 0
         sub.operator("me3.import_anim_sequences", text=f"Import {ticked} Sequence(s)", icon="IMPORT")
+
+
+class VIEW3D_PT_me3_cutscenes(bpy.types.Panel):
+    bl_label = "Cutscenes"
+    bl_idname = "VIEW3D_PT_me3_cutscenes"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "Mass Explorer"
+    bl_parent_id = "VIEW3D_PT_me3_importer"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        layout = self.layout
+        props = context.scene.me3_props
+        layout.prop(props, "cutscene_package")
+        layout.operator("me3.list_cutscenes", icon="FILE_REFRESH")
+        items = props.cutscene_items
+        if not items:
+            return
+        row = layout.row(align=True)
+        row.prop(props, "cutscene_filter", text="", icon="VIEWZOOM")
+        row.prop(props, "cutscene_cameras_only", text="", icon="CAMERA_DATA")
+        layout.template_list("ME3_UL_cutscene_list", "", props, "cutscene_items", props, "active_cutscene_index", rows=6)
+        i = props.active_cutscene_index
+        item = items[i] if 0 <= i < len(items) and cutscene_item_shown(items[i], props) else None
+        if item is None:
+            layout.label(text="Pick a cutscene in the list", icon="INFO")
+            return
+        col = layout.column(align=True)
+        col.label(text=f"{item.length:.1f} s, {item.groups} groups, {item.cameras} cameras, {item.cuts} cuts")
+        col.label(text="Import the level first: the cutscene keys its lights and materials", icon="INFO")
+        op = layout.operator("import_scene.me3_cutscene", text="Import Cutscene", icon="IMPORT")
+        op.filepath = props.cutscene_package_loaded
+        op.cutscene = item.name
+        op.from_sidebar = True

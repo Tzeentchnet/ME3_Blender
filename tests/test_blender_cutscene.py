@@ -822,8 +822,23 @@ def run_player_face_tests() -> None:
     ) == {"FINISHED"}
     arm = next(o for o in bpy.context.scene.objects if o.get("me3_group") == "HMM_PC_")
     assert arm["me3_player_face"] == "default"
+    # This import runs at the factory 24 fps: every key still gets its strip, at its time (a float32
+    # strip end a hair past a whole frame used to make strips.new refuse the next one)
+    assert bpy.context.scene.render.fps == 24
+    cs = _sub("me3_io.matinee").parse_cutscene(pkg, _sub("me3_io.matinee").find_cutscene(
+        _sub("me3_io.matinee").list_cutscenes(pkg), CUTSCENE)[0].interp_uindex)
+    strips = 0
+    for o in bpy.context.scene.objects:
+        if o.type != "ARMATURE" or o.get("me3_group") not in {"Trial_Debris1_", "AndersonPt2ASH"}:
+            continue
+        keys = cs.group(o["me3_group"]).anim_track.anim_keys
+        got = [s.frame_start for s in o.animation_data.nla_tracks[CUTSCENE].strips]
+        assert len(got) == len(keys), (o.name, len(got), len(keys))
+        assert all(abs(s - k.start_time * 24) < 1e-2 for s, k in zip(got, keys)), (o.name, got)
+        strips += len(got)
+    assert strips, "no debris or Anderson armature"
     print("[PASS] Shepard's face from a save: base head morphed like the NPC it came from, its hair and materials; "
-          "a male Shepard keeps the default head")
+          f"a male Shepard keeps the default head; {strips} strips at 24 fps")
 
 
 def run_keyed_tests() -> None:
@@ -901,11 +916,107 @@ def run_keyed_tests() -> None:
           f"{len(switch)} material(s): {checked} values on their curves; {len(st.params)} parameters keyed in all")
 
 
+class _StubLayout:
+    """Stands in for a panel's UILayout: records every call, gives back itself (or a namespace for
+    operator(), whose properties the panel sets)."""
+
+    def __init__(self):
+        self.calls = []
+        self.ops = []
+
+    def __getattr__(self, name):
+        def call(*args, **kwargs):
+            self.calls.append((name, args, kwargs))
+            if name == "operator":
+                import types
+                op = types.SimpleNamespace(idname=args[0], **kwargs)
+                self.ops.append(op)
+                return op
+            return self
+        return call
+
+
+def run_sidebar_tests() -> None:
+    """The sidebar's cutscene list: a package listed by name, a cutscene picked and imported from it."""
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    scene.render.fps, scene.render.fps_base = 30, 1.0
+    props = scene.me3_props
+    props.me3_root = ME3_ROOT
+    props.cutscene_package = PACKAGE
+    assert bpy.ops.me3.list_cutscenes() == {"FINISHED"}
+    matinee = _sub("me3_io.matinee")
+    resolver = _sub("me3_io.asset_resolver").AssetResolver(ME3_ROOT)
+    infos = matinee.list_cutscenes(resolver.get_package(PACKAGE))
+    got = [(it.name, round(it.length, 3), it.groups, it.cameras, it.cuts) for it in props.cutscene_items]
+    assert got == [(i.name, round(i.length, 3), i.groups, i.cameras, i.cuts) for i in infos], got
+    assert os.path.normcase(props.cutscene_package_loaded) == os.path.normcase(os.path.join(COOKED, PACKAGE + ".pcc"))
+    first = props.cutscene_items[props.active_cutscene_index]
+    assert first.cameras > 0 and all(not it.cameras for it in props.cutscene_items[:props.active_cutscene_index])
+    panels = _sub("ui.panels")
+    shown = [it.name for it in props.cutscene_items if panels.cutscene_item_shown(it, props)]
+    assert shown == [i.name for i in infos if i.cameras], shown
+    props.cutscene_cameras_only = False
+    assert len([it for it in props.cutscene_items if panels.cutscene_item_shown(it, props)]) == len(infos)
+    props.cutscene_filter = "TRIAL_REAPERS"
+    shown = [it.name for it in props.cutscene_items if panels.cutscene_item_shown(it, props)]
+    assert shown == [CUTSCENE], shown
+    # The panel offers the picked cutscene's import, set up to open as a dialog
+    props.active_cutscene_index = next(i for i, it in enumerate(props.cutscene_items) if it.name == CUTSCENE)
+    layout = _StubLayout()
+    import types
+    panels.VIEW3D_PT_me3_cutscenes.draw(types.SimpleNamespace(layout=layout), bpy.context)
+    op = next(o for o in layout.ops if o.idname == "import_scene.me3_cutscene")
+    assert (op.cutscene, op.from_sidebar) == (CUTSCENE, True) and op.filepath == props.cutscene_package_loaded
+    # A filtered-out active item offers nothing
+    props.cutscene_filter = "no_such_scene"
+    layout = _StubLayout()
+    panels.VIEW3D_PT_me3_cutscenes.draw(types.SimpleNamespace(layout=layout), bpy.context)
+    assert not any(o.idname == "import_scene.me3_cutscene" for o in layout.ops)
+    # What the dialog's Import runs
+    assert bpy.ops.import_scene.me3_cutscene(
+        "EXEC_DEFAULT", filepath=op.filepath, cutscene=op.cutscene, from_sidebar=True,
+        characters=False, props=False, moved_actors=False, effects=False, light_rigs=False,
+        keyed_materials=False, keyed_lights=False,
+    ) == {"FINISHED"}
+    cams = [o for o in scene.objects if o.type == "CAMERA"]
+    want = next(i for i in infos if i.name == CUTSCENE).cameras
+    assert len(cams) == want, [o.name for o in cams]
+    # A package listed by its path, with many cutscenes: most have no camera, and three names
+    # share "Shuttle", which the import tells apart by the exact name the list hands it
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    props = scene.me3_props
+    props.me3_root = ME3_ROOT
+    path = os.path.join(COOKED, "BioD_Cat002_100Intro.pcc")
+    props.cutscene_package = path
+    assert bpy.ops.me3.list_cutscenes() == {"FINISHED"}
+    items = props.cutscene_items
+    with_cams = [it.name for it in items if it.cameras]
+    assert len(items) == 111 and len(with_cams) == 3, (len(items), with_cams)
+    assert items[props.active_cutscene_index].name == with_cams[0] and props.cutscene_package_loaded == path
+    props.cutscene_filter = "shuttle_cineinterior"
+    shown = [it.name for it in items if panels.cutscene_item_shown(it, props)]
+    assert shown == ["Shuttle_CineInterior.PrefabSequence_5.InterpData_0"], shown
+    props.cutscene_cameras_only = False
+    assert len([it for it in items if panels.cutscene_item_shown(it, props)]) > 1
+    assert bpy.ops.import_scene.me3_cutscene(
+        "EXEC_DEFAULT", filepath=props.cutscene_package_loaded, cutscene=shown[0], from_sidebar=True,
+        characters=False, props=False, moved_actors=False, effects=False, light_rigs=False,
+        keyed_materials=False, keyed_lights=False,
+    ) == {"FINISHED"}
+    coll = next(c for c in bpy.data.collections if c.get("me3_cutscene"))
+    assert coll["me3_cutscene"] == shown[0], coll["me3_cutscene"]
+    print(f"[PASS] Sidebar list: {PACKAGE} by name and BioD_Cat002_100Intro by path ({len(items)} cutscenes, "
+          f"{len(with_cams)} with cameras), filtered, picked and imported")
+
+
 if __name__ == "__main__":
     if not ME3_ROOT or not os.path.isdir(COOKED):
         print("[SKIP] Set ME3_ROOT to a Mass Effect 3 install (the folder containing BIOGame) to run these tests.")
     else:
         run_tests()
+        run_sidebar_tests()
         run_player_face_tests()
         run_move_camera_tests()
         run_placed_actor_tests()

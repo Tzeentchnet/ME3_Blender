@@ -623,7 +623,7 @@ def _target_armature(context) -> Optional[bpy.types.Object]:
 _NO_ARMATURE_MSG = "Select a target Armature object (or a mesh bound to one) before importing animations."
 
 
-def _open_anim_package(context, path_or_name: str):
+def _open_package(context, path_or_name: str):
     """`path_or_name`: a .pcc on disk, or a package name of the scanned install."""
     if os.path.isfile(path_or_name):
         resolver = resolver_for_file(context, path_or_name)
@@ -725,7 +725,7 @@ class IMPORT_SCENE_OT_me3_animset(bpy.types.Operator, ImportHelper):
         if arm_obj is None:
             self.report({"ERROR"}, _NO_ARMATURE_MSG)
             return {"CANCELLED"}
-        resolver, pkg = _open_anim_package(context, self.filepath)
+        resolver, pkg = _open_package(context, self.filepath)
         if pkg is None:
             self.report({"ERROR"}, f"Failed to open {self.filepath}")
             return {"CANCELLED"}
@@ -871,6 +871,16 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
     )
     import_materials: BoolProperty(name="Materials & Textures", default=True)
     max_texture_size: EnumProperty(name="Max Texture Size", items=TEX_SIZE_ITEMS, default="1024")
+    # Set by the sidebar's cutscene list, which has already picked the package and the cutscene:
+    # show the options in a dialog instead of the file browser
+    from_sidebar: BoolProperty(default=False, options={"HIDDEN", "SKIP_SAVE"})
+
+    def invoke(self, context, event):
+        if self.from_sidebar:
+            return context.window_manager.invoke_props_dialog(
+                self, width=420, title=f"Import {self.cutscene}", confirm_text="Import", translate=False,
+            )
+        return ImportHelper.invoke(self, context, event)
 
     def execute(self, context):
         return _run_guarded(self, f"Importing {os.path.basename(self.filepath)}", lambda: self._import(context))
@@ -1046,7 +1056,7 @@ class ME3_OT_list_anim_sequences(bpy.types.Operator):
         if not src:
             self.report({"ERROR"}, "Choose an animation package (.pcc path or package name) first.")
             return {"CANCELLED"}
-        resolver, pkg = _open_anim_package(context, src)
+        resolver, pkg = _open_package(context, src)
         if pkg is None:
             self.report({"ERROR"}, f"Package not found: {src}")
             return {"CANCELLED"}
@@ -1066,6 +1076,45 @@ class ME3_OT_list_anim_sequences(bpy.types.Operator):
         props.active_anim_index = 0
         n = len(props.anim_items)
         self.report({"INFO"}, f"{pkg.name}: {len(sets)} AnimSets, {n} sequences")
+        return {"FINISHED"}
+
+
+class ME3_OT_list_cutscenes(bpy.types.Operator):
+    bl_idname = "me3.list_cutscenes"
+    bl_label = "List Cutscenes"
+    bl_description = "List the Matinee cutscenes in the chosen package with their length, cameras and cuts"
+
+    def execute(self, context):
+        return _run_guarded(self, "Listing cutscenes", lambda: self._list(context))
+
+    def _list(self, context) -> set:
+        props = context.scene.me3_props
+        src = bpy.path.abspath(props.cutscene_package.strip())
+        if not src:
+            self.report({"ERROR"}, "Choose a cutscene package (.pcc path or package name) first.")
+            return {"CANCELLED"}
+        _, pkg = _open_package(context, src)
+        if pkg is None:
+            self.report({"ERROR"}, f"Package not found: {src}")
+            return {"CANCELLED"}
+        infos = list_cutscenes(pkg)
+        props.cutscene_items.clear()
+        for info in infos:
+            it = props.cutscene_items.add()
+            it.name = info.name
+            it.length = info.length
+            it.groups = info.groups
+            it.cameras = info.cameras
+            it.cuts = info.cuts
+        # The import reads the file the list came from: a path when there is one on disk, else the
+        # name (a package inside a DLC archive), which the import looks up in the install
+        if os.path.isfile(src):
+            props.cutscene_package_loaded = src
+        else:
+            props.cutscene_package_loaded = pkg.path if os.path.isfile(pkg.path) else pkg.name
+        props.active_cutscene_index = next((i for i, info in enumerate(infos) if info.cameras), 0)
+        n_cams = sum(1 for info in infos if info.cameras)
+        self.report({"INFO"}, f"{pkg.name}: {len(infos)} Matinee sequences, {n_cams} with cameras")
         return {"FINISHED"}
 
 
@@ -1145,7 +1194,7 @@ class ME3_OT_import_anim_sequences(bpy.types.Operator):
         if arm_obj is None:
             self.report({"ERROR"}, _NO_ARMATURE_MSG)
             return {"CANCELLED"}
-        resolver, pkg = _open_anim_package(context, props.anim_package_loaded)
+        resolver, pkg = _open_package(context, props.anim_package_loaded)
         if pkg is None:
             self.report({"ERROR"}, f"Package not found: {props.anim_package_loaded}")
             return {"CANCELLED"}

@@ -642,9 +642,11 @@ def _play_keys_on_nla(
         # strips.new takes a whole frame: the one below `start` can still be inside the previous
         # strip, which ends between frames when keys are a fraction of a frame apart (the child
         # scene's door). Make it past that end, then move it back to `start` below.
+        # The comparison is strict: a strip's end is float32, so the previous one may end a hair
+        # past a whole frame (940.0009 at 24 fps), and strips.new refuses any overlap.
         made_at = int(math.floor(start))
-        if made_at < last_end - 1e-3:
-            made_at = int(math.ceil(last_end - 1e-3))
+        if made_at < last_end:
+            made_at = int(math.ceil(last_end))
         strip = track.strips.new(f"{_display_name(group)}.{key.seq_name}", made_at, action)
         if len(action.slots) and strip.action_slot is None:
             strip.action_slot = action.slots[0]
