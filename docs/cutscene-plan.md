@@ -6,7 +6,7 @@ This page collects what is still planned for the cutscene import (*File → Impo
 
 A cutscene comes in with:
 
-- its cameras, whether they ride a `Camera_World` boom or are keyed with their own Move track, with field-of-view keys and the director's cuts as camera markers;
+- its cameras, whether they ride a `Camera_World` boom or are keyed with their own Move track, with field-of-view and depth-of-field keys and the director's cuts as camera markers;
 - the characters and skeletal props it animates, playing their sequences on NLA strips, with a stand-in for the player wearing the default Shepard's head or a save's face, and the NPCs' morph heads;
 - a key, fill and rim lamp per character from the cinematic light rigs;
 - the ships, props, emitters and lens flares it moves, shows or switches, with the actors attached to them;
@@ -16,17 +16,12 @@ The data layouts are in [file-formats](file-formats.md) 3.7 and 3.8, and the bui
 
 ## Planned steps
 
-The roadmap names depth of field and then the sidebar list as next.
+The roadmap names the sidebar list as next.
 
 | Step | Effort | Depends on |
 | --- | --- | --- |
-| Depth of field | S | Reading `BioEvtSysTrackDOF` |
 | Conversations | L | `BioConversation` parsing; gesture AnimSets |
 | Sidebar list | S | Nothing new |
-
-### Depth of field (S)
-
-`BioEvtSysTrackDOF` keys (focus distance, blur) go onto the camera's depth of field.
 
 ### Conversations (L)
 
@@ -73,6 +68,14 @@ This is the gap that shows most: the shots that depend on these actors still sho
 - About 246 material tracks sit in sub-sequences (the Geth Consensus) whose variables the parent sequence passes in through `SeqVar_External`. Those bindings are not followed, so the tracks are reported as unbound.
 - A material or light keyed by two cutscenes keeps the Action of the last import.
 - Lights the cutscene moves (`SpotLightMovable`, `PointLightMovable`) get their brightness and colour, not their Move track. Fog, bloom (`BloomTint`) and other post-process tracks are not keyed.
+
+### Depth of field
+
+- The game's blur is UE3's: it grows with the distance from the focus (squared, with the usual falloff of 2), is full one in-focus radius away, and is capped on each side by the key's near and far amounts. A Blender lens has one aperture, blurs linearly near the focus and without a cap towards the camera. The f-stop meets the game's far blur one radius past the focus, but the lens may not blur more than the game's near maximum from half the focus distance (or 10 m) out to the focus. So the sharp band around the focus is narrower than the game's, and foreground nearer than that anchor is blurrier.
+- How many screen pixels the kernel size (`fBlurKernelSize`, 2.9 in most keys) is was not measured: it is taken as a quarter-size buffer's pixels at 1280 wide, k / 320 of the image width.
+- A key's blend (`fInterpolateSeconds`) is linear; the game's is native code.
+- Cutscenes with several director groups (20 of the 237 with DOF) follow the first, as the cuts do; DOF tracks on other groups are reported and left out when the director has one.
+- The game's blur and colour modulation (`cModulateBlurColor`, always grey) are not compared with in-game captures yet.
 
 ### Light rigs
 
