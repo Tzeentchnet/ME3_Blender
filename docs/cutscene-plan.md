@@ -16,12 +16,11 @@ The data layouts are in [file-formats](file-formats.md) 3.7 and 3.8, and the bui
 
 ## Planned steps
 
-The roadmap names the sidebar list as next.
+Conversations are the one step left.
 
 | Step | Effort | Depends on |
 | --- | --- | --- |
 | Conversations | L | `BioConversation` parsing; gesture AnimSets |
-| Sidebar list | S | Nothing new |
 
 ### Conversations (L)
 
@@ -32,10 +31,6 @@ Conversations live in the `_LOC_` packages and work differently from authored cu
 - `BioEvtSysTrackGesture` names gestures (`nmGestureSet` / `nmGestureAnim`) from AnimSets that the game loads at runtime.
 
 The step needs `BioConversation` parsing to put the lines in order, and a way to find the gesture AnimSets.
-
-### Sidebar list (S)
-
-Pick a cutscene from a list in the sidebar, showing its length, cameras and cuts, as the animation list does.
 
 ## Open items in the finished steps
 

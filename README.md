@@ -7,7 +7,7 @@
 - **Materials and textures**: Principled BSDF node graphs with textures packed into the `.blend` as DDS (DXT1/3/5, BC5/3Dc and the Legendary Edition's BC7 stay block-compressed; V8U8, G8, A8R8G8B8 and FloatRGBA are decoded)
 - **Animations**: AnimSets/AnimSequences converted into Blender 5 layered Actions (one action per sequence), picked from a list in the sidebar or imported in bulk
 - **Levels**: `BioP_*` persistent levels with their `BioA_*`/`BioD_*` streaming sub-levels, mesh instances, collection actors, skeletal actors and lights, organised into collections. Characters are left out by default. The first game names its levels differently (`BIOA_NOR00` with `_ART`, `_LAY` and `_DSG` sub-levels); see [Games](#games)
-- **Cutscenes**: a Matinee cutscene's cameras (animated with their field of view and depth of field, whether they ride an imported camera boom or are keyframed in Matinee, the director's cuts as camera markers on the timeline), the characters and props it animates, playing their sequences on NLA strips, the characters' cinematic light rigs, the ships, props and emitters it moves, shows and switches, and the material parameters and level lights it keys
+- **Cutscenes**: a Matinee cutscene's cameras (animated with their field of view and depth of field, whether they ride an imported camera boom or are keyframed in Matinee, the director's cuts as camera markers on the timeline), the characters and props it animates, playing their sequences on NLA strips, the characters' cinematic light rigs, the ships, props and emitters it moves, shows and switches, and the material parameters and level lights it keys; picked from a list in the sidebar or by name
 
 Everything is parsed in pure Python and NumPy. You don't need any external tools, converters or ME3Explorer/Legendary Explorer exports.
 
@@ -168,7 +168,7 @@ Each entry reads the picked file with the game install it lies in (base game, DL
 
 > ME3 animations are sampled at 30 fps. They are resampled to the scene's frame rate, which the import never changes. Set the scene to 30 fps first if you want one key per game frame.
 
-**Cutscene options:** *Cutscene* (name or part of it; leave empty when the package has a single cutscene with cameras), *Fit Scene Frame Range*, *Camera Cuts as Markers*, *Depth of Field*, *Characters*, *Props*, *Player* (*Male*, *Female* or *None*: which Shepard stand-in to add), *Shepard's Face From Save*, *Moved Actors*, *Emitters*, *Hide the Level's Copies*, *Light Rigs*, *Keyed Materials*, *Keyed Lights*, *Materials & Textures*, *Max Texture Size*. Pick the cutscene's `BioD_*` package, for example `BioD_ProEar_140Invasion` (the Earth trial). The System Console lists the package's cutscenes with their length, cameras and cuts. When a package has several, type one of those names; cutscenes from two prefabs that would share a name get the prefab's name in front (`Shuttle_CineInterior.PrefabSequence_5.InterpData_0`). The import adds a collection named after the cutscene (`ANIMCUTSCENE_proear_trial_reapers`) with one camera per camera the cutscene cuts to:
+**Cutscene options:** *Cutscene* (name or part of it; leave empty when the package has a single cutscene with cameras), *Fit Scene Frame Range*, *Camera Cuts as Markers*, *Depth of Field*, *Characters*, *Props*, *Player* (*Male*, *Female* or *None*: which Shepard stand-in to add), *Shepard's Face From Save*, *Moved Actors*, *Emitters*, *Hide the Level's Copies*, *Light Rigs*, *Keyed Materials*, *Keyed Lights*, *Materials & Textures*, *Max Texture Size*. Pick the cutscene's `BioD_*` package, for example `BioD_ProEar_140Invasion` (the Earth trial). The System Console lists the package's cutscenes with their length, cameras and cuts, and the sidebar's **Cutscenes** panel lists them to pick from (see 4 below). When a package has several, type one of those names; cutscenes from two prefabs that would share a name get the prefab's name in front (`Shuttle_CineInterior.PrefabSequence_5.InterpData_0`). The import adds a collection named after the cutscene (`ANIMCUTSCENE_proear_trial_reapers`) with one camera per camera the cutscene cuts to:
 
 - Each camera is keyed on every scene frame and its focal length follows the cutscene's field of view (sensor fit *Horizontal*, as in the game). Cinematics made in an animation package (the Earth trial) move the camera with camera sequences on a boom; cutscenes made in the game's editor key the camera in Matinee, in world space (`BioD_ProEar_440Escape`, the Normandy's arrival), relative to the camera's own starting place (`BioD_Cat002_100Intro`, the shuttle landing) or relative to an anchor point (`BioD_ProEar_210Child`). Both kinds are imported; a Matinee camera records how it is keyed in its `me3_move_frame` property and, when relative, the actor in `me3_relative_to`. A camera that aims itself at another group (Matinee's *look at*) follows that group.
 - **Depth of Field** (on by default): the cutscene's depth-of-field keys (focus distance, blur, and how long each change takes to blend in) are keyed on every camera's *Depth of Field* settings: focus distance, f-stop and the on / off switch. The game's blur is not a camera lens, so the f-stop is chosen to give about the game's background blur without smearing what stands nearer than the focus; expect the in-focus band to be narrower than in the game. EEVEE and Cycles show it in camera view and renders.
@@ -201,6 +201,13 @@ To choose individual sequences instead of importing a whole package:
 2. Click **List Sequences**. Every sequence in the package's AnimSets is listed with its frame count, in-game speed (when `RateScale` ≠ 1) and AnimSet.
 3. Type in the search field to narrow the list. **All**, **None** and **Invert** act only on the sequences shown.
 4. Select the target armature (or a mesh bound to it), then click **Import N Sequence(s)**. The options match the File → Import entry.
+
+### 4. Pick a cutscene (Mass Explorer sidebar tab → Cutscenes)
+
+1. Import the level the cutscene plays in first (see 2 above for why).
+2. Open the **Cutscenes** sub-panel and set **Package** to a `.pcc` file, or type a package name from the scanned install (for example `BioD_ProEar_140Invasion` or `BioD_Cat002_100Intro`).
+3. Click **List Cutscenes**. Each cutscene is listed with its length, cameras and cuts. Many packages also hold Matinee sequences without a camera (the shuttle prefabs in `BioD_Cat002_100Intro`, Anderson's moves in `BioD_ProEar_400`); the camera button next to the search field hides them, and is on by default. Type in the search field to narrow the list.
+4. Pick one and click **Import Cutscene**. A dialog shows the options of the File → Import entry; **Import** brings that cutscene in.
 
 ### Typical character workflow
 
@@ -244,7 +251,7 @@ python tests\test_me3_parsers.py
 
 # End-to-end import tests inside Blender
 & "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" -b --factory-startup --python tests\test_blender_import.py
-# Cutscene import: cameras, characters, props, light rigs and effects (BioD_ProEar_140Invasion), then Matinee-keyed cameras, moved actors, and keyed materials and lights (Kro)
+# Cutscene import: cameras, characters, props, light rigs and effects (BioD_ProEar_140Invasion), the sidebar's cutscene list, then Matinee-keyed cameras, moved actors, and keyed materials and lights (Kro)
 & "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" -b --factory-startup --python tests\test_blender_cutscene.py
 ```
 

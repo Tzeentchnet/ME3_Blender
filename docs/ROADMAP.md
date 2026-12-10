@@ -132,12 +132,11 @@ Conversations (§4.1) are as common here as in the third game: 762 `BioSeqAct_St
 
 These are bigger bets. Each needs a short spike before it's scheduled.
 
-1. **Cinematics.** ◐ Cutscene cameras with their depth of field, characters (with Shepard's face and the NPCs' morph heads), skeletal props, light rigs, moved actors and effects, keyed material parameters and level lights are imported (see [workdone.md](workdone.md) §4). The steps still planned:
+1. **Cinematics.** ◐ Cutscenes are picked from a list in the sidebar. Cutscene cameras with their depth of field, characters (with Shepard's face and the NPCs' morph heads), skeletal props, light rigs, moved actors and effects, keyed material parameters and level lights are imported (see [workdone.md](workdone.md) §4). The step still planned:
 
    | Step | Effort | Notes |
    | --- | --- | --- |
    | Conversations | L | One `InterpData` per line; cameras relative to the `BioStage`, gestures named in `BioEvtSysTrackGesture` from AnimSets loaded at runtime. Needs `BioConversation` parsing |
-   | Sidebar list | S | Pick a cutscene from a list (length, cameras, cuts) as for animations |
 
    The [cutscene plan](cutscene-plan.md) describes each step and the limits of the finished ones. For the first two games see also §3, L8.
 2. **Facial animation.** FaceFX (`FaceFXAnimSet`) drives morph targets and face bones. It depends on morph-target import and is a large reverse-engineering job.
@@ -151,7 +150,7 @@ Automatic translation of compiled material shaders to node graphs was checked an
 ## 5. Suggested order
 
 1. Baked lighting: the brightness check and the defaults under N7 (the shading itself is done).
-2. Cinematics (§4.1): the sidebar list.
+2. Cinematics (§4.1): conversations, after a spike on `BioConversation`.
 3. The armour tint master (`TNT_MASTER_MAT`, `TNT_ARM_MASTER_MAT`): one builder serves all three games (1.1 and §3, L5).
 4. Mass Effect 1 and 2: material names (L4) and the most used masters (L5), which change every level import; then terrain (L1).
 5. Morph targets (1.1), which facial animation waits on.
