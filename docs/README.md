@@ -1,10 +1,10 @@
 # Mass Effect 3 Blender Importer (`io_scene_me3`)
 
-`ME3_Blender` is a Blender 5.x extension (`blender_version_min = "5.0.0"`, built for Blender 5.2) that parses Mass Effect 3 Unreal Engine 3 packages (`.pcc`), DLC archives (`.sfar`), and texture file caches (`.tfc`) in pure Python + NumPy, and constructs Blender meshes, armatures, Principled BSDF materials, layered animations, streaming levels, and cutscenes (cameras, actors and light rigs).
+`ME3_Blender` is a Blender 5.x extension (`blender_version_min = "5.0.0"`, built for Blender 5.2) that parses the Unreal Engine 3 packages (`.pcc`), DLC archives (`.sfar`), and texture file caches (`.tfc`) of Mass Effect 3 (2012) and of the three games in Mass Effect Legendary Edition in pure Python + NumPy, and constructs Blender meshes, armatures, Principled BSDF materials, layered animations, streaming levels, and cutscenes (cameras, actors and light rigs).
 
 ## Documentation
 
-- [File Formats](file-formats.md) — Binary layouts and serialization rules for `.pcc` packages, `.sfar` DLC archives, `.tfc` texture caches, UE3 primitives/tagged properties, `StaticMesh`, `SkeletalMesh`, `Texture2D`, `Material`/`MaterialInstanceConstant`, `AnimSet`/`AnimSequence`, `Level`/Actor structures, and Matinee (`InterpData`) cutscenes.
+- [File Formats](file-formats.md) — What differs between the games (section 0), and binary layouts and serialization rules for `.pcc` packages, `.sfar` DLC archives, `.tfc` texture caches, UE3 primitives/tagged properties, `StaticMesh`, `SkeletalMesh`, `Texture2D`, `Material`/`MaterialInstanceConstant`, `AnimSet`/`AnimSequence`, `Level`/Actor structures, and Matinee (`InterpData`) cutscenes.
 - [Audit & Review](AUDIT.md) — Findings from the 1.0.0 review, with evidence.
 - [Roadmap](ROADMAP.md) — Status of the audit findings, new gaps, and planned releases.
 - [Remaining Cutscene Work](cutscene-plan.md) — What is still planned for the cutscene import: the next steps, and the limits left open in the finished ones.
@@ -14,7 +14,7 @@
 
 ```mermaid
 flowchart LR
-    Files["ME3 Data (.pcc, .sfar, .tfc)"] --> IO["me3_io Parsers & AssetResolver"]
+    Files["Game Data (.pcc, .sfar, .tfc)"] --> IO["me3_io Parsers & AssetResolver"]
     IO --> Coords["blender_import/coords.py (LH cm -> RH m)"]
     IO --> MatB["blender_import/material_builder.py"]
     IO --> MeshB["blender_import/mesh_builder.py"]

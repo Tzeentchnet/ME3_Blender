@@ -1,6 +1,40 @@
-# Mass Effect 3 File Formats
+# Mass Effect File Formats
 
 This document specifies the binary file formats, archive containers, Unreal Engine 3 (UE3) serialization primitives, and asset layouts parsed by [`me3_io`](../me3_io/__init__.py). All multi-byte integers and floats are **little-endian** unless noted otherwise.
+
+---
+
+## 0. Games ([`me3_io/game.py`](../me3_io/game.py))
+
+The importer reads four games. Everything below describes Mass Effect 3 (2012) unless it says otherwise; this section lists what the others change. Each difference is selected by the package's `GameProfile` (`pkg.game`), which `profile_for_versions` picks from the two version fields of the package header.
+
+| Profile | Game | `version` / `licensee_version` | Compression | Install layout |
+| --- | --- | --- | --- | --- |
+| `ME3` | Mass Effect 3 (2012) | `684` / `194` | zlib | `<root>/BIOGame/CookedPCConsole` |
+| `LE1` | Mass Effect 1, Legendary Edition | `684` / `171` | Oodle | `<root>/Game/ME1/BioGame/CookedPCConsole` |
+| `LE2` | Mass Effect 2, Legendary Edition | `684` / `168` | Oodle | `<root>/Game/ME2/BioGame/CookedPCConsole` |
+| `LE3` | Mass Effect 3, Legendary Edition | `685` / `205` | Oodle | `<root>/Game/ME3/BioGame/CookedPCConsole` |
+
+Any other pair raises `UnsupportedGameError`; for the original Mass Effect 1 (`491` / `1008`) and Mass Effect 2 (`512` / `130`) the message names the game. Those are older engine versions with different table and asset layouts, and are not read.
+
+| Where | `ME3` | Legendary Edition |
+| --- | --- | --- |
+| Package header | `uint32` `PackageTypeId` after `package_flags` | The same field in `LE3`; absent in `LE1` and `LE2` |
+| Package chunks (`compression_flags`) | `0x1` zlib, block size `0x20000` | `0x400` Oodle, block size `0x40000` |
+| Bulk data (texture mips) | `0x02` zlib | `0x1000` Oodle (`BULKDATA_COMPRESSED_OODLE`), also inside `.tfc` files |
+| DLC | `Default.sfar` archives | Plain folders: `DLC/<name>/CookedPCConsole` |
+| `Texture2D` | Mips follow the properties | `LE1`, `LE2`: an `FBulkData` (`SourceArt`, empty when cooked) comes before `mip_count` |
+| Texture formats | DXT1/3/5, `PF_NormalMap_HQ`, V8U8, G8, ... | Adds `PF_BC7` (most colour maps) and `PF_BC5` |
+| `Material` texture lookups | `FTextureLookup` is 16 bytes | 20 bytes |
+| `AnimSequence` | Compressed keys follow the properties | `LE2`: a 16-byte (empty) bulk-data header comes first |
+| Material instances | `MaterialInstanceConstant` | `LE1`, `LE2` also use `BioMaterialInstanceConstant`, with the same layout |
+| Level names | `BioP_*` persistent, `BioA_*` art, `BioD_*` design | `LE2`, `LE3`: the same. `LE1`: see below |
+
+Two rules were added for all four games while reading the Legendary Edition's: component classes whose names don't end in `Component` (`_KNOWN_COMPONENT_CLASSES` in `properties.py`, from LegendaryExplorer's class tables) start with the component header, and `DominantDirectionalLightComponent` / `DominantSpotLightComponent` exports store a `uint16` array (`DominantLightShadowMap`: `int32` count, then the values) before that header.
+
+**`LE1` level names.** The first game has no `BioP_` / `BioD_` packages. A map's persistent level is `BIOA_<MAP><nn>` (`BIOA_NOR00`, `BIOA_ICE20`), and its streaming levels add a suffix that says what they hold: `_ART` and `_LAY` are geometry; `_DSG`, `_DS1`, `_DS2`, `_PLC` and `_CIN` are design levels (props, characters, lights, cutscenes); `_SND` and `_QAP` have nothing to import. `GameProfile.is_persistent_level`, `is_sub_level`, `is_design_level`, `is_skipped_level`, `level_kind` and `map_name` answer these questions for each game, so the level code doesn't test name prefixes itself.
+
+**Oodle** ([`me3_io/oodle.py`](../me3_io/oodle.py)). Legendary Edition data is compressed with Oodle (Kraken). The importer calls `OodleLZ_Decompress` in the game's own `oo2core_8_win64.dll` through `ctypes`: `<root>/Game/ME<n>/Binaries/Win64/oo2core_8_win64.dll`, registered when an install is found (`register_game_dir`) or looked up from the package's own path (`find_library_near`). The `OODLE_DLL` environment variable names another copy. When no DLL can be loaded, opening a Legendary Edition package raises `OodleUnavailableError`, which says where the file is expected. Oodle blocks use the same chunk and block tables as zlib ones.
 
 ---
 
@@ -8,7 +42,7 @@ This document specifies the binary file formats, archive containers, Unreal Engi
 
 ### 1.1 `.pcc` Package Format ([`me3_io/package.py`](../me3_io/package.py))
 
-Mass Effect 3 packages use Unreal Engine 3 package version `684` / licensee version `194`.
+Mass Effect 3 packages use Unreal Engine 3 package version `684` / licensee version `194`. The Legendary Edition's three games use other version pairs; see [section 0](#0-games-me3_iogamepy).
 
 #### Package Header
 
@@ -20,7 +54,7 @@ Mass Effect 3 packages use Unreal Engine 3 package version `684` / licensee vers
 | `total_header_size` | `int32` | Byte size of package header tables. |
 | `folder_name` | `FString` | Cooked folder name string. |
 | `package_flags` | `uint32` | Bitfield; `0x02000000` (`PKG_STORE_COMPRESSED`) enables chunk compression. |
-| `unk0` | `uint32` | Skipped/unknown `uint32`. |
+| `package_type_id` | `uint32` | Skipped. Present only in the third game (`ME3`, `LE3`); `LE1` and `LE2` headers go straight on to `name_count`. |
 | `name_count`, `name_offset` | `int32`, `int32` | Count and uncompressed buffer offset of Name Table. |
 | `export_count`, `export_offset` | `int32`, `int32` | Count and uncompressed buffer offset of Export Table. |
 | `import_count`, `import_offset` | `int32`, `int32` | Count and uncompressed buffer offset of Import Table. |
@@ -32,7 +66,7 @@ Mass Effect 3 packages use Unreal Engine 3 package version `684` / licensee vers
 | `engine_version` | `int32` | UE3 engine version. |
 | `cooker_version` | `int32` | BioWare/UE3 cooker version. |
 | *(source / unknown)* | `8 bytes` | Skipped before compression fields. |
-| `compression_flags` | `uint32` | `0` = none, `1` = zlib. Console builds use `2` (LZO) and `4` (LZX); every ME3 PC package uses zlib, and anything else raises `NotImplementedError`. |
+| `compression_flags` | `uint32` | `0` = none, `1` = zlib. Console builds use `2` (LZO) and `4` (LZX); every ME3 PC package uses zlib. The Legendary Edition uses `0x400` (Oodle). Anything else raises `NotImplementedError`. |
 | `chunk_count` | `int32` | Number of compressed chunk descriptors. |
 
 #### Compressed Chunk Layout
@@ -175,6 +209,7 @@ Flags defined in [`me3_io/binary_reader.py`](../me3_io/binary_reader.py):
 - `0x02` `BULKDATA_COMPRESSED_ZLIB` — Payload is compressed with zlib (`0x9E2A83C1` chunk blocks or raw zlib).
 - `0x10` `BULKDATA_COMPRESSED_LZO` — LZO compression flag (console builds; refused with `NotImplementedError`).
 - `0x20` `BULKDATA_UNUSED` — Empty/stripped payload.
+- `0x1000` `BULKDATA_COMPRESSED_OODLE` — Payload is Oodle-compressed `0x9E2A83C1` chunk blocks (Legendary Edition; `decompress_ue3_blocks(raw, oodle=True)`).
 - `0x40` `BULKDATA_SEPARATE_DATA` — Separate data flag constant.
 
 Inline payloads appear immediately after the 16-byte header when neither `BULKDATA_UNUSED` nor `BULKDATA_STORE_IN_SEPARATE_FILE` is set and `size_on_disk > 0`. Compressed bulk payloads starting with `0x9E2A83C1` are decoded by `decompress_ue3_blocks` using the same block table layout as `.pcc` chunks (falling back to raw `zlib.decompress` if `0x9E2A83C1` is absent).
@@ -294,7 +329,7 @@ The `Sockets` property is an array of `SkeletalMeshSocket` exports whose outer i
 
 Relevant tagged properties: `Format` (`EPixelFormat`), `TextureFileCacheName` (`FName`), `CompressionSettings`, `SRGB`, `SizeX`, `SizeY`, and `AddressX` / `AddressY` (`TA_Wrap` when absent, `TA_Clamp`, `TA_Mirror`: how UVs outside 0-1 sample; `MaterialBuilder._add_tex_node` follows them).
 
-Immediately following properties, `parse_texture2d` reads `int32 mip_count`, followed by `mip_count` mip records:
+Immediately following properties (and, in `LE1` and `LE2`, the `SourceArt` `FBulkData`, skipped with `skip_bulk_data`), `parse_texture2d` reads `int32 mip_count`, followed by `mip_count` mip records:
 
 | Field | Type | Notes |
 | --- | --- | --- |
@@ -306,7 +341,7 @@ Immediately following properties, `parse_texture2d` reads `int32 mip_count`, fol
 
 1. Usable mips exclude `BULKDATA_UNUSED` (`0x20`) and non-positive dimensions. `parse_texture2d` selects the first usable mip with `max(width, height) <= max_size` (falling back to the smallest usable mip `usable[-1]` if all exceed `max_size`).
 2. Bytes come from `AssetResolver.read_tfc_slice(tfc_name, offset_in_file, size_on_disk)` when `BULKDATA_STORE_IN_SEPARATE_FILE` (`0x01`) is set, or from `inline_data` otherwise.
-3. If `BULKDATA_COMPRESSED_ZLIB` (`0x02`) is set, `_load_mip_bytes` calls `decompress_ue3_blocks(raw)` (which handles `0x9E2A83C1` zlib blocks or raw zlib). `BULKDATA_COMPRESSED_LZO` (`0x10`) raises `NotImplementedError`.
+3. If `BULKDATA_COMPRESSED_ZLIB` (`0x02`) is set, `_load_mip_bytes` calls `decompress_ue3_blocks(raw)` (which handles `0x9E2A83C1` zlib blocks or raw zlib). `BULKDATA_COMPRESSED_OODLE` (`0x1000`, Legendary Edition) goes through `decompress_ue3_blocks(raw, oodle=True)`. `BULKDATA_COMPRESSED_LZO` (`0x10`) raises `NotImplementedError`.
 
 #### Supported Pixel Formats (`decode_texture_pixels`)
 
@@ -316,13 +351,14 @@ Immediately following properties, `parse_texture2d` reads `int32 mip_count`, fol
 | `PF_DXT3` | BC2 (4x4 blocks, 16 bytes/block: 8B explicit 4-bit alpha + 8B BC1 color). |
 | `PF_DXT5` | BC3 (4x4 blocks, 16 bytes/block: 8B BC4 interpolated alpha + 8B BC1 color). |
 | `PF_NormalMap_HQ`, `PF_BC5`, `PF_ATI2` | BC5 dual-channel normal map (16 bytes/block: two 8B BC4 channels for `X` and `Y`). Reconstructs `Z = sqrt(max(0, 1 - nx^2 - (-ny)^2))` with DirectX-to-OpenGL green flip (`ny_gl = -ny`) and `alpha = 1.0`. |
+| `PF_BC7` | BC7 (16 bytes/block, eight block modes with 1-3 subsets, optional p-bits, channel rotation and a separate alpha index set in modes 4 and 5), decoded by [`me3_io/bc7.py`](../me3_io/bc7.py) `decode_bc7`. Legendary Edition only. |
 | `PF_V8U8` | Uncompressed signed 2-channel `int8` (`nx = u/127`, `ny_gl = -v/127`, `nz` reconstructed). |
 | `PF_G8` | 8-bit grayscale broadcast to `(g, g, g, 1.0)`. |
 | `PF_A8R8G8B8`, `PF_B8G8R8A8` | 4 x `uint8` BGRA in memory, swizzled to RGBA. |
 | `PF_R8G8B8` | 3 x `uint8` RGB with `alpha = 1.0`. |
 | `PF_FloatRGBA` | 4 x `float16` HDR RGBA converted to `float32`. |
 
-Normal maps are detected when `pixel_format` is in `("PF_NormalMap_HQ", "PF_BC5", "PF_ATI2", "PF_V8U8")`, `"Normalmap"` is in `CompressionSettings`, or `"norm"` is in `exp.object_name.lower()`. For `PF_DXT1`, `PF_DXT3`, `PF_DXT5`, `PF_A8R8G8B8`, and `PF_B8G8R8A8` flagged as normal maps, the green channel is inverted (`1.0 - G`). Finally, all decoded arrays are vertically flipped (`out[::-1, :, :]`) to convert UE3 top-down rows into Blender bottom-up image coordinates.
+Normal maps are detected when `pixel_format` is in `("PF_NormalMap_HQ", "PF_BC5", "PF_ATI2", "PF_V8U8")`, `"Normalmap"` is in `CompressionSettings`, or `"norm"` is in `exp.object_name.lower()`. For `PF_DXT1`, `PF_DXT3`, `PF_DXT5`, `PF_BC7`, `PF_A8R8G8B8`, and `PF_B8G8R8A8` flagged as normal maps, the green channel is inverted (`1.0 - G`). Finally, all decoded arrays are vertically flipped (`out[::-1, :, :]`) to convert UE3 top-down rows into Blender bottom-up image coordinates.
 
 #### `TextureCube`
 
@@ -333,6 +369,8 @@ A `TextureCube` export holds no pixels itself: `FacePosX`, `FaceNegX`, `FacePosY
 The importer doesn't hand Blender decoded pixels. It wraps the chosen mip in a DDS file (128-byte header, single mip, top-down rows) and packs those bytes into the `.blend`:
 
 - `PF_DXT1` / `PF_DXT3` / `PF_DXT5` pass through unchanged with FourCC `DXT1` / `DXT3` / `DXT5`. For normal maps the DirectX-to-OpenGL green flip is applied to the compressed blocks: inverting G (`63 - g`) in both RGB565 endpoints inverts it in every interpolated texel. In DXT1 the endpoint order selects the block mode (`c0 > c1` gives 4 colours, otherwise 3 colours + transparent). When the flip changes that order, the endpoints are swapped and the 2-bit indices remapped (`0<->1`, plus `2<->3` in 4-colour mode). DXT3/DXT5 colour blocks are always 4-colour, so they are never swapped.
+- `PF_NormalMap_HQ` / `PF_BC5` / `PF_ATI2` and `PF_BC7` pass through too, in a DDS with the `DX10` header extension (20 more bytes: `DXGI_FORMAT_BC5_UNORM` = 83 or `DXGI_FORMAT_BC7_UNORM` = 98, 2D, array size 1), which Blender 5.2 and 5.3 read. BC5 is always a normal map: its green half-block (a BC4 channel) is inverted exactly by inverting and swapping its two endpoints and remapping each 3-bit code to the same place on the reversed ramp. Blender rebuilds the blue channel when it reads the file.
+- A BC7 normal map's green is inverted in the blocks by `bc7.flip_green_blocks`, which XORs every green endpoint field with all ones. Modes without p-bits (2, 4, 5) invert exactly. In the others the p-bit is the endpoint's lowest bit and is shared by all channels, so it can't be inverted for green alone; green then differs from the exact flip by at most `2^(8 - bits)` (1/255 in mode 6, up to 8/255 in mode 0). When mode 4 or 5 has rotated green into the alpha slot, the alpha endpoints are the ones flipped.
 - Every other format goes through `decode_texture_pixels` (same conventions as above) and is stored as uncompressed 32-bit BGRA (`DDPF_RGB | DDPF_ALPHAPIXELS`).
 
 Blender's decode of these files matches `decode_texture_pixels` to within 1/255 on 558 Normandy textures (all formats, including flipped normal maps).
@@ -341,7 +379,7 @@ Blender's decode of these files matches `decode_texture_pixels` to within 1/255 
 
 ### 3.4 `Material` & `MaterialInstance*` ([`me3_io/material.py`](../me3_io/material.py))
 
-`parse_material` handles `MaterialInstanceConstant`, `MaterialInstanceTimeVarying`, `RvrEffectsMaterialUser`, `Material`, and `DecalMaterial`, walking `Parent` (or `m_pBaseMaterial` for `RvrEffectsMaterialUser`) recursively so child overrides take precedence over parent defaults.
+`parse_material` handles `MaterialInstanceConstant`, `BioMaterialInstanceConstant` (the first two games), `MaterialInstanceTimeVarying`, `RvrEffectsMaterialUser`, `Material`, and `DecalMaterial`, walking `Parent` (or `m_pBaseMaterial` for `RvrEffectsMaterialUser`) recursively so child overrides take precedence over parent defaults.
 
 An instance's parameter values count only when the root `Material` has a parameter of that name (`master_parameter_names`, case-insensitive), as in the game. This matters for per-actor appearance instances, the `Materials` overrides on `SFXStuntActor` / `BioPawn` skeletal components: every part's override (body, hair, head, eyes) carries the whole head set (`HED_Diff`, `HED_Norm`, `HAIR_Diff`, `SkinTone`, …), with the part's own MIC as `Parent`. Without the filter, `HED_Diff` and `HAIR_Diff` took the diffuse slot of a uniform and made it a hair material (HMF2_Judge1 in `BioD_ProEar_140Invasion`). When the master has no readable parameter list (a copy with no `Expressions`), every value applies.
 

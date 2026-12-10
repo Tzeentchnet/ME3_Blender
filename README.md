@@ -1,17 +1,17 @@
 # Mass Effect 3 Importer for Blender (`io_scene_me3`)
 
-A Blender 5.x extension that reads **Mass Effect 3 (PC, 2012)** game data directly from an installed copy of the game and builds native Blender scenes from it:
+A Blender 5.x extension that reads **Mass Effect 3 (PC, 2012)** and **Mass Effect Legendary Edition** (Mass Effect 1, 2 and 3) game data directly from an installed copy of the game and builds native Blender scenes from it:
 
 - **Static meshes** with UVs, custom split normals, vertex colours and material slots
 - **Skeletal meshes** (characters, creatures, weapons) with armatures and vertex weights. Head, hair and headgear parts are bound to the body armature
-- **Materials and textures**: Principled BSDF node graphs with textures packed into the `.blend` as DDS (DXT1/3/5 stay block-compressed; BC5/3Dc, V8U8, G8, A8R8G8B8 and FloatRGBA are decoded)
+- **Materials and textures**: Principled BSDF node graphs with textures packed into the `.blend` as DDS (DXT1/3/5, BC5/3Dc and the Legendary Edition's BC7 stay block-compressed; V8U8, G8, A8R8G8B8 and FloatRGBA are decoded)
 - **Animations**: AnimSets/AnimSequences converted into Blender 5 layered Actions (one action per sequence), picked from a list in the sidebar or imported in bulk
-- **Levels**: `BioP_*` persistent levels with their `BioA_*`/`BioD_*` streaming sub-levels, mesh instances, collection actors, skeletal actors and lights, organised into collections. Characters are left out by default
+- **Levels**: `BioP_*` persistent levels with their `BioA_*`/`BioD_*` streaming sub-levels, mesh instances, collection actors, skeletal actors and lights, organised into collections. Characters are left out by default. The first game names its levels differently (`BIOA_NOR00` with `_ART`, `_LAY` and `_DSG` sub-levels); see [Games](#games)
 - **Cutscenes**: a Matinee cutscene's cameras (animated with their field of view, whether they ride an imported camera boom or are keyframed in Matinee, the director's cuts as camera markers on the timeline), the characters and props it animates, playing their sequences on NLA strips, the characters' cinematic light rigs, and the ships, props and emitters it moves, shows and switches
 
 Everything is parsed in pure Python and NumPy. You don't need any external tools, converters or ME3Explorer/Legendary Explorer exports.
 
-> **Scope:** This add-on targets the **original Mass Effect 3** PC release (package version 684, licensee 194). Mass Effect Legendary Edition, ME1 and ME2 packages are not supported. It only imports; nothing is ever written back to game files.
+> **Scope:** This add-on reads the **original Mass Effect 3** PC release (2012) and the three games of **Mass Effect Legendary Edition** (2021). The original 2007 and 2010 PC releases of Mass Effect 1 and 2 are not supported; their packages are refused with a message that names the game. It only imports; nothing is ever written back to game files.
 
 ---
 
@@ -20,10 +20,13 @@ Everything is parsed in pure Python and NumPy. You don't need any external tools
 | | |
 | --- | --- |
 | Blender | 5.0 or newer (developed and tested on **5.2.2 LTS**) |
-| Game data | An installed Mass Effect 3 (PC) with `BIOGame/CookedPCConsole` |
+| Game data | An installed Mass Effect 3 (PC, 2012) with `BIOGame/CookedPCConsole`, or an installed Mass Effect Legendary Edition (PC) |
 | Python deps | None beyond Blender's bundled Python and NumPy |
+| Legendary Edition only | Windows, and the game's own `oo2core_8_win64.dll` (see below) |
 
-DLC is read straight from each DLC's `Default.sfar` archive, so you don't need to unpack anything first.
+Mass Effect 3 (2012) DLC is read straight from each DLC's `Default.sfar` archive, so you don't need to unpack anything first. Legendary Edition DLC is already unpacked in the install and is read from its folders.
+
+Legendary Edition packages and textures are compressed with Oodle. The add-on doesn't include a decompressor: it loads the `oo2core_8_win64.dll` that ships with the game, from `Game\ME1\Binaries\Win64` (or `ME2`, `ME3`) in the install. Nothing needs to be copied. To use a copy elsewhere, set the `OODLE_DLL` environment variable to its path. The 2012 Mass Effect 3 uses zlib and needs no DLL.
 
 ## Installation
 
@@ -46,29 +49,57 @@ New-Item -ItemType SymbolicLink `
 
 ## Setup
 
-Point the add-on at your game folder (the one containing `BIOGame`):
+Point the add-on at your game folder: the Mass Effect 3 folder (the one containing `BIOGame`), or the `Mass Effect Legendary Edition` folder (the one containing `Game`):
 
-- **3D Viewport → Sidebar (N) → ME3 tab → ME3 Directory**, or
-- **Edit → Preferences → Add-ons → Mass Effect 3 Importer → ME3 Installation Path**
+- **3D Viewport → Sidebar (N) → ME3 tab → Game Directory**, or
+- **Edit → Preferences → Add-ons → Mass Effect 3 Importer → Game Installation Path**
 
-> The ME3 tab's per-scene **ME3 Directory** field takes priority over the preference. Leave it empty to use the preference. If neither is set, the add-on looks in the standard Steam, Origin and EA App install folders under `C:\Program Files` and `C:\Program Files (x86)`.
+> The ME3 tab's per-scene **Game Directory** field takes priority over the preference. Leave it empty to use the preference. If neither is set, the add-on looks in the standard Steam, Origin and EA App install folders under `C:\Program Files` and `C:\Program Files (x86)`: first for Mass Effect 3, then for the Legendary Edition.
 
-Both `…\Mass Effect 3` and `…\Mass Effect 3\BIOGame` work as the root.
+`…\Mass Effect 3`, `…\Mass Effect 3\BIOGame`, `…\Mass Effect Legendary Edition`, and one game's folder inside it (`…\Game\ME1`) all work as the root.
+
+### Games
+
+A Legendary Edition folder holds three games. The **Game** setting under the directory field picks the one the sidebar lists and imports from:
+
+| Game | Reads |
+| --- | --- |
+| Auto | The game in the folder. For a Legendary Edition folder, Mass Effect 3 |
+| Mass Effect 1 | Legendary Edition, `Game\ME1` |
+| Mass Effect 2 | Legendary Edition, `Game\ME2` |
+| Mass Effect 3 | The 2012 release, or Legendary Edition `Game\ME3` |
+
+Changing the game clears the level list; click **Scan Game Installation** again. The **File → Import** entries don't need the setting: a `.pcc` picked inside an install is read with that game's files, whatever the sidebar is set to.
+
+The games differ in how levels are named, and the level list follows the game:
+
+| | Persistent level | Art sub-levels | Design sub-levels | Not listed |
+| --- | --- | --- | --- | --- |
+| Mass Effect 1 | `BIOA_NOR00` (listed as *Map*) | `…_ART`, `…_LAY` | `…_DSG`, `…_DS1`, `…_DS2`, `…_PLC`, `…_CIN` | `…_SND`, `…_QAP`, `…_LOC_…` |
+| Mass Effect 2 and 3 | `BioP_*` | `BioA_*` | `BioD_*` | `BioS_*`, `BioSnd_*`, `…_LOC_…` |
+
+What to expect per game:
+
+- **Mass Effect 1:** most lights are in the design sub-levels, so keep **Design Levels** on to get them. The terrain of the uncharted worlds (`Terrain` actors) is not imported.
+- **Mass Effect 2:** most levels are lit by lights, with few light-maps; **Light-Maps** adds little there.
+- **Mass Effect 3 (Legendary Edition):** imports like the 2012 release, with the remastered textures.
+- The hand-built material graphs were written for Mass Effect 3's master materials. The first two games use other masters, so more of their materials fall back to the generic diffuse / normal / specular graph.
+- Legendary Edition normal maps stored as BC7 have their green channel flipped without decoding. In most blocks the flip is exact; in the rest it is off by up to 8/255, which is not visible in shading.
 
 ## Usage
 
 ### 1. Browse and import levels (ME3 sidebar tab)
 
 1. Open the **ME3** tab in the 3D Viewport sidebar.
-2. Click **Scan ME3 Installation**. This indexes every `.pcc` and `.tfc` in `CookedPCConsole` and in the DLC `.sfar` archives, then lists all `BioP_*` levels followed by `BioA_*`/`BioD_*` sub-levels.
+2. Click **Scan Game Installation**. This indexes every `.pcc` and `.tfc` in `CookedPCConsole` and in the DLC (`.sfar` archives, or the Legendary Edition's DLC folders), then lists all persistent levels (`BioP_*`; Mass Effect 1's `BIOA_<map>`) followed by their sub-levels. The report names the game that was scanned.
 3. Select a level, choose options, then click **Import Selected Level**.
 
-Selecting a `BioP_*` level lists its streaming sub-levels under the level list, each with a tick box. Only ticked sub-levels are imported. ME3 hubs stream some sub-levels in and out by plot state, so several can be alternative versions of the same space; untick the ones you don't want. Type in the filter field to narrow the list (for example `biod`), then use **All**, **None** or **Invert** on the shown entries. Sub-levels missing from the install are greyed out.
+Selecting a persistent level lists its streaming sub-levels under the level list, each with a tick box. Only ticked sub-levels are imported. ME3 hubs stream some sub-levels in and out by plot state, so several can be alternative versions of the same space; untick the ones you don't want. Type in the filter field to narrow the list (for example `biod`), then use **All**, **None** or **Invert** on the shown entries. Sub-levels missing from the install are greyed out.
 
 | Option | Effect |
 | --- | --- |
 | Streaming Sub-Levels | Also import the persistent level's streaming sub-levels (the ticked ones, when the checklist is shown) |
-| Design Levels (BioD_*) | Include design/gameplay sub-levels (props, characters, set dressing). With the checklist, this sets whether `BioD_*` entries start ticked |
+| Design Levels (BioD_*) | Include design/gameplay sub-levels (props, characters, set dressing): `BioD_*`, and Mass Effect 1's `_DSG`, `_PLC` and `_CIN` levels. With the checklist, this sets whether those entries start ticked |
 | Static Meshes / Skeletal Meshes / Lights | Toggle each actor type |
 | Mesh Names | On by default. Names static mesh objects after their mesh (`Water_RetinerWall02.003`) instead of their actor (`StaticMeshActor_SMC_1399`). Every static mesh object keeps its actor name in the `me3_actor` custom property, for finding it in the game files |
 | Hide Lights | Off by default. Hides point and spot lights in the viewport: their eye is off in the Outliner, and Alt+H shows them again. Hidden lights don't light Material Preview or Rendered shading, but final renders still use them. Suns stay visible |
@@ -119,10 +150,12 @@ Then adjust to taste:
 
 | Menu entry | Operator | What it imports |
 | --- | --- | --- |
-| Mass Effect 3 Level (.pcc) | `import_scene.me3_level` | Same as the sidebar level import, but for a `.pcc` you pick on disk |
-| Mass Effect 3 Models (.pcc) | `import_scene.me3_models` | Every `StaticMesh` and/or `SkeletalMesh` in the package, into a `<package>_Models` collection |
-| Mass Effect 3 Animations (.pcc) | `import_scene.me3_animset` | Every `AnimSequence` in the package's AnimSets, as Actions on the **active armature** |
-| Mass Effect 3 Cutscene (.pcc) | `import_scene.me3_cutscene` | A Matinee cutscene's cameras, camera cuts, characters, props, light rigs, moved actors and emitters (see below) |
+| Mass Effect Level (.pcc) | `import_scene.me3_level` | Same as the sidebar level import, but for a `.pcc` you pick on disk |
+| Mass Effect Models (.pcc) | `import_scene.me3_models` | Every `StaticMesh` and/or `SkeletalMesh` in the package, into a `<package>_Models` collection |
+| Mass Effect Animations (.pcc) | `import_scene.me3_animset` | Every `AnimSequence` in the package's AnimSets, as Actions on the **active armature** |
+| Mass Effect Cutscene (.pcc) | `import_scene.me3_cutscene` | A Matinee cutscene's cameras, camera cuts, characters, props, light rigs, moved actors and emitters (see below) |
+
+Each entry reads the picked file with the game install it lies in (base game, DLC and texture caches of that game), so a Legendary Edition Mass Effect 1 package imports correctly while the sidebar is set to another game. A `.pcc` outside any install is read with the configured game directory when it holds that file's game.
 
 **Models options:** *StaticMeshes*, *SkeletalMeshes*, *Link Character Parts to Body Armature* (binds head, hair and headgear to the body rig via `ParentAnimComponent`), *Sockets* (adds each SkeletalMesh socket, the points the game attaches weapons, props and effects to, as an empty parented to its bone; on by default), *Hide Effect Meshes*, *Materials & Textures*, *Max Texture Size*, *Name Filter* (case-insensitive substring).
 
@@ -164,9 +197,9 @@ To choose individual sequences instead of importing a whole package:
 
 ### Typical character workflow
 
-1. **File → Import → Mass Effect 3 Models**, pick e.g. `BIOGame\CookedPCConsole\BioH_Liara_00.pcc`.
+1. **File → Import → Mass Effect Models**, pick e.g. `BIOGame\CookedPCConsole\BioH_Liara_00.pcc`.
 2. Select the resulting `*_Armature`.
-3. **File → Import → Mass Effect 3 Animations**, pick the same `.pcc` (or any package with compatible AnimSets). Or use the sidebar's **Animations** panel to pick sequences one by one.
+3. **File → Import → Mass Effect Animations**, pick the same `.pcc` (or any package with compatible AnimSets). Or use the sidebar's **Animations** panel to pick sequences one by one.
 
 ## Conventions
 
@@ -180,6 +213,8 @@ To choose individual sequences instead of importing a whole package:
 - Only LOD0 is imported for static and skeletal meshes.
 - Collision, kismet/sequence logic, particle systems, landscapes/terrain, decals and post-process volumes are not imported.
 - Morph targets and face morphs (`BioMorphFace`) are not applied.
+- The original 2007 and 2010 PC releases of Mass Effect 1 and 2 are not read, only their Legendary Edition versions. Legendary Edition needs Windows, for the game's Oodle DLL.
+- Cutscenes were built and checked against Mass Effect 3. In the first two games they import their cameras and the actors placed in the level, but more of their characters are handed to the cutscene while the game runs, and those are missing.
 - Light intensities are rough conversions; expect to re-balance lighting. Each light keeps its UE3 `me3_brightness`, `me3_radius` and `me3_falloff_exponent` as custom properties. Lights end at their UE3 radius in EEVEE (*Custom Distance*). Cycles ignores that setting. For the in-game look, use **Light-Maps** instead of re-balancing (see [Getting the in-game look](#getting-the-in-game-look)).
 - Light-maps don't respond to normal maps yet, and type 4 light-maps use their colour atlas only (see [ROADMAP.md](docs/ROADMAP.md), N7).
 - **Large levels are big scenes.** A whole hub with all sub-levels (for example `BioP_Nor`: 111 sub-levels, 12k instances, ~600 materials) imports in about 8 seconds and 1.6 GB of RAM with default options, or 15 seconds and 2.3 GB with characters (Blender 5.2, 1024 px textures). Progress is shown in the status bar and the console. Textures are decoded only when first displayed, so switching to Material Preview or Rendered shading is where the remaining cost lands: Blender then compiles every material and uploads every texture. For big maps, inspect in Solid shading first, or import individual `BioA_*` sub-levels.
@@ -206,10 +241,22 @@ python tests\test_me3_parsers.py
 & "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" -b --factory-startup --python tests\test_blender_cutscene.py
 ```
 
-Both scripts read the game location from the `ME3_ROOT` environment variable (the folder that contains `BIOGame`) and skip when it is unset. The Blender scripts save and reload a `.blend` in `ME3_TEST_OUT`, or in the system temp folder when that is unset.
+These scripts read the game location from the `ME3_ROOT` environment variable (the folder that contains `BIOGame`) and skip when it is unset. The Blender scripts save and reload a `.blend` in `ME3_TEST_OUT`, or in the system temp folder when that is unset.
 
 ```powershell
 $env:ME3_ROOT = "D:\Games\Mass Effect 3"
+```
+
+Two more scripts run the same checks on each game of a Legendary Edition install, named by `LE_ROOT`:
+
+```powershell
+$env:LE_ROOT = "D:\Games\Mass Effect Legendary Edition"
+
+# Parsers: packages, textures, meshes, materials, animations, levels and cutscenes of all three games
+python tests\test_legendary_parsers.py
+
+# In Blender: scan, level import with light-maps, BC5/BC7 textures, models, animations and a cutscene per game
+& "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" -b --factory-startup --python tests\test_blender_legendary.py
 ```
 
 ## Building the extension zip
@@ -225,7 +272,7 @@ $env:ME3_ROOT = "D:\Games\Mass Effect 3"
 | Path | Purpose |
 | --- | --- |
 | `__init__.py` | Extension entry point: preferences, File → Import menu entries, registration |
-| `me3_io/` | Blender-independent readers: `.pcc` packages, `.sfar` DLC archives, `.tfc` texture caches, UE3 properties, meshes, textures, materials, animations, levels, light-maps |
+| `me3_io/` | Blender-independent readers: game profiles (`game.py`), `.pcc` packages, `.sfar` DLC archives, `.tfc` texture caches, UE3 properties, meshes, textures, materials, animations, levels, light-maps |
 | `blender_import/` | Scene construction: coordinate conversion, mesh/armature, material, animation, level and baked-lighting builders |
 | `ui/` | Operators and the ME3 sidebar panel |
 | `tests/` | `unit/`: game-free pytest suite. Parser and Blender integration scripts (need a game install) |
