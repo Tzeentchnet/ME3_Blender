@@ -28,6 +28,7 @@ from ..me3_io.material import (
     opacity_mask_connected,
     is_smoke_card,
     parse_material,
+    tint_master_kind,
     generic_tint_param as _generic_tint_param,
     vector_switched_off as _vector_switched_off,
     volumetric_kind,
@@ -53,7 +54,7 @@ _ALPHA_FORMATS = ("PF_DXT5", "PF_DXT3", "PF_A8R8G8B8")
 _ADDRESS_EXTENSION = {"TA_Wrap": "REPEAT", "TA_Clamp": "EXTEND", "TA_Mirror": "MIRROR"}
 # Bump when material graphs change: it is part of the reuse key of materials and meshes, so
 # a new import into an older .blend builds the new graphs instead of reusing the old ones.
-MATERIAL_GRAPH_VERSION = 10
+MATERIAL_GRAPH_VERSION = 11
 
 # Parameters a cutscene may key (emissive colours, tints, a glow's colour and opacity) are
 # built as Value / RGB nodes named PARAM_NODE_PREFIX + the parameter's name, holding the
@@ -277,6 +278,103 @@ def _add_uv_mapping(
     mp.inputs["Scale"].default_value = (scale_x, scale_y, 1.0)
     links.new(tc.outputs["UV"], mp.inputs["Vector"])
     return mp.outputs["Vector"]
+
+
+# Small node-math helpers for graphs translated from compiled shaders. Each input is a socket or a
+# constant (a float, or a 3- or 4-tuple); each returns the output socket.
+
+
+def _feed(links, value, sock) -> None:
+    if isinstance(value, bpy.types.NodeSocket):
+        links.new(value, sock)
+    elif isinstance(value, (tuple, list)):
+        v = tuple(float(c) for c in value)
+        n = len(sock.default_value) if hasattr(sock.default_value, "__len__") else 1
+        sock.default_value = (v + (1.0,) * n)[:n] if n > 1 else v[0]
+    else:
+        dv = sock.default_value
+        sock.default_value = (float(value),) * len(dv) if hasattr(dv, "__len__") else float(value)
+
+
+def _vmath(nodes, links, op: str, a, b, loc):
+    """A Vector Math node (DOT_PRODUCT gives its Value output, the rest Vector; SCALE takes b as the factor)."""
+    node = nodes.new("ShaderNodeVectorMath")
+    node.operation = op
+    node.location = loc
+    _feed(links, a, node.inputs[0])
+    _feed(links, b, node.inputs["Scale"] if op == "SCALE" else node.inputs[1])
+    return node
+
+
+def _math(nodes, links, op: str, a, b, loc, clamp: bool = False):
+    node = nodes.new("ShaderNodeMath")
+    node.operation = op
+    node.use_clamp = clamp
+    node.location = loc
+    _feed(links, a, node.inputs[0])
+    _feed(links, b, node.inputs[1])
+    return node.outputs[0]
+
+
+def _combine_xyz(nodes, links, chans, loc):
+    node = nodes.new("ShaderNodeCombineXYZ")
+    node.location = loc
+    for sock, axis in zip(chans, "XYZ"):
+        _feed(links, sock, node.inputs[axis])
+    return node.outputs["Vector"]
+
+
+def _lerp_color(nodes, links, a, b, fac, loc, label: str = ""):
+    """lerp(a, b, fac), as the shaders' lrp (a colour Mix)."""
+    mix = _make_mix_rgba(nodes, "MIX", 0.0, loc)
+    mix.label = label
+    _feed(links, fac, mix.inputs["Factor"])
+    _feed(links, a, _mix_rgba_socket(mix, "A"))
+    _feed(links, b, _mix_rgba_socket(mix, "B"))
+    return _mix_rgba_socket(mix, "Result", is_output=True)
+
+
+def _scale_color(nodes, links, col, fac, loc, label: str = ""):
+    node = _vmath(nodes, links, "SCALE", col, fac, loc)
+    node.label = label
+    return node.outputs["Vector"]
+
+
+def _weighted_vector_sum(nodes, links, terms, loc):
+    """sum w v over (weight, vector) pairs."""
+    out = None
+    for i, (w, v) in enumerate(terms):
+        term = _scale_color(nodes, links, v, w, (loc[0], loc[1] - 160 * i))
+        out = term if out is None else _vmath(nodes, links, "ADD", out, term, (loc[0] + 200, loc[1] - 160 * i)).outputs["Vector"]
+    return out
+
+
+def _weighted_scalar_sum(nodes, links, terms, loc):
+    """sum w s over (weight, scalar) pairs."""
+    out = None
+    for i, (w, s) in enumerate(terms):
+        node = nodes.new("ShaderNodeMath")
+        node.location = (loc[0], loc[1] - 100 * i)
+        node.operation = "MULTIPLY" if out is None else "MULTIPLY_ADD"
+        _feed(links, w, node.inputs[0])
+        _feed(links, s, node.inputs[1])
+        if out is not None:
+            links.new(out, node.inputs[2])
+        out = node.outputs[0]
+    return out
+
+
+def _power_to_roughness(nodes, links, power, loc):
+    """_spec_power_to_roughness in nodes, for a Phong power that varies over the surface."""
+    p = _math(nodes, links, "MAXIMUM", power, 1.0, loc)
+    p = _math(nodes, links, "ADD", p, 2.0, (loc[0] + 160, loc[1]))
+    r = _math(nodes, links, "SQRT", _math(nodes, links, "DIVIDE", 2.0, p, (loc[0] + 320, loc[1])), 0.0, (loc[0] + 480, loc[1]))
+    clamp = nodes.new("ShaderNodeClamp")
+    clamp.location = (loc[0] + 640, loc[1])
+    clamp.inputs["Min"].default_value = 0.08
+    clamp.inputs["Max"].default_value = 0.92
+    links.new(r, clamp.inputs["Value"])
+    return clamp.outputs["Result"]
 
 
 class MaterialBuilder:
@@ -1017,6 +1115,181 @@ class MaterialBuilder:
                 bsdf.inputs["Emission Strength"].default_value = max(0.0, min(3.0, blowout))
 
         self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, color_sock, alpha_sock)
+
+    # -- Tint masters (TNT_MASTER_MAT, TNT_ARM_MASTER_MAT), translated from the compiled shaders ----
+
+    def _tnt_vec(self, nodes, links, mdata: MaterialData, name: str, default, loc):
+        """An RGB parameter node for `name` (the instance's value, else the master's default)."""
+        hit = _named_vec(mdata, name) or (name, default)
+        return _param_rgb(nodes, links, *hit, loc)
+
+    def _tnt_scalar(self, nodes, mdata: MaterialData, name: str, default: float, loc):
+        hit = _named_scalar(mdata, name) or (name, default)
+        return _param_value(nodes, *hit, loc)
+
+    def _tnt_tex(self, nodes, links, mdata: MaterialData, name: str, loc, normal: bool = False):
+        """The texture parameter's node and its four channels (R, G, B, A sockets), or (None, None).
+        Stacks and masks keep their own SRGB flag: the shaders sample them that way."""
+        node = self._add_tex_node(nodes, links, _get_tex_ci(mdata, name), loc, name, force_non_color=normal)
+        if node is None or normal:
+            return node, None
+        sep = nodes.new("ShaderNodeSeparateColor")
+        sep.location = (loc[0] + 280, loc[1])
+        links.new(node.outputs["Color"], sep.inputs["Color"])
+        return node, (sep.outputs["Red"], sep.outputs["Green"], sep.outputs["Blue"], node.outputs["Alpha"])
+
+    def _tnt_finish(self, mat, mdata, nodes, links, bsdf, out_node, base_sock, normal_name: str) -> None:
+        norm = self._add_tex_node(nodes, links, _get_tex_ci(mdata, normal_name), (-900, -900), normal_name, force_non_color=True)
+        self._add_normal_chain(nodes, links, norm, bsdf)
+        if base_sock is not None:
+            links.new(base_sock, bsdf.inputs["Base Color"])
+        self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, base_sock, None)
+
+    def _build_tint_clothes(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """TNT_MASTER_MAT (BIOG_Humanoid_MASTER_MTR_R: clothes, CTH outfits), as its pixel shader does it.
+
+        TNT_Tint_Stack T: each TNT_Param_0n picks the channel (dot product) that takes TNT_Colour_0n,
+        and alpha takes TNT_Colour_04: tint = sum dot(T.rgb, Param_n) Colour_n + T.a Colour_04.
+        TNT_Stripe S lerps it to TNT_Stripe_Colour by dot(S.rgb, TNT_Param_Stripe). TNT_Diff_Stack D:
+        R the greyscale diffuse, A cloth (1) or skin (0), G the base specular, B the gloss.
+        Diffuse = D.r lerp(SkinTone desaturated by TNT_Desaturation_Scalar, tint, D.a); specular
+        colour = tint TNT_Spec_Control + D.g TNT_Base_Spec; Phong power = 100 D.b^0.45.
+        """
+        x = -1500
+        _, t = self._tnt_tex(nodes, links, mdata, "TNT_Tint_Stack", (x, 700))
+        _, s = self._tnt_tex(nodes, links, mdata, "TNT_Stripe", (x, 200))
+        _, d = self._tnt_tex(nodes, links, mdata, "TNT_Diff_Stack", (x, -300))
+        tint = None
+        if t is not None:
+            t_rgb = _combine_xyz(nodes, links, t[:3], (x + 520, 700))
+            terms = []
+            for n, col_default, sel_default in (
+                (1, (0.003, 0.208, 0.006), (0.0, 0.0, 1.0)),
+                (2, (1.0, 0.0, 0.0), (1.0, 0.0, 0.0)),
+                (3, (0.024, 0.005, 0.267), (0.0, 1.0, 0.0)),
+            ):
+                y = 1100 - 160 * n
+                sel = self._tnt_vec(nodes, links, mdata, f"TNT_Param_0{n}", sel_default, (x + 520, y + 500))
+                dot = _vmath(nodes, links, "DOT_PRODUCT", t_rgb, sel, (x + 760, y))
+                col = self._tnt_vec(nodes, links, mdata, f"TNT_Colour_0{n}", col_default, (x + 520, y))
+                terms.append((dot.outputs["Value"], col))
+            terms.append((t[3], self._tnt_vec(nodes, links, mdata, "TNT_Colour_04", (0.966, 0.908, 0.0), (x + 520, 400))))
+            tint = _weighted_vector_sum(nodes, links, terms, (x + 1000, 900))
+            if s is not None:
+                s_rgb = _combine_xyz(nodes, links, s[:3], (x + 520, 200))
+                sel = self._tnt_vec(nodes, links, mdata, "TNT_Param_Stripe", (1.0, 0.0, 0.0), (x + 520, 60))
+                dot = _vmath(nodes, links, "DOT_PRODUCT", s_rgb, sel, (x + 760, 200))
+                tint = _lerp_color(nodes, links, tint, self._tnt_vec(nodes, links, mdata, "TNT_Stripe_Colour", (0.354, 0.0, 0.018), (x + 1000, 200)),
+                                   dot.outputs["Value"], (x + 1240, 600), "Stripe")
+        base = None
+        if d is not None:
+            skin = self._tnt_vec(nodes, links, mdata, "SkinTone", (0.505, 0.542, 0.828), (x + 1000, -100))
+            lum = _vmath(nodes, links, "DOT_PRODUCT", skin, (0.3, 0.59, 0.11), (x + 1240, -160))
+            desat = _lerp_color(nodes, links, skin, lum.outputs["Value"],
+                                self._tnt_scalar(nodes, mdata, "TNT_Desaturation_Scalar", 0.25, (x + 1000, -300)), (x + 1480, -100), "Skin, desaturated")
+            cloth = _lerp_color(nodes, links, desat, tint if tint is not None else (1.0, 1.0, 1.0), d[3], (x + 1720, 200), "Skin / cloth (Diff_Stack A)")
+            base = _scale_color(nodes, links, cloth, d[0], (x + 1960, 200), "Diff_Stack R")
+            # Specular colour, and the gloss as Phong power
+            spec = _scale_color(nodes, links, self._tnt_vec(nodes, links, mdata, "TNT_Base_Spec", (1.0, 1.0, 1.0), (x + 1240, -500)), d[1], (x + 1480, -500))
+            if tint is not None:
+                ctl = self._tnt_scalar(nodes, mdata, "TNT_Spec_Control", 1.5, (x + 1240, -700))
+                spec = _vmath(nodes, links, "ADD", spec, _scale_color(nodes, links, tint, ctl, (x + 1480, -700)), (x + 1720, -550)).outputs["Vector"]
+            links.new(spec, bsdf.inputs["Specular Tint"])
+            gloss = _math(nodes, links, "POWER", d[2], 0.45, (x + 1240, -900))
+            power = _math(nodes, links, "MULTIPLY", gloss, 100.0, (x + 1480, -900))
+            links.new(_power_to_roughness(nodes, links, power, (x + 1720, -900)), bsdf.inputs["Roughness"])
+        elif tint is not None:
+            base = tint
+        self._tnt_finish(mat, mdata, nodes, links, bsdf, out_node, base, "TNT_Norm_Stack")
+
+    def _build_tint_armour(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """TNT_ARM_MASTER_MAT (armour: human, turian, salarian, krogan), as its pixel shader does it.
+
+        Tint_Map T: each channel weights a colour, tint = T.r Colour_01 + T.g Colour_02 + T.b Colour_03
+        + T.a Colour_04; Stripe_Map S lerps it to TNT_Stripe_Colour by dot(S.rgb, Stripe_Parameter).
+        Diffuse_Stack_Map D: G the diffuse, R the specular mask. Diffuse = 2 tint D.g
+        max(sat(N.V)^1.5, Fresnel_Clamp_Value), which darkens the armour towards its silhouette.
+        Specular = D.r (T . Spec_Parameter_01..04), Phong power = 100 (T . SPwr_Parameter_01..04).
+        Emission = S.a Emissive Emissive Blowout.
+        """
+        x = -1500
+        _, t = self._tnt_tex(nodes, links, mdata, "Tint_Map", (x, 700))
+        _, s = self._tnt_tex(nodes, links, mdata, "Stripe_Map", (x, 200))
+        _, d = self._tnt_tex(nodes, links, mdata, "Diffuse_Stack_Map", (x, -300))
+        tint = None
+        if t is not None:
+            defaults = ((0.038, 0.041, 0.041), (0.096, 0.109, 0.125), (0.02, 0.02, 0.02), (0.114, 0.114, 0.106))
+            terms = [(t[i], self._tnt_vec(nodes, links, mdata, f"TNT_Colour_0{i + 1}", defaults[i], (x + 520, 1100 - 160 * i))) for i in range(4)]
+            tint = _weighted_vector_sum(nodes, links, terms, (x + 760, 900))
+            if s is not None:
+                s_rgb = _combine_xyz(nodes, links, s[:3], (x + 520, 200))
+                sel = self._tnt_vec(nodes, links, mdata, "Stripe_Parameter", (1.0, 0.0, 0.0), (x + 520, 60))
+                dot = _vmath(nodes, links, "DOT_PRODUCT", s_rgb, sel, (x + 760, 200))
+                tint = _lerp_color(nodes, links, tint, self._tnt_vec(nodes, links, mdata, "TNT_Stripe_Colour", (0.354, 0.0, 0.018), (x + 1000, 200)),
+                                   dot.outputs["Value"], (x + 1240, 600), "Stripe")
+            tint = _vmath(nodes, links, "SCALE", tint, 2.0, (x + 1480, 600)).outputs["Vector"]
+        base = None
+        if d is not None:
+            base = _scale_color(nodes, links, tint if tint is not None else (1.0, 1.0, 1.0), d[1], (x + 1720, 600), "Diff_Stack G")
+            if t is not None:
+                spec_w = _weighted_scalar_sum(nodes, links, [
+                    (t[i], self._tnt_scalar(nodes, mdata, f"Spec_Parameter_0{i + 1}", 1.0, (x + 520, -600 - 100 * i))) for i in range(4)
+                ], (x + 760, -600))
+                spec = _math(nodes, links, "MULTIPLY", spec_w, d[0], (x + 1240, -600))
+                # Principled's Specular IOR Level of 0.5 is the plain dielectric: a mask of 1 keeps it
+                links.new(_math(nodes, links, "MULTIPLY", spec, 0.5, (x + 1480, -600), clamp=True), bsdf.inputs["Specular IOR Level"])
+                pw = _weighted_scalar_sum(nodes, links, [
+                    (t[i], self._tnt_scalar(nodes, mdata, f"SPwr_Parameter_0{i + 1}", 0.0, (x + 520, -1000 - 100 * i))) for i in range(4)
+                ], (x + 760, -1000))
+                power = _math(nodes, links, "MULTIPLY", pw, 100.0, (x + 1240, -1000))
+                links.new(_power_to_roughness(nodes, links, power, (x + 1480, -1000)), bsdf.inputs["Roughness"])
+        if s is not None:
+            emis = _named_vec(mdata, "Emissive")
+            if emis is not None and max(emis[1][:3]) > 1e-4:
+                col = _param_rgb(nodes, links, *emis, (x + 1240, -1400))
+                links.new(_scale_color(nodes, links, col, s[3], (x + 1480, -1400), "Stripe A"), bsdf.inputs["Emission Color"])
+                links.new(self._tnt_scalar(nodes, mdata, "Emissive Blowout", 0.0, (x + 1480, -1600)), bsdf.inputs["Emission Strength"])
+        self._tnt_finish(mat, mdata, nodes, links, bsdf, out_node, base, "Normal_Map")
+        if base is not None:
+            # The shader's facing term, on the normal-mapped normal: max(sat(N . V)^1.5, Fresnel_Clamp_Value)
+            n_sock = bsdf.inputs["Normal"].links[0].from_socket if bsdf.inputs["Normal"].is_linked else None
+            geo = nodes.new("ShaderNodeNewGeometry")
+            geo.location = (x + 1240, 1400)
+            ndv = _vmath(nodes, links, "DOT_PRODUCT", n_sock or geo.outputs["Normal"], geo.outputs["Incoming"], (x + 1480, 1400))
+            facing = _math(nodes, links, "POWER", _math(nodes, links, "MAXIMUM", ndv.outputs["Value"], 0.0, (x + 1720, 1400), clamp=True),
+                           1.5, (x + 1960, 1400))
+            facing = _math(nodes, links, "MAXIMUM", facing, self._tnt_scalar(nodes, mdata, "Fresnel_Clamp_Value", 0.2, (x + 1960, 1200)), (x + 2200, 1400))
+            links.new(_scale_color(nodes, links, base, facing, (x + 2200, 600), "Facing term"), bsdf.inputs["Base Color"])
+
+    def _build_tint_vehicle(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """The other TNT_MASTER_MAT, cooked into the Citadel's levels (hover cars), as its pixel shader
+        does it. Tint_Map T: tint = 2 (T.r TNT_Colour_01 + T.g TNT_Colour_02 + T.b TNT_Colour_03);
+        Diffuse_Stack_Map D: diffuse = tint D.g, specular colour = D.r (T.rgb weighting
+        Spec_Parameter_01..03), Phong power = 100 (T.rgb . SPwr_Parameter_01..03). The shader adds
+        a cube-map reflection masked by D.b (VEH_ROV_ALL_Cube_Add_Value) to the diffuse, which is
+        left out."""
+        x = -1500
+        _, t = self._tnt_tex(nodes, links, mdata, "Tint_Map", (x, 700))
+        _, d = self._tnt_tex(nodes, links, mdata, "Diffuse_Stack_Map", (x, -300))
+        tint = None
+        if t is not None:
+            defaults = ((0.038, 0.041, 0.041), (0.096, 0.109, 0.125), (0.02, 0.02, 0.02))
+            terms = [(t[i], self._tnt_vec(nodes, links, mdata, f"TNT_Colour_0{i + 1}", defaults[i], (x + 520, 1100 - 160 * i))) for i in range(3)]
+            tint = _vmath(nodes, links, "SCALE", _weighted_vector_sum(nodes, links, terms, (x + 760, 900)), 2.0, (x + 1000, 900)).outputs["Vector"]
+        base = tint
+        if d is not None:
+            base = _scale_color(nodes, links, tint if tint is not None else (1.0, 1.0, 1.0), d[1], (x + 1240, 600), "Diff_Stack G")
+            if t is not None:
+                spec = _weighted_vector_sum(nodes, links, [
+                    (t[i], self._tnt_vec(nodes, links, mdata, f"Spec_Parameter_0{i + 1}", (0.0, 0.0, 0.0), (x + 520, -600 - 160 * i))) for i in range(3)
+                ], (x + 760, -600))
+                links.new(_scale_color(nodes, links, spec, d[0], (x + 1000, -600), "Diff_Stack R"), bsdf.inputs["Specular Tint"])
+                pw = _weighted_scalar_sum(nodes, links, [
+                    (t[i], self._tnt_scalar(nodes, mdata, f"SPwr_Parameter_0{i + 1}", 0.0, (x + 520, -1100 - 100 * i))) for i in range(3)
+                ], (x + 760, -1100))
+                power = _math(nodes, links, "MULTIPLY", pw, 100.0, (x + 1000, -1100))
+                links.new(_power_to_roughness(nodes, links, power, (x + 1240, -1100)), bsdf.inputs["Roughness"])
+        self._tnt_finish(mat, mdata, nodes, links, bsdf, out_node, base, "Normal_Map")
 
     def _build_snow_pile(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
         s_tile = _get_scalar_ci(mdata, "Snow_Diff_Tile", default=1.0) or 1.0
@@ -1880,6 +2153,11 @@ class MaterialBuilder:
             self._build_flat(mat, mdata, flat_material_kind(mdata), nodes, links, bsdf, out_node)
         elif root in ("multiplayer_master_mat", "mp_tnt_master_mat"):
             self._build_multiplayer_master(mat, mdata, nodes, links, bsdf, out_node)
+        elif tint_master_kind(mdata) is not None:
+            kind = tint_master_kind(mdata)
+            {"clothes": self._build_tint_clothes, "armour": self._build_tint_armour, "vehicle": self._build_tint_vehicle}[kind](
+                mat, mdata, nodes, links, bsdf, out_node)
+            mat["me3_material_family"] = f"tint_{kind}"
         elif root in ("snow_pile_01_mm", "snow_pile_bg_01_mm"):
             self._build_snow_pile(mat, mdata, nodes, links, bsdf, out_node)
         else:

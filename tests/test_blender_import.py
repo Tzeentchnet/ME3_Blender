@@ -255,6 +255,29 @@ def run_blender_tests() -> None:
     assert em.type == "MIX" and em.inputs["A"].links[0].from_node.type == "MAP_RANGE", "emissive mask should be thresholded alpha"
     print(f"[PASS] Character materials: {sorted(fams.values())}, face SSS, packed alpha, masked emissive")
 
+    # 3c. Tint masters: clothes, armour and the Citadel's hover-car copy of TNT_MASTER_MAT, each
+    # with its tint colours as parameter nodes (graphs checked against the shaders by bake in
+    # E:\tests\ME3_Blender_20261210_tnt\check_tnt_bake.py)
+    find_param = _sub("blender_import.material_builder").find_param_node
+    tints = {}
+    for pkg_name, mname, fam, params in (
+        ("BIOG_HMF_ARM_CTH_R", "HMF_ARM_CTHb_MAT_2a", "tint_clothes", ("TNT_Colour_01", "TNT_Param_01", "SkinTone", "TNT_Desaturation_Scalar")),
+        ("BIOG_HMF_ARM_HVY_R", "HMF_ARM_HVYa_MAT_1a", "tint_armour", ("TNT_Colour_04", "Stripe_Parameter", "SPwr_Parameter_04", "Fresnel_Clamp_Value")),
+        ("BioA_CitHub_Persidium_BankP2", "HoverCar01_MAT", "tint_vehicle", ("TNT_Colour_02", "Spec_Parameter_03", "SPwr_Parameter_01")),
+    ):
+        tp = resolver.get_package(pkg_name)
+        m = mat_builder.get_or_create_material(tp, next(e for e in tp.exports if e.object_name == mname and "MaterialInstance" in e.class_name))
+        assert m.get("me3_material_family") == fam, (mname, m.get("me3_material_family"))
+        missing = [p for p in params if find_param(m.node_tree, p) is None]
+        assert not missing, (mname, missing)
+        b = m.node_tree.nodes["Principled BSDF"]
+        assert b.inputs["Base Color"].is_linked and b.inputs["Roughness"].is_linked and b.inputs["Normal"].is_linked, mname
+        tints[fam] = m
+    hvy = tints["tint_armour"]
+    assert hvy.node_tree.nodes["Principled BSDF"].inputs["Base Color"].links[0].from_node.label == "Facing term"
+    assert abs(find_param(hvy.node_tree, "TNT_Colour_01").outputs[0].default_value[0] - 0.289) < 1e-3
+    print(f"[PASS] Tint masters: {sorted(tints)}, colours as parameter nodes, the armour's facing term")
+
     # 4. Test SkeletalMesh + AnimSequence (Blender 5.2 Layered Action)
     asari = resolver.get_package("Asari_Adept_MP")
     sk_exp = asari.find_exports_by_class("SkeletalMesh")[0]

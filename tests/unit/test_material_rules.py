@@ -25,6 +25,7 @@ from me3_io.material import (
     parse_material,
     generic_tint_param,
     pick_generic_tint,
+    tint_master_kind,
     volumetric_kind,
 )
 from me3_io.package import ME3Package
@@ -141,6 +142,24 @@ def test_ld_hardsurfaces_family():
     assert is_ld_hardsurfaces(orphan)
     assert not is_ld_hardsurfaces(_mat("", vectors=("Mat_Tint_White",)))
     assert not is_ld_hardsurfaces(_mat("ME3_OPAQUE_MM"))
+
+
+@pytest.mark.parametrize(
+    "mat, kind",
+    [
+        # BIOG_Humanoid_MASTER_MTR_R's TNT_MASTER_MAT: clothes
+        (_mat("TNT_MASTER_MAT", ["TNT_Norm_Stack", "TNT_Diff_Stack", "TNT_Stripe", "TNT_Tint_Stack", "GBL_ARM_ALL_Norm"]), "clothes"),
+        (_mat("TNT_ARM_MASTER_MAT", ["Normal_Map", "Tint_Map", "Diffuse_Stack_Map", "Stripe_Map", "GBL_ARM_ALL_NormHQ"]), "armour"),
+        # The Citadel's own TNT_MASTER_MAT (hover cars): no stripe
+        (_mat("TNT_MASTER_MAT", ["Normal_Map", "Tint_Map", "Diffuse_Stack_Map", "GBL_ARM_ALL_Black"]), "vehicle"),
+        # The multiplayer master has its own builder; other masters and a bare TNT master are not tint masters
+        (_mat("MP_TNT_MASTER_MAT", ["Tint_Map", "Diffuse_Stack_Map"]), None),
+        (_mat("MultiPlayer_MASTER_MAT", ["Tint_Map", "Diffuse_Stack_Map", "Stripe_Map"]), None),
+        (_mat("TNT_MASTER_MAT", ["GBL_ARM_ALL_Norm", "GBL_ARM_ALL_White"]), None),
+    ],
+)
+def test_tint_master_kind(mat, kind):
+    assert tint_master_kind(mat) == kind
 
 
 def test_frame_window():

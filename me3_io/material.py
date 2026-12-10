@@ -160,6 +160,26 @@ def character_family(mdata: MaterialData) -> Optional[str]:
     return None
 
 
+def tint_master_kind(mdata: MaterialData) -> Optional[str]:
+    """Which tint master graph a material uses: 'clothes', 'armour' or 'vehicle', else None.
+
+    The armour tint masters are told apart by their texture parameters, since two different
+    graphs are cooked as TNT_MASTER_MAT: BIOG_Humanoid_MASTER_MTR_R's (clothes: TNT_Tint_Stack,
+    TNT_Diff_Stack, TNT_Stripe, TNT_Norm_Stack) and the one in the Citadel's levels (hover cars:
+    Tint_Map, Diffuse_Stack_Map and a cube map, no stripe). TNT_ARM_MASTER_MAT has Tint_Map,
+    Diffuse_Stack_Map and Stripe_Map. MP_TNT_MASTER_MAT is the multiplayer master, built apart.
+    """
+    root = mdata.root_material.lower()
+    if not root.startswith("tnt_"):
+        return None
+    tex = {k.lower() for k in mdata.all_textures}
+    if {"tnt_tint_stack", "tnt_diff_stack"} <= tex:
+        return "clothes"
+    if {"tint_map", "diffuse_stack_map"} <= tex:
+        return "armour" if "stripe_map" in tex else "vehicle"
+    return None
+
+
 def mean_strand_highlight(exponent: float) -> float:
     """View-averaged weight of a hair highlight pow(sin t, exponent): the mean of sin(t)**e over
     all directions, 1 for e = 0 and about sqrt(pi / (2 e)) for large e. The hair masters add
