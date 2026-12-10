@@ -9,7 +9,12 @@ authored cutscenes are imported from an external tool and baked to world space:
 * each camera rides a "boom" group (Cam0Boom) whose AnimControl plays sequences of the
   one-bone Camera_World AnimSet; that bone's track is the camera's world transform. The
   camera group itself (Cam0Camera) carries the FOVAngle track;
-* the director group's CutTrack says which camera group is live from when.
+* cutscenes made in the editor key the camera group itself with an InterpTrackMove, in world
+  space, on top of the camera actor's own placement or on top of the SeqAct_Interp's Anchor
+  actor (MoveCamera); a cut to the player's group hands the view back to the game;
+* the director group's CutTrack says which camera group is live from when;
+* a character's group may carry a BioEvtSysTrackLighting: the light rig that lights it, per shot
+  (light_rig.py).
 
 Everything here is Blender-independent; blender_import/cutscene_builder.py builds the scene.
 """
@@ -20,6 +25,8 @@ import math
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Sequence, Tuple, Union
 
+from .level import compose_ue3_matrix, mul_ue3_row_matrices
+from .light_rig import LightingKey, parse_lighting_keys
 from .package import ExportEntry, ME3Package
 from .properties import PropertyCollection, parse_export_properties
 
@@ -178,7 +185,9 @@ class InterpTrack:
     # InterpTrackMove
     pos_curve: InterpCurve = field(default_factory=InterpCurve)
     euler_curve: InterpCurve = field(default_factory=InterpCurve)
-    move_frame: str = "IMF_World"
+    move_frame: str = "IMF_World"  # or IMF_RelativeToInitial, IMF_AnchorObject (ME3)
+    rot_mode: str = "IMR_Keyframed"  # IMR_LookAtGroup: aim at look_at_group instead of EulerTrack
+    look_at_group: str = ""
     # InterpTrackFloatProp / InterpTrackFade / material params
     property_name: str = ""
     float_curve: InterpCurve = field(default_factory=InterpCurve)
@@ -186,6 +195,8 @@ class InterpTrack:
     vector_curve: InterpCurve = field(default_factory=InterpCurve)
     # InterpTrackDirector
     cuts: List[CutKey] = field(default_factory=list)
+    # BioEvtSysTrackLighting
+    lighting_keys: List[LightingKey] = field(default_factory=list)
 
     @property
     def is_anim_control(self) -> bool:
@@ -285,6 +296,11 @@ class InterpGroup:
     def move_track(self) -> Optional[InterpTrack]:
         return self.track(lambda t: t.is_move)
 
+    @property
+    def lighting_track(self) -> Optional[InterpTrack]:
+        """The BioEvtSysTrackLighting that lights the group's actor (see light_rig)."""
+        return self.track(lambda t: bool(t.lighting_keys))
+
     def float_prop(self, name: str) -> Optional[InterpTrack]:
         low = name.lower()
         return self.track(lambda t: t.property_name.lower() == low and bool(t.float_curve))
@@ -299,7 +315,8 @@ class CameraRig:
     """A camera the director cuts to.
 
     kind "anim": the transform comes from `anim_group`'s AnimControl (a Camera_World boom).
-    kind "move": the camera group has only an InterpTrackMove (not built yet).
+    kind "move": the camera group's own InterpTrackMove keys the camera (resolve_move_camera).
+    kind "player": a cut to the player's group, which hands the view back to the game's camera.
     """
 
     name: str
@@ -321,6 +338,8 @@ class Cutscene:
     seq_act_uindex: int
     length: float
     groups: List[InterpGroup] = field(default_factory=list)
+    # The SeqAct_Interp's Anchor link: what IMF_AnchorObject Move tracks are keyed relative to
+    anchor: GroupBinding = field(default_factory=GroupBinding)
 
     def group(self, name: str) -> Optional[InterpGroup]:
         low = name.lower()
@@ -341,6 +360,15 @@ class Cutscene:
                 out.extend(t.cuts)
         return sorted(out, key=lambda c: c.time)
 
+    def is_gameplay_cut(self, cut: CutKey) -> bool:
+        """True for a cut that hands the view back to the game's own camera: to the player's group
+        (found by the Player tag), or to the director's own group (DirGroup, UE3's default name,
+        which cooking leaves out)."""
+        g = self.group(cut.target_group)
+        if g is None:
+            return cut.target_group.lower() in ("dirgroup", "player")
+        return g.is_director or g.binding.player or g.find_actor.lower() == "player"
+
     def camera_rigs(self) -> List[CameraRig]:
         """One rig per camera group the director cuts to, in order of first use."""
         rigs: List[CameraRig] = []
@@ -352,6 +380,9 @@ class Cutscene:
             seen.add(key)
             cam = self.group(cut.target_group)
             if cam is None:
+                continue
+            if cam.binding.player or cam.find_actor.lower() == "player":
+                rigs.append(CameraRig(cam.name, cam, "player"))
                 continue
             anim_group = cam if cam.anim_track is not None else self._boom_for(cam)
             fov = cam.float_prop("FOVAngle") or (anim_group.float_prop("FOVAngle") if anim_group else None)
@@ -442,6 +473,9 @@ def parse_track(pkg: ME3Package, exp: ExportEntry) -> InterpTrack:
         tr.pos_curve = parse_curve(props.get("PosTrack"), vector=True)
         tr.euler_curve = parse_curve(props.get("EulerTrack"), vector=True)
         tr.move_frame = str(props.get("MoveFrame", "IMF_World"))
+        tr.rot_mode = str(props.get("RotMode", "IMR_Keyframed"))
+        look = props.get("LookAtGroupName")
+        tr.look_at_group = str(look) if look is not None and str(look) != "None" else ""
     if "PropertyName" in props:
         tr.property_name = str(props.get("PropertyName"))
     if "ParamName" in props and not tr.property_name:
@@ -450,6 +484,8 @@ def parse_track(pkg: ME3Package, exp: ExportEntry) -> InterpTrack:
         tr.float_curve = parse_curve(props.get("FloatTrack"))
     if "VectorTrack" in props:
         tr.vector_curve = parse_curve(props.get("VectorTrack"), vector=True)
+    if "m_aLightingKeys" in props:
+        tr.lighting_keys = parse_lighting_keys(props)
     if exp.class_name == "InterpTrackFade" and not tr.property_name:
         tr.property_name = "Fade"
     for c in props.get("CutTrack", []) or []:
@@ -565,16 +601,47 @@ def _seq_act_links(pkg: ME3Package) -> Dict[int, Tuple[int, Dict[str, List[int]]
 
 
 def _cutscene_names(pkg: ME3Package, datas: Sequence[ExportEntry]) -> Dict[int, str]:
-    """Name each InterpData after its Kismet sequence (ANIMCUTSCENE_proear_trial_reapers); repeats get the
-    InterpData's own name appended."""
-    base: Dict[int, str] = {}
+    """Name each InterpData after its Kismet sequence (ANIMCUTSCENE_proear_trial_reapers).
+
+    Repeats get the InterpData's own name appended (Seq_Anderson_Finds_Corpse.InterpData_3), then
+    their outers' names prepended until the names differ: two prefabs can each hold a
+    PrefabSequence_5.InterpData_0 (AlliDropShip_Full.PrefabSequence_5.InterpData_0). Same full
+    paths are told apart by export index (#701).
+    """
+    paths: Dict[int, List[str]] = {}  # innermost first: InterpData, its sequence, the sequence's outers
     for d in datas:
-        outer = pkg.get_export(d.outer_index) if d.outer_index > 0 else None
-        base[d.uindex] = _obj_name(outer) if outer is not None else _obj_name(d)
-    counts: Dict[str, int] = {}
-    for n in base.values():
-        counts[n] = counts.get(n, 0) + 1
-    return {u: (n if counts[n] == 1 else f"{n}.{_obj_name(pkg.get_export(u))}") for u, n in base.items()}
+        path, e, seen = [], d, set()
+        while e is not None and e.uindex not in seen:
+            seen.add(e.uindex)
+            path.append(_obj_name(e))
+            e = pkg.get_export(e.outer_index) if e.outer_index > 0 else None
+        paths[d.uindex] = path
+
+    def named(u: int, depth: int) -> str:
+        p = paths[u]
+        if depth == 0:
+            return p[1] if len(p) > 1 else p[0]
+        return ".".join(reversed(p[: depth + 1]))
+
+    names = {u: named(u, 0) for u in paths}
+    depth = 0
+    while True:
+        counts: Dict[str, int] = {}
+        for n in names.values():
+            counts[n] = counts.get(n, 0) + 1
+        dupes = [u for u, n in names.items() if counts[n] > 1]
+        if not dupes:
+            return names
+        depth += 1
+        grown = False
+        for u in dupes:
+            if depth < len(paths[u]):
+                names[u] = named(u, depth)
+                grown = True
+        if not grown:
+            for u in dupes:
+                names[u] = f"{names[u]}#{u}"
+            return names
 
 
 def parse_cutscene(pkg: ME3Package, interp_data: Union[int, ExportEntry], _links=None, _names=None) -> Cutscene:
@@ -583,7 +650,7 @@ def parse_cutscene(pkg: ME3Package, interp_data: Union[int, ExportEntry], _links
         raise ValueError(f"{interp_data} is not an InterpData export of {pkg.name}")
     props, _ = parse_export_properties(pkg, exp)
     links = _links if _links is not None else _seq_act_links(pkg)
-    names = _names if _names is not None else _cutscene_names(pkg, [exp])
+    names = _names if _names is not None else _cutscene_names(pkg, pkg.find_exports_by_class("InterpData"))
     seq_act, var_links = links.get(exp.uindex, (0, {}))
     set_sources = _set_object_sources(pkg) if var_links else {}
     cs = Cutscene(
@@ -600,7 +667,201 @@ def parse_cutscene(pkg: ME3Package, interp_data: Union[int, ExportEntry], _links
         if grp.name.lower() in var_links:
             grp.binding = _variable_binding(pkg, var_links[grp.name.lower()], set_sources)
         cs.groups.append(grp)
+    if "anchor" in var_links and cs.group("anchor") is None:
+        cs.anchor = _variable_binding(pkg, var_links["anchor"], set_sources)
     return cs
+
+
+# ---------------------------------------------------------------------------
+# Actors and Move-track cameras
+# ---------------------------------------------------------------------------
+
+UE3_DEG = 65536.0 / 360.0  # FRotator units per degree
+
+Placement = Tuple[Tuple[float, float, float], Tuple[float, float, float], float, Tuple[float, float, float]]
+
+
+def actor_placement(pkg: ME3Package, actor_uid: int) -> Placement:
+    """(Location, Rotation, DrawScale, DrawScale3D) of an actor export, with UE3's defaults."""
+    loc, rot, ds, ds3 = (0.0, 0.0, 0.0), (0, 0, 0), 1.0, (1.0, 1.0, 1.0)
+    exp = pkg.get_export(actor_uid) if actor_uid > 0 else None
+    if exp is None:
+        return loc, rot, ds, ds3
+    props, _ = parse_export_properties(pkg, exp)
+    for it in props.items:
+        low = it.name.lower()
+        if low == "location" and isinstance(it.value, tuple) and len(it.value) == 3:
+            loc = it.value
+        elif low == "rotation" and isinstance(it.value, tuple) and len(it.value) == 3:
+            rot = it.value
+        elif low == "drawscale" and isinstance(it.value, (int, float)):
+            ds = float(it.value)
+        elif low == "drawscale3d" and isinstance(it.value, tuple) and len(it.value) == 3:
+            ds3 = it.value
+    return loc, rot, ds, ds3
+
+
+def find_tagged_actor(pkg: ME3Package, tag: str) -> int:
+    """The first actor in one of the package's levels whose Tag is `tag` (case-insensitive), or 0.
+
+    Groups that name their actor in m_nmSFXFindActor (or a BioSeqVar_ObjectFindByTag) are bound
+    this way at runtime; the actor is often in another package of the map."""
+    want = tag.strip().lower()
+    if not want:
+        return 0
+    levels = {e.uindex for e in pkg.find_exports_by_class("Level")}
+    for exp in pkg.exports:
+        if exp.outer_index not in levels:
+            continue
+        try:
+            props, _ = parse_export_properties(pkg, exp)
+        except Exception:
+            continue
+        t = props.get("Tag")
+        if t is not None and str(t).lower() == want:
+            return exp.uindex
+    return 0
+
+
+def group_actor(pkg: ME3Package, group: InterpGroup) -> int:
+    """Export uindex of the actor `group` drives, found in `pkg`, or 0."""
+    for uid in group.binding.actors:
+        if uid > 0:
+            return uid
+    for tag in ([group.find_actor] if group.find_actor else []) + group.binding.tags:
+        uid = find_tagged_actor(pkg, tag)
+        if uid:
+            return uid
+    return 0
+
+
+def _actor_fov(pkg: ME3Package, actor_uid: int) -> Optional[float]:
+    exp = pkg.get_export(actor_uid) if actor_uid > 0 else None
+    if exp is None:
+        return None
+    props, _ = parse_export_properties(pkg, exp)
+    v = props.get("FOVAngle")
+    # Some camera actors store 0 (their cutscene's FOVAngle track sets the real value)
+    return float(v) if isinstance(v, (int, float)) and v > 0.0 else None
+
+
+def look_at_rotator(eye: Sequence[float], target: Sequence[float]) -> Tuple[float, float, float]:
+    """FVector::Rotation of target - eye: the (pitch, yaw, 0) rotator, in UE3 units, that looks at it."""
+    dx, dy, dz = (target[0] - eye[0]), (target[1] - eye[1]), (target[2] - eye[2])
+    yaw = math.degrees(math.atan2(dy, dx))
+    pitch = math.degrees(math.atan2(dz, math.hypot(dx, dy)))
+    return (pitch * UE3_DEG, yaw * UE3_DEG, 0.0)
+
+
+def _move_matrix(track: InterpTrack, t: float, base: Optional[Tuple[float, ...]]) -> Tuple[float, ...]:
+    """The actor's UE3 matrix at `t` from its Move track: the key's location and rotation, on top of
+    `base` (the initial placement or the anchor) unless the track is in world space."""
+    pos = track.pos_curve.eval(t, (0.0, 0.0, 0.0)) if track.pos_curve else (0.0, 0.0, 0.0)
+    eul = track.euler_curve.eval(t, (0.0, 0.0, 0.0)) if track.euler_curve else (0.0, 0.0, 0.0)
+    m = compose_ue3_matrix(tuple(pos), euler_to_rotator(tuple(eul)))
+    return mul_ue3_row_matrices(m, base) if base is not None else m
+
+
+def _move_base(pkg: ME3Package, cs: Cutscene, group: InterpGroup, track: InterpTrack) -> Tuple[Optional[Tuple[float, ...]], str, str]:
+    """What `track`'s keys sit on: (UE3 matrix or None for world space, its actor's name, why it is
+    unknown or "")."""
+    if track.move_frame == "IMF_RelativeToInitial":
+        uid = group_actor(pkg, group)
+        if not uid:
+            tag = group.find_actor or (group.binding.tags[0] if group.binding.tags else "")
+            return None, "", (f"keyed relative to actor '{tag}', not in this package" if tag
+                              else "keyed relative to an actor the cutscene is given at runtime")
+        loc, rot, _, _ = actor_placement(pkg, uid)
+        return compose_ue3_matrix(loc, rot), _obj_name(pkg.get_export(uid)), ""
+    if track.move_frame == "IMF_AnchorObject":
+        a = cs.anchor
+        if a.player:
+            return None, "", "keyed relative to the player"
+        uid = next((u for u in a.actors if u > 0), 0)
+        if not uid:
+            for tag in a.tags:
+                uid = find_tagged_actor(pkg, tag)
+                if uid:
+                    break
+        if not uid:
+            return None, "", "keyed relative to an Anchor actor not in this package"
+        loc, rot, _, _ = actor_placement(pkg, uid)
+        return compose_ue3_matrix(loc, rot), _obj_name(pkg.get_export(uid)), ""
+    return None, "", ""
+
+
+def group_location_fn(pkg: ME3Package, cs: Cutscene, group: InterpGroup) -> Optional[Callable[[float], Tuple[float, float, float]]]:
+    """t -> UE3 world location of `group`'s actor (its Move track, else where the actor stands), or None."""
+    track = group.move_track
+    if track is not None and (track.pos_curve or track.euler_curve):
+        base, _, why = _move_base(pkg, cs, group, track)
+        if why:
+            return None
+
+        def located(t: float) -> Tuple[float, float, float]:
+            m = _move_matrix(track, t, base)
+            return (m[12], m[13], m[14])
+        return located
+    uid = group_actor(pkg, group)
+    if not uid:
+        return None
+    loc = tuple(actor_placement(pkg, uid)[0])
+    return lambda t: loc  # type: ignore[return-value]
+
+
+@dataclass(slots=True)
+class MoveCamera:
+    """A camera keyed with its own InterpTrackMove, ready to evaluate.
+
+    The keys are the camera actor's location and rotation: in world space (IMF_World), on top of
+    the actor's own placement (IMF_RelativeToInitial) or on top of the SeqAct_Interp's Anchor actor
+    (IMF_AnchorObject). A UE3 camera looks down its +X with +Z up. With IMR_LookAtGroup the camera
+    aims at another group's actor instead of following its EulerTrack.
+    """
+
+    rig: CameraRig
+    track: InterpTrack
+    base: Optional[Tuple[float, ...]] = None  # UE3 matrix the keys sit on; None: world space
+    base_name: str = ""  # the actor the keys sit on
+    default_fov: float = DEFAULT_FOV  # the camera actor's FOVAngle, used without an FOVAngle track
+    look_at: Optional[Callable[[float], Tuple[float, float, float]]] = None
+    look_at_missing: str = ""  # an IMR_LookAtGroup target that couldn't be placed (EulerTrack used)
+
+    def fov_at(self, t: float) -> float:
+        if self.rig.fov_track is None:
+            return self.default_fov
+        return float(self.rig.fov_track.float_curve.eval(t, self.default_fov))  # type: ignore[arg-type]
+
+    def matrix_at(self, t: float) -> Tuple[float, ...]:
+        """The camera actor's UE3 world matrix (row-major, no scale) at `t`."""
+        m = _move_matrix(self.track, t, self.base)
+        if self.look_at is not None:
+            eye = (m[12], m[13], m[14])
+            m = compose_ue3_matrix(eye, look_at_rotator(eye, self.look_at(t)))
+        return m
+
+
+def resolve_move_camera(pkg: ME3Package, cs: Cutscene, rig: CameraRig) -> Tuple[Optional[MoveCamera], str]:
+    """(MoveCamera, "") for a "move" rig, or (None, why it can't be placed)."""
+    group = rig.camera_group
+    track = group.move_track
+    if rig.kind != "move" or track is None:
+        return None, "not a Move-track camera"
+    base, base_name, why = _move_base(pkg, cs, group, track)
+    if why:
+        return None, why
+    cam = MoveCamera(rig, track, base, base_name)
+    uid = group_actor(pkg, group)
+    fov = _actor_fov(pkg, uid) if uid else None
+    if fov is not None:
+        cam.default_fov = fov
+    if track.rot_mode == "IMR_LookAtGroup" and track.look_at_group:
+        target = cs.group(track.look_at_group)
+        fn = group_location_fn(pkg, cs, target) if target is not None and target is not group else None
+        if fn is None:
+            cam.look_at_missing = track.look_at_group
+        cam.look_at = fn
+    return cam, ""
 
 
 def parse_cutscenes(pkg: ME3Package) -> List[Cutscene]:
@@ -620,7 +881,7 @@ def list_cutscenes(pkg: ME3Package) -> List[CutsceneInfo]:
                 interp_uindex=cs.interp_uindex,
                 length=cs.length,
                 groups=len(cs.groups),
-                cameras=sum(1 for r in cs.camera_rigs() if r.kind == "anim"),
+                cameras=sum(1 for r in cs.camera_rigs() if r.kind != "player"),
                 cuts=len(cs.cuts),
             )
         )

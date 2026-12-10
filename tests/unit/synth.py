@@ -153,8 +153,8 @@ class Props:
         self.buf += self._tag(name, "IntProperty", 4, index) + struct.pack("<i", v)
         return self
 
-    def float(self, name: str, v: float) -> "Props":
-        self.buf += self._tag(name, "FloatProperty", 4) + struct.pack("<f", v)
+    def float(self, name: str, v: float, index: int = 0) -> "Props":
+        self.buf += self._tag(name, "FloatProperty", 4, index) + struct.pack("<f", v)
         return self
 
     def bool(self, name: str, v: bool) -> "Props":

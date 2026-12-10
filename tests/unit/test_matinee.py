@@ -7,13 +7,17 @@ import pytest
 from me3_io.matinee import (
     AnimKey,
     CurvePoint,
+    CutKey,
     InterpCurve,
     InterpTrack,
     euler_to_rotator,
     find_cutscene,
+    find_tagged_actor,
     list_cutscenes,
+    look_at_rotator,
     parse_cutscene,
     parse_cutscenes,
+    resolve_move_camera,
     source_frame,
 )
 from me3_io.package import ME3Package
@@ -112,7 +116,8 @@ def test_list_and_find(pkg):
     infos = list_cutscenes(pkg)
     assert len(infos) == 1
     info = infos[0]
-    assert (info.name, info.interp_uindex, info.length, info.groups, info.cameras, info.cuts) == ("ANIMCUTSCENE_test", 2, 10.0, 5, 1, 3)
+    # Two cameras: the boom camera and the Move-track one
+    assert (info.name, info.interp_uindex, info.length, info.groups, info.cameras, info.cuts) == ("ANIMCUTSCENE_test", 2, 10.0, 5, 2, 3)
     assert find_cutscene(infos, "")[0] is info  # the only one with a camera
     assert find_cutscene(infos, "animcutscene_TEST")[0] is info
     assert find_cutscene(infos, "_te")[0] is info
@@ -261,6 +266,162 @@ def test_set_object_bindings_and_actor_groups(actors_pkg):
     # Booms (camera rigs), unbound groups and groups without AnimControl keys are left out;
     # plot variants on one actor are all listed, in group order
     assert [g.name for g in cs.actor_groups()] == ["HMM_PC_", "Prop_", "AltA", "AltB"]
+
+
+@pytest.fixture(scope="module")
+def move_pkg():
+    """Cameras keyed with their own Move track, one per MoveFrame: world (bound to a camera actor
+    with its own FOV), relative to the camera actor found by tag in the level, relative to the
+    SeqAct_Interp's Anchor actor, aimed at another group (IMR_LookAtGroup), relative to an actor
+    the cutscene only gets at runtime, and a cut back to the player."""
+    b = PccBuilder()
+    cls = {n: b.add_import("Engine", "Class", n) for n in (
+        "Sequence", "InterpData", "InterpGroup", "InterpGroupDirector", "InterpTrackDirector", "InterpTrackMove",
+        "SeqAct_Interp", "SeqVar_Object", "Level", "CameraActor", "TargetPoint",
+    )}
+    net = struct.pack("<i", 0)
+
+    def export(cls_name, name, props, outer=0, number=0):
+        return b.add_export(cls[cls_name], name, data=net + props, outer=outer, number=number)
+
+    def link(desc, *uids):
+        return Props(b).str("LinkDesc", desc).array("LinkedVariables", len(uids), _objs(*uids)).end()
+
+    def vec(x, y, z):
+        return struct.pack("<3f", x, y, z)
+
+    def move(pos, eul, frame=None, look_at=None):
+        p = Props(b).struct("PosTrack", "InterpCurveVector", _curve(b, *(_point(b, t, v) for t, v in pos)))
+        p.struct("EulerTrack", "InterpCurveVector", _curve(b, *(_point(b, t, v) for t, v in eul)))
+        if frame:
+            p.enum("MoveFrame", "EInterpTrackMoveFrame", frame)
+        if look_at:
+            p.enum("RotMode", "EInterpTrackMoveRotMode", "IMR_LookAtGroup").name("LookAtGroupName", look_at)
+        return p.end()
+
+    SEQ, DATA, DIRG = 1, 2, 3
+    names = ["CamW", "CamR", "CamA", "CamL", "Target", "CamU", "Player"]
+    G0 = 4  # groups 4..10 in `names` order
+    T_CUT = 11
+    T0 = 12  # Move tracks 12..18, one per group
+    ACT, VAR_W, VAR_A, LEVEL, CAM_W, CAM_R, POINT = range(19, 26)
+
+    assert export("Sequence", "Main_Sequence", Props(b).end()) == SEQ
+    groups = [DIRG] + [G0 + i for i in range(len(names))]
+    export("InterpData", "InterpData", Props(b).array("InterpGroups", len(groups), _objs(*groups))
+           .float("InterpLength", 4.0).end(), outer=SEQ)
+    export("InterpGroupDirector", "InterpGroupDirector", Props(b).array("InterpTracks", 1, _objs(T_CUT)).end(), outer=DATA)
+    for i, n in enumerate(names):
+        p = Props(b).array("InterpTracks", 1, _objs(T0 + i)).name("GroupName", n)
+        if n == "CamR":
+            p.name("m_nmSFXFindActor", "cam_r")
+        elif n == "Player":
+            p.name("m_nmSFXFindActor", "Player")
+        export("InterpGroup", "InterpGroup", p.end(), outer=DATA, number=i + 1)
+    cuts = [Props(b).name("TargetCamGroup", n).float("Time", float(i)).end() for i, n in enumerate(("CamW", "CamR", "CamA", "CamL", "CamU", "Player"))]
+    export("InterpTrackDirector", "Director", Props(b).array("CutTrack", len(cuts), b"".join(cuts)).end(), outer=DIRG)
+    tracks = [
+        move([(0.0, (100.0, 200.0, 300.0)), (2.0, (300.0, 200.0, 300.0))], [(0.0, (0.0, 0.0, 90.0))]),  # CamW, world
+        move([(0.0, (0.0, 0.0, 0.0)), (2.0, (100.0, 0.0, 0.0))], [(0.0, (0.0, 0.0, 0.0))], "IMF_RelativeToInitial"),
+        move([(0.0, (100.0, 0.0, 0.0))], [(0.0, (0.0, 0.0, 0.0))], "IMF_AnchorObject"),
+        move([(0.0, (0.0, 0.0, 0.0))], [(0.0, (0.0, 0.0, 0.0))], look_at="Target"),
+        move([(0.0, (0.0, 0.0, 0.0)), (4.0, (0.0, 400.0, 0.0))], [(0.0, (0.0, 0.0, 0.0))]),  # Target walks along +Y
+        move([(0.0, (0.0, 0.0, 0.0))], [(0.0, (0.0, 0.0, 0.0))], "IMF_RelativeToInitial"),  # CamU: nothing bound
+        move([(0.0, (0.0, 0.0, 0.0))], [(0.0, (0.0, 0.0, 0.0))]),
+    ]
+    for i, t in enumerate(tracks):
+        export("InterpTrackMove", "InterpTrackMove", t, outer=G0 + i)
+    links = [link("Data", DATA), link("CamW", VAR_W), link("Anchor", VAR_A)]
+    assert export("SeqAct_Interp", "SeqAct_Interp", Props(b).array("VariableLinks", len(links), b"".join(links)).end(), outer=SEQ) == ACT
+    export("SeqVar_Object", "SeqVar_Object", Props(b).object("ObjValue", CAM_W).end(), outer=SEQ)
+    export("SeqVar_Object", "SeqVar_Object", Props(b).object("ObjValue", POINT).end(), outer=SEQ, number=2)
+    assert export("Level", "PersistentLevel", Props(b).end()) == LEVEL
+    export("CameraActor", "CameraActor", Props(b).float("FOVAngle", 60.0).end(), outer=LEVEL)
+    export("CameraActor", "CameraActor", Props(b).name("Tag", "cam_r").struct("Location", "Vector", vec(1000.0, 0.0, 0.0))
+           .struct("Rotation", "Rotator", struct.pack("<3i", 0, 16384, 0)).end(), outer=LEVEL, number=2)
+    assert export("TargetPoint", "TargetPoint", Props(b).struct("Location", "Vector", vec(0.0, 500.0, 0.0))
+                  .struct("Rotation", "Rotator", struct.pack("<3i", 0, 32768, 0)).end(), outer=LEVEL) == POINT
+    return ME3Package("Move.pcc", raw_bytes=b.build())
+
+
+def _fwd_loc(m):
+    """(forward = the matrix's X row, location) of a UE3 row-major matrix, rounded."""
+    return tuple(round(v, 4) + 0.0 for v in m[0:3]), tuple(round(v, 3) + 0.0 for v in m[12:15])
+
+
+def test_move_cameras(move_pkg):
+    cs = parse_cutscenes(move_pkg)[0]
+    rigs = {r.name: r for r in cs.camera_rigs()}
+    assert [(r.name, r.kind) for r in cs.camera_rigs()] == [
+        ("CamW", "move"), ("CamR", "move"), ("CamA", "move"), ("CamL", "move"), ("CamU", "move"), ("Player", "player")]
+    assert cs.anchor.actors == [25] and list_cutscenes(move_pkg)[0].cameras == 5
+    # Cuts back to the game's camera: the player's group, or the director's own (UE3 default name)
+    assert [cs.is_gameplay_cut(c) for c in cs.cuts] == [False] * 5 + [True]
+    assert cs.is_gameplay_cut(CutKey(0.0, "DirGroup")) and not cs.is_gameplay_cut(CutKey(0.0, "Nobody"))
+    assert find_tagged_actor(move_pkg, "CAM_R") == 24 and find_tagged_actor(move_pkg, "nope") == 0
+
+    # World: the keys are the camera's placement; yaw 90 looks down +Y. The bound actor's FOVAngle
+    # is the FOV without a track.
+    w, why = resolve_move_camera(move_pkg, cs, rigs["CamW"])
+    assert why == "" and w.base is None and w.fov_at(0.0) == 60.0
+    assert _fwd_loc(w.matrix_at(0.0)) == ((0.0, 1.0, 0.0), (100.0, 200.0, 300.0))
+    assert _fwd_loc(w.matrix_at(1.0))[1] == (200.0, 200.0, 300.0)
+
+    # Relative to the camera actor (found by tag): it starts at (1000, 0, 0) facing +Y, so moving
+    # 100 along its own X ends at (1000, 100, 0)
+    r, _ = resolve_move_camera(move_pkg, cs, rigs["CamR"])
+    assert r.base_name == "CameraActor_1" and r.fov_at(0.0) == 90.0
+    assert _fwd_loc(r.matrix_at(0.0)) == ((0.0, 1.0, 0.0), (1000.0, 0.0, 0.0))
+    assert _fwd_loc(r.matrix_at(2.0))[1] == (1000.0, 100.0, 0.0)
+
+    # Relative to the Anchor: a point at (0, 500, 0) facing -X; 100 along its X is (-100, 500, 0)
+    a, _ = resolve_move_camera(move_pkg, cs, rigs["CamA"])
+    assert a.base_name == "TargetPoint"
+    assert _fwd_loc(a.matrix_at(0.0)) == ((-1.0, 0.0, 0.0), (-100.0, 500.0, 0.0))
+
+    # Look-at: aims at Target wherever it walks (from the origin, at it, then up +Y)
+    look, _ = resolve_move_camera(move_pkg, cs, rigs["CamL"])
+    assert look.look_at is not None and look.look_at_missing == ""
+    look.track.pos_curve.points[0].value = (0.0, -100.0, 0.0)  # stand off the target's path
+    assert _fwd_loc(look.matrix_at(0.0))[0] == (0.0, 1.0, 0.0)
+    fwd = look.matrix_at(4.0)[0:3]
+    assert fwd[1] > 0.99 and abs(fwd[0]) < 1e-6
+
+    # Nothing to be relative to: left out with the reason
+    u, why = resolve_move_camera(move_pkg, cs, rigs["CamU"])
+    assert u is None and "runtime" in why
+    assert resolve_move_camera(move_pkg, cs, rigs["Player"]) == (None, "not a Move-track camera")
+
+
+def test_look_at_rotator():
+    k = 65536.0 / 360.0
+    assert look_at_rotator((0, 0, 0), (0, 10, 0)) == pytest.approx((0.0, 90.0 * k, 0.0))
+    assert look_at_rotator((0, 0, 0), (10, 0, 10)) == pytest.approx((45.0 * k, 0.0, 0.0))
+
+
+def test_cutscene_names_unique():
+    """Two prefabs each holding a PrefabSequence_5.InterpData_0, and a sequence with two InterpData."""
+    b = PccBuilder()
+    cls = {n: b.add_import("Engine", "Class", n) for n in ("Prefab", "PrefabSequence", "Sequence", "InterpData")}
+    net = struct.pack("<i", 0)
+    data = net + Props(b).float("InterpLength", 1.0).end()
+    pa = b.add_export(cls["Prefab"], "AlliDropShip_Full", data=net + Props(b).end())
+    pb = b.add_export(cls["Prefab"], "Shuttle_CineInterior", data=net + Props(b).end())
+    for p in (pa, pb):
+        s = b.add_export(cls["PrefabSequence"], "PrefabSequence", data=net + Props(b).end(), outer=p, number=6)
+        b.add_export(cls["InterpData"], "InterpData", data=data, outer=s, number=1)
+    s = b.add_export(cls["Sequence"], "Seq_Corpse", data=net + Props(b).end())
+    for n in (1, 4):
+        b.add_export(cls["InterpData"], "InterpData", data=data, outer=s, number=n)
+    s = b.add_export(cls["Sequence"], "ANIMCUTSCENE_alone", data=net + Props(b).end())
+    lone = b.add_export(cls["InterpData"], "InterpData", data=data, outer=s)
+    pkg = ME3Package("Names.pcc", raw_bytes=b.build())
+    names = [i.name for i in list_cutscenes(pkg)]
+    assert names == [
+        "AlliDropShip_Full.PrefabSequence_5.InterpData_0", "Shuttle_CineInterior.PrefabSequence_5.InterpData_0",
+        "Seq_Corpse.InterpData_0", "Seq_Corpse.InterpData_3", "ANIMCUTSCENE_alone"]
+    assert parse_cutscene(pkg, lone).name == "ANIMCUTSCENE_alone"
+    assert parse_cutscene(pkg, 8).name == "Seq_Corpse.InterpData_0"  # named as in the list
 
 
 def test_euler_to_rotator():

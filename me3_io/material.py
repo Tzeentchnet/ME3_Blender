@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from .asset_resolver import AssetResolver
 from .binary_reader import BinaryReader
@@ -118,15 +119,22 @@ def pick_generic_tint(
 
 
 def character_family(mdata: MaterialData) -> Optional[str]:
-    """Classify character masters that need their own graph: 'hair', 'lash', 'eye' or 'visor'.
+    """Classify character masters that need their own graph: 'scalp', 'face', 'hair', 'lash',
+    'eye' or 'visor'.
 
     Cooked ME3 masters keep only their parameter nodes, so families are recognised from the
-    master's name and its parameter names.
+    master's name and its parameter names. 'scalp' and 'face' are the morph-head masters
+    (HMM_HED_PRO_MASTER_SCALP_MAT, HM?_HED_PRO*_MASTER_FACE_MAT, HMN_HED_NPC_*_Mat_1a), whose
+    diffuse is a grey map tinted by SkinTone; unique heads (Anderson, Kaidan) have no SkinTone.
     """
     root = mdata.root_material.lower()
     tex = {k.lower() for k in mdata.all_textures}
     vec = {k.lower() for k in mdata.vectors}
-    if "hair" in root or tex & {"hair_diff", "hair_stack"}:
+    if "skintone" in vec and "hed_scalp_diff" in tex:
+        return "scalp"
+    if "skintone" in vec and tex & {"hed_diff", "hed_face_diff"}:
+        return "face"
+    if "hair" in root or tex & {"hair_diff", "hair_stack", "hair_addn_diff"}:
         return "hair"
     if "lash" in root or "hed_lash_diff" in tex:
         return "lash"
@@ -135,6 +143,20 @@ def character_family(mdata: MaterialData) -> Optional[str]:
     if "vsr_colour_01" in vec:
         return "visor"
     return None
+
+
+def mean_strand_highlight(exponent: float) -> float:
+    """View-averaged weight of a hair highlight pow(sin t, exponent): the mean of sin(t)**e over
+    all directions, 1 for e = 0 and about sqrt(pi / (2 e)) for large e. The hair masters add
+    their two strand highlights into the lit colour, so their average joins the base colour."""
+    e = max(float(exponent), 1e-4)  # the shaders clamp the exponent the same way
+    return 0.5 * math.sqrt(math.pi) * math.exp(math.lgamma(0.5 * e + 1.0) - math.lgamma(0.5 * e + 1.5))
+
+
+def opacity_mask_connected(mdata: MaterialData) -> bool:
+    """A Masked master clips only when its OpacityMask input is wired: unwired, the mask is a
+    constant 1 (HMM_HED_PRO_MASTER_SCALP_MAT is Masked with no mask). Unknown inputs: assume wired."""
+    return not mdata.material_inputs or "OpacityMask" in mdata.material_inputs
 
 
 # Masters of light shafts, glow shells and fog: Volumetric_MM / _1SIDE_MM / _MM1sided and
@@ -332,6 +354,7 @@ def _classify_texture_slot(param_name: str, tex_name: str) -> str:
                 "gradient_msk",
                 "scratch_set",
                 "blood_texture",
+                "frek",  # HED_Frek freckle masks (HMM_HED_PROBase_Face_Frk1 is not a diffuse)
             )
         ):
             return "mask"
@@ -502,13 +525,68 @@ def _extract_expr_input_tex(
     return TextureRef(param_name=pname, pkg=t_res[0], export=t_res[1])
 
 
+def _resolve_ref(pkg: ME3Package, uid: int, resolver: Optional[AssetResolver]) -> Optional[Tuple[ME3Package, ExportEntry]]:
+    if not isinstance(uid, int) or uid == 0:
+        return None
+    res = resolver.resolve_object(pkg, uid) if resolver else ((pkg, pkg.get_export(uid)) if uid > 0 else None)
+    return res if res is not None and res[1] is not None else None
+
+
+def master_parameter_names(
+    pkg: ME3Package,
+    exp: ExportEntry,
+    resolver: Optional[AssetResolver] = None,
+) -> Optional[Set[str]]:
+    """Lower-case names of the parameters the root Material of `exp` declares, or None when they
+    can't be read (no Material at the root, or one without parameter nodes).
+
+    The game ignores an instance's parameter values that its master has no parameter for. Per-actor
+    appearance instances (the Materials overrides of SFXStuntActor / BioPawn components) carry the
+    whole head set (HED_Diff, HAIR_Diff, SkinTone, ...) on every part, body and eyes included, and
+    only the master's own parameters take effect.
+    """
+    visited: Set[Tuple[str, int]] = set()
+    cur: Optional[Tuple[ME3Package, ExportEntry]] = (pkg, exp)
+    while cur is not None:
+        c_pkg, c_exp = cur
+        key = (c_pkg.name.lower(), c_exp.uindex)
+        if key in visited:
+            return None
+        visited.add(key)
+        props, _ = parse_export_properties(c_pkg, c_exp)
+        if c_exp.class_name in ("MaterialInstanceConstant", "MaterialInstanceTimeVarying"):
+            cur = _resolve_ref(c_pkg, props.get("Parent", 0), resolver)
+        elif c_exp.class_name == "RvrEffectsMaterialUser":
+            cur = _resolve_ref(c_pkg, props.get("m_pBaseMaterial", 0), resolver)
+        elif c_exp.class_name in ("Material", "DecalMaterial"):
+            names: Set[str] = set()
+            for expr_uid in props.get("Expressions", []):
+                e_res = _resolve_ref(c_pkg, expr_uid, resolver)
+                if e_res is None or "Parameter" not in e_res[1].class_name:
+                    continue
+                try:
+                    eprops, _ = parse_export_properties(e_res[0], e_res[1])
+                except Exception:
+                    continue
+                pname = str(eprops.get("ParameterName", ""))
+                if pname and pname != "None":
+                    names.add(pname.lower())
+            return names or None
+        else:
+            return None
+    return None
+
+
 def _gather_material_recursive(
     pkg: ME3Package,
     exp: ExportEntry,
     resolver: Optional[AssetResolver],
     mat: MaterialData,
     visited: set,
+    declared: Optional[Set[str]] = None,
 ) -> None:
+    """`declared`: the master's parameter names (see master_parameter_names); instance values for
+    any other name are skipped. None applies them all."""
     key = (pkg.name.lower(), exp.uindex)
     if key in visited:
         return
@@ -522,6 +600,8 @@ def _gather_material_recursive(
             if not isinstance(tp, PropertyCollection):
                 continue
             pname = str(tp.get("ParameterName", ""))
+            if declared is not None and pname.lower() not in declared:
+                continue
             t_res = _resolve_tex2d(pkg, tp.get("ParameterValue", 0), resolver)
             if t_res is None:
                 continue
@@ -536,6 +616,8 @@ def _gather_material_recursive(
             if not isinstance(vp, PropertyCollection):
                 continue
             pname = str(vp.get("ParameterName", ""))
+            if declared is not None and pname.lower() not in declared:
+                continue
             pval = vp.get("ParameterValue")
             if isinstance(pval, tuple) and len(pval) == 4:
                 mat.vectors.setdefault(pname, pval)
@@ -544,6 +626,8 @@ def _gather_material_recursive(
             if not isinstance(sp, PropertyCollection):
                 continue
             pname = str(sp.get("ParameterName", ""))
+            if declared is not None and pname.lower() not in declared:
+                continue
             pval = sp.get("ParameterValue")
             if isinstance(pval, (int, float)):
                 mat.scalars.setdefault(pname, float(pval))
@@ -561,13 +645,13 @@ def _gather_material_recursive(
         if isinstance(parent_uid, int) and parent_uid != 0:
             p_res = resolver.resolve_object(pkg, parent_uid) if resolver else ((pkg, pkg.get_export(parent_uid)) if parent_uid > 0 else None)
             if p_res is not None and p_res[1] is not None:
-                _gather_material_recursive(p_res[0], p_res[1], resolver, mat, visited)
+                _gather_material_recursive(p_res[0], p_res[1], resolver, mat, visited, declared)
     elif exp.class_name == "RvrEffectsMaterialUser":
         base_uid = props.get("m_pBaseMaterial", 0)
         if isinstance(base_uid, int) and base_uid != 0:
             b_res = resolver.resolve_object(pkg, base_uid) if resolver else ((pkg, pkg.get_export(base_uid)) if base_uid > 0 else None)
             if b_res is not None and b_res[1] is not None:
-                _gather_material_recursive(b_res[0], b_res[1], resolver, mat, visited)
+                _gather_material_recursive(b_res[0], b_res[1], resolver, mat, visited, declared)
     elif exp.class_name in ("Material", "DecalMaterial"):
         if not mat.root_material:
             mat.root_material = exp.object_name
@@ -686,5 +770,11 @@ def parse_material(
 ) -> MaterialData:
     """Parse a Material or MaterialInstanceConstant (following Parent chain)."""
     mat = MaterialData(name=exp.object_name, full_path=pkg.get_full_object_path(exp.uindex))
-    _gather_material_recursive(pkg, exp, resolver, mat, set())
+    declared = None
+    if exp.class_name in ("MaterialInstanceConstant", "MaterialInstanceTimeVarying", "RvrEffectsMaterialUser"):
+        try:
+            declared = master_parameter_names(pkg, exp, resolver)
+        except Exception as ex:
+            note_issue(resolver, "material parameters", f"{pkg.name}.{exp.object_name}", ex)
+    _gather_material_recursive(pkg, exp, resolver, mat, set(), declared)
     return mat

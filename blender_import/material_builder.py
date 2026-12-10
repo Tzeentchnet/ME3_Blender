@@ -24,6 +24,8 @@ from ..me3_io.material import (
     is_water,
     opacity_mask_source,
     is_placeholder_texture,
+    mean_strand_highlight,
+    opacity_mask_connected,
     is_smoke_card,
     parse_material,
     pick_generic_tint as _pick_generic_tint,
@@ -46,7 +48,7 @@ _ALPHA_FORMATS = ("PF_DXT5", "PF_DXT3", "PF_A8R8G8B8")
 _ADDRESS_EXTENSION = {"TA_Wrap": "REPEAT", "TA_Clamp": "EXTEND", "TA_Mirror": "MIRROR"}
 # Bump when material graphs change: it is part of the reuse key of materials and meshes, so
 # a new import into an older .blend builds the new graphs instead of reusing the old ones.
-MATERIAL_GRAPH_VERSION = 7
+MATERIAL_GRAPH_VERSION = 8
 
 
 def _texture_has_alpha(ref: TextureRef) -> bool:
@@ -433,7 +435,7 @@ class MaterialBuilder:
             bsdf.inputs["Specular IOR Level"].default_value = 0.0
 
         if bm == "BLEND_Masked":
-            if alpha_socket is not None:
+            if alpha_socket is not None and opacity_mask_connected(mdata):
                 gt = nodes.new("ShaderNodeMath")
                 gt.operation = "GREATER_THAN"
                 gt.location = (-120, 420)
@@ -1459,32 +1461,165 @@ class MaterialBuilder:
         bsdf.inputs["Subsurface Radius"].default_value = tuple(max(0.05, float(c) / peak) for c in tcol[:3])
         bsdf.inputs["Subsurface Scale"].default_value = 0.01
 
+    def _usable_tex(self, mdata: MaterialData, *names: str) -> Optional[TextureRef]:
+        """A named texture parameter, unless it is a flat GBL_ARM_ALL_* stand-in."""
+        ref = _get_tex_ci(mdata, *names)
+        return None if ref is None or is_placeholder_texture(ref.export.object_name) else ref
+
     def _build_hair(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
-        """Hair cards: green = strand brightness, alpha = coverage; colour comes from a vector."""
-        ref = _get_tex_ci(mdata, "HAIR_Diff", "Hair_Stack") or mdata.diffuse_tex
+        """Hair cards (HMN_HED_PRO_MASTER_HAIR_MAT, _ADDN_HAIR_MAT, Human_Hair_MASTER), from their
+        compiled shaders: colour = Hair_Colour^2 * G + R * (Highlight1 + Highlight2), alpha = A.
+        The highlights are strand terms pow(sin t, SpecExp) * Intensity; their view average
+        (mean_strand_highlight) is added to the base colour."""
+        ref = _get_tex_ci(mdata, "HAIR_Diff", "HAIR_ADDN_Diff", "Hair_Stack") or mdata.diffuse_tex
         node = self._add_tex_node(nodes, links, ref, (-620, 200), "Hair", force_non_color=True)
-        col = _clamp_rgb(_get_vec_ci(mdata, "HED_Hair_Colour_Vector", "Hair_Color") or (0.08, 0.05, 0.03, 1.0), 1.0)
-        bsdf.inputs["Base Color"].default_value = col
+        col = _get_vec_ci(mdata, "HED_Hair_Colour_Vector", "Hair_Color") or (0.06, 0.03, 0.01, 1.0)
+        col2 = _clamp_rgb(tuple(float(c) * float(c) for c in col[:3]), 1.0)
+        highlight = [0.0, 0.0, 0.0]
+        for i in (1, 2):
+            hcol = _get_vec_ci(mdata, f"Highlight{i}Color", f"Aniso_Color_{i}")
+            if hcol is None:
+                continue
+            exp = _get_scalar_ci(mdata, f"Highlight{i}SpecExp_Scalar", f"Aniso_Highlight_{i}", default=50.0)
+            gain = _get_scalar_ci(mdata, f"Hightlight{i}Intensity", f"Highlight{i}Intensity", default=1.0)
+            w = mean_strand_highlight(exp) * (1.0 if gain is None else gain)
+            for k in range(3):
+                highlight[k] += max(0.0, float(hcol[k])) * w
+        bsdf.inputs["Base Color"].default_value = col2
         if node is not None:
             sep = nodes.new("ShaderNodeSeparateColor")
             sep.location = (-400, 260)
             links.new(node.outputs["Color"], sep.inputs["Color"])
-            # Strands average ~0.5 green: x2 keeps the master's colour as the mean
-            gain = nodes.new("ShaderNodeMath")
-            gain.operation = "MULTIPLY"
-            gain.inputs[1].default_value = 2.0
-            gain.location = (-240, 300)
-            links.new(sep.outputs["Green"], gain.inputs[0])
-            tinted = _make_multiply_tint(nodes, links, gain.outputs[0], col, (-80, 300))
-            links.new(tinted, bsdf.inputs["Base Color"])
+            color_sock = _make_multiply_tint(nodes, links, sep.outputs["Green"], col2, (-220, 320))
+            if max(highlight) > 1e-4:
+                hl = _make_multiply_tint(nodes, links, sep.outputs["Red"], _clamp_rgb(highlight, 1.0), (-220, 160))
+                add = _make_mix_rgba(nodes, "ADD", 1.0, (-40, 260))
+                links.new(color_sock, _mix_rgba_socket(add, "A"))
+                links.new(hl, _mix_rgba_socket(add, "B"))
+                color_sock = _mix_rgba_socket(add, "Result", is_output=True)
+            links.new(color_sock, bsdf.inputs["Base Color"])
             links.new(node.outputs["Alpha"], bsdf.inputs["Alpha"])
-        hl = _get_vec_ci(mdata, "Highlight1Color", "Aniso_Color_1")
-        if hl is not None and not _is_near_black(hl):
-            peak = max(float(hl[0]), float(hl[1]), float(hl[2]))
-            bsdf.inputs["Specular Tint"].default_value = tuple(float(c) / peak for c in hl[:3]) + (1.0,)
+        bsdf.inputs["Specular IOR Level"].default_value = 0.25
         bsdf.inputs["Roughness"].default_value = 0.4
         mat.surface_render_method = "DITHERED"
         mat.use_backface_culling = False
+
+    def _head_normal(self, mdata: MaterialData, nodes, links, bsdf, primary: Tuple[str, ...]) -> None:
+        """Head normal map; the morph faces lerp HED_Norm towards HED_Norm_02 by HED_Norm_Blend."""
+        norm = self._add_tex_node(nodes, links, self._usable_tex(mdata, *primary) or mdata.normal_tex, (-720, -300), "Normal", force_non_color=True)
+        norm2 = self._add_tex_node(nodes, links, self._usable_tex(mdata, "HED_Norm_02"), (-720, -560), "Normal 2", force_non_color=True)
+        blend = _get_scalar_ci(mdata, "HED_Norm_Blend", default=0.0) or 0.0
+        if norm is not None and norm2 is not None and blend > 1e-3:
+            mix = _make_mix_rgba(nodes, "MIX", max(0.0, min(1.0, blend)), (-440, -380))
+            links.new(norm.outputs["Color"], _mix_rgba_socket(mix, "A"))
+            links.new(norm2.outputs["Color"], _mix_rgba_socket(mix, "B"))
+            nmap = nodes.new("ShaderNodeNormalMap")
+            nmap.location = (-200, -380)
+            links.new(_mix_rgba_socket(mix, "Result", is_output=True), nmap.inputs["Color"])
+            links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+        else:
+            self._add_normal_chain(nodes, links, norm, bsdf)
+
+    def _skin_finish(self, mdata: MaterialData, bsdf) -> None:
+        spec_pwr = _get_scalar_ci(mdata, "HED_SPwr_Scalar", "HED_Spwr", default=None)
+        bsdf.inputs["Roughness"].default_value = _spec_power_to_roughness(spec_pwr) if spec_pwr is not None else 0.55
+        bsdf.inputs["Specular IOR Level"].default_value = 0.35
+        self._apply_transmission(mdata, bsdf)
+
+    def _build_face(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """Morph-head faces (HM?_HED_PRO*_MASTER_FACE_MAT, HMN_HED_NPC_Face_Mat_1a), from their
+        compiled shaders: HED_Diff is a grey map times SkinTone, then each freckle channel c of
+        HED_Frek lerps towards HED_Frek_<c>Channel_Vector by (1 - c) * HED_Frek_<c>Channel_Scalar.
+        Makeup, scars and the HED_Addn stubble layer are not built."""
+        diff = self._add_tex_node(nodes, links, self._usable_tex(mdata, "HED_Diff", "HED_Face_Diff") or mdata.diffuse_tex, (-900, 300), "Face Diffuse")
+        skin = _clamp_rgb(_get_vec_ci(mdata, "SkinTone") or (1.0, 1.0, 1.0, 1.0), 2.0)
+        color_sock = None
+        if diff is not None:
+            color_sock = _make_multiply_tint(nodes, links, diff.outputs["Color"], skin, (-660, 300))
+        else:
+            bsdf.inputs["Base Color"].default_value = skin
+        frek = self._add_tex_node(nodes, links, self._usable_tex(mdata, "HED_Frek"), (-900, 20), "Freckles", force_non_color=True)
+        if color_sock is not None and frek is not None:
+            sep = nodes.new("ShaderNodeSeparateColor")
+            sep.location = (-680, 20)
+            links.new(frek.outputs["Color"], sep.inputs["Color"])
+            x = -480
+            for chan in ("Red", "Blue", "Green"):  # the order the shaders lerp in
+                amount = _get_scalar_ci(mdata, f"HED_Frek_{chan}Channel_Scalar", default=0.0) or 0.0
+                fcol = _get_vec_ci(mdata, f"HED_Frek_{chan}Channel_Vector")
+                if amount <= 1e-4 or fcol is None:
+                    continue
+                inv = nodes.new("ShaderNodeMath")
+                inv.operation = "MULTIPLY_ADD"  # (1 - c) * amount = c * -amount + amount
+                inv.use_clamp = True
+                inv.inputs[1].default_value = -amount
+                inv.inputs[2].default_value = amount
+                inv.location = (x, -60)
+                links.new(sep.outputs[chan], inv.inputs[0])
+                mix = _make_mix_rgba(nodes, "MIX", 0.0, (x, 260))
+                links.new(inv.outputs[0], mix.inputs["Factor"])
+                links.new(color_sock, _mix_rgba_socket(mix, "A"))
+                _mix_rgba_socket(mix, "B").default_value = _clamp_rgb(fcol, 2.0)
+                color_sock = _mix_rgba_socket(mix, "Result", is_output=True)
+                x += 160
+        if color_sock is not None:
+            links.new(color_sock, bsdf.inputs["Base Color"])
+        self._head_normal(mdata, nodes, links, bsdf, ("HED_Norm", "HED_Face_Norm"))
+        self._skin_finish(mdata, bsdf)
+        self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, color_sock, None)
+
+    def _build_scalp(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """Morph-head scalps (HMM_HED_PRO_MASTER_SCALP_MAT, HMN_HED_NPC_Scalp_Mat_1a), which carry
+        short hair, the mouth and teeth. From the compiled shader:
+        colour = lerp(D * SkinTone * (1 - M), D, Teeth.G) + D * M * Hair_Colour^2,
+        with D = HED_Scalp_Diff, M = HED_Scalp_Spec (the hair mask, black when bald) and Teeth =
+        HED_Teeth_Diff. The NPC scalp has no hair colour and is D * SkinTone."""
+        diff = self._add_tex_node(nodes, links, self._usable_tex(mdata, "HED_Scalp_Diff") or mdata.diffuse_tex, (-1000, 300), "Scalp Diffuse")
+        skin = _clamp_rgb(_get_vec_ci(mdata, "SkinTone") or (1.0, 1.0, 1.0, 1.0), 2.0)
+        hair = _get_vec_ci(mdata, "HED_Hair_Colour_Vector")
+        color_sock = None
+        if diff is not None:
+            d_sock = diff.outputs["Color"]
+            color_sock = _make_multiply_tint(nodes, links, d_sock, skin, (-760, 320))
+            if hair is not None:
+                mask = self._add_tex_node(nodes, links, self._usable_tex(mdata, "HED_Scalp_Spec"), (-1000, 0), "Hair Mask", force_non_color=True)
+                teeth = self._add_tex_node(nodes, links, self._usable_tex(mdata, "HED_Teeth_Diff"), (-1000, -280), "Teeth Mask", force_non_color=True)
+                hair_sock = None
+                if mask is not None:
+                    # skin * (1 - M): subtract the mask from white, then multiply
+                    inv = _make_mix_rgba(nodes, "SUBTRACT", 1.0, (-760, 120))
+                    _mix_rgba_socket(inv, "A").default_value = (1.0, 1.0, 1.0, 1.0)
+                    links.new(mask.outputs["Color"], _mix_rgba_socket(inv, "B"))
+                    keep = _make_mix_rgba(nodes, "MULTIPLY", 1.0, (-580, 300))
+                    links.new(color_sock, _mix_rgba_socket(keep, "A"))
+                    links.new(_mix_rgba_socket(inv, "Result", is_output=True), _mix_rgba_socket(keep, "B"))
+                    color_sock = _mix_rgba_socket(keep, "Result", is_output=True)
+                    dm = _make_mix_rgba(nodes, "MULTIPLY", 1.0, (-760, -80))
+                    links.new(d_sock, _mix_rgba_socket(dm, "A"))
+                    links.new(mask.outputs["Color"], _mix_rgba_socket(dm, "B"))
+                    hair2 = _clamp_rgb(tuple(float(c) * float(c) for c in hair[:3]), 1.0)
+                    hair_sock = _make_multiply_tint(nodes, links, _mix_rgba_socket(dm, "Result", is_output=True), hair2, (-580, -80))
+                if teeth is not None:
+                    sep = nodes.new("ShaderNodeSeparateColor")
+                    sep.location = (-760, -280)
+                    links.new(teeth.outputs["Color"], sep.inputs["Color"])
+                    lerp = _make_mix_rgba(nodes, "MIX", 0.0, (-400, 260))
+                    links.new(sep.outputs["Green"], lerp.inputs["Factor"])
+                    links.new(color_sock, _mix_rgba_socket(lerp, "A"))
+                    links.new(d_sock, _mix_rgba_socket(lerp, "B"))
+                    color_sock = _mix_rgba_socket(lerp, "Result", is_output=True)
+                if hair_sock is not None:
+                    add = _make_mix_rgba(nodes, "ADD", 1.0, (-220, 200))
+                    links.new(color_sock, _mix_rgba_socket(add, "A"))
+                    links.new(hair_sock, _mix_rgba_socket(add, "B"))
+                    color_sock = _mix_rgba_socket(add, "Result", is_output=True)
+            links.new(color_sock, bsdf.inputs["Base Color"])
+        else:
+            bsdf.inputs["Base Color"].default_value = skin
+        self._head_normal(mdata, nodes, links, bsdf, ("HED_Scalp_Norm",))
+        self._skin_finish(mdata, bsdf)
+        # Masked, but the mask input is unwired: nothing is cut out (see opacity_mask_connected)
+        self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, color_sock, None)
 
     def _build_lash(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
         """Eyelash cards: the texture is coverage only; lashes are dark."""
@@ -1624,6 +1759,8 @@ class MaterialBuilder:
         else:
             family = character_family(mdata)
             builder = {
+                "scalp": self._build_scalp,
+                "face": self._build_face,
                 "hair": self._build_hair,
                 "lash": self._build_lash,
                 "eye": self._build_eye,

@@ -1,5 +1,6 @@
 """Name-based material rules: slot classification, tint choice and character families."""
 
+import struct
 from types import SimpleNamespace
 
 import pytest
@@ -17,10 +18,16 @@ from me3_io.material import (
     is_placeholder_texture,
     is_smoke_card,
     is_water,
+    master_parameter_names,
+    mean_strand_highlight,
+    opacity_mask_connected,
     opacity_mask_source,
+    parse_material,
     pick_generic_tint,
     volumetric_kind,
 )
+from me3_io.package import ME3Package
+from synth import PccBuilder, Props
 
 
 @pytest.mark.parametrize(
@@ -33,6 +40,7 @@ from me3_io.material import (
         ("Tint_Map", "ADP_ASA_Tint", "mask"),
         ("Mask_emissive", "HMM_ARM_SANa_Spec", "emissive"),
         ("NormDiffuse", "Rock_Diff", "diffuse"),  # "Norm" inside a word is not a normal map
+        ("HED_Frek", "HMM_HED_PROBase_Face_Frk1", "mask"),  # a freckle mask, despite "Base"
     ],
 )
 def test_classify_texture_slot(param, tex, slot):
@@ -77,6 +85,15 @@ def _mat(root="", textures=(), vectors=()):
         (_mat("HMN_HED_PRO_MASTER_HAIR_MAT", ["HAIR_Diff"]), "hair"),
         (_mat("Human_Hair_MASTER", ["Hair_Stack"]), "hair"),
         (_mat("Some_Master", ["Hair_Stack"]), "hair"),
+        (_mat("HMN_HED_PRO_MASTER_ADDN_HAIR_MAT", ["HAIR_ADDN_Diff"]), "hair"),
+        (_mat("Addn_Master", ["HAIR_ADDN_Diff"]), "hair"),
+        # Morph heads: grey diffuse maps tinted by SkinTone
+        (_mat("HMM_HED_PRO_MASTER_SCALP_MAT", ["HED_Scalp_Diff", "HED_Scalp_Spec", "HED_Teeth_Diff"],
+              ["SkinTone", "HED_Hair_Colour_Vector"]), "scalp"),
+        (_mat("HMN_HED_NPC_Scalp_Mat_1a", ["HED_Scalp_Diff"], ["SkinTone"]), "scalp"),
+        (_mat("HMM_HED_PRONPC_MASTER_FACE_MAT", ["HED_Frek", "HED_Diff", "HED_Mask"], ["SkinTone"]), "face"),
+        (_mat("HMN_HED_NPC_Face_Mat_1a", ["HED_Face_Diff"], ["SkinTone"]), "face"),
+        (_mat("BIOG_HMM_HED_Anderson_MASTER", ["HED_Face_Diff", "Nm", "Spec"]), None),  # unique head: no SkinTone
         (_mat("HMN_HED_LASH_Unlit_MASTER_MAT", ["HED_Lash_Diff"]), "lash"),
         (_mat("HMM_EYE_MASTER_MAT", ["EYE_Mask", "EYE_Diff"], ["EYE_Iris_Colour_Vector"]), "eye"),
         (_mat("TUR_HED_EYE_MASTER_MAT", ["EYE_Diff"], ["EYE_Tint"]), None),  # no iris mask: generic
@@ -256,3 +273,71 @@ def test_fallback_colour_texture():
     assert fallback_colour_texture(m) is None
     m.referenced_textures.append(_tex("Z", "Panel_Paint", 8))
     assert fallback_colour_texture(m).export.object_name == "Panel_Paint"
+
+
+def _appearance_package():
+    """A uniform master (Diffuse_Map, SkinTone), its MIC, and a per-actor appearance override on top
+    that carries the whole head set, the way SFXStuntActor body components do."""
+    b = PccBuilder()
+    cls = {n: b.add_import("Engine", "Class", n) for n in (
+        "Material", "MaterialInstanceConstant", "MaterialExpressionTextureSampleParameter2D",
+        "MaterialExpressionVectorParameter", "Texture2D")}
+    net = struct.pack("<i", 0)
+
+    def export(cls_name, name, props):
+        return b.add_export(cls[cls_name], name, data=net + props)
+
+    tex = {n: export("Texture2D", n, Props(b).end()) for n in ("CTH_Diff", "HAIR_Long_Diff", "HED_Face_Diff", "CTH_Dirty_Diff")}
+    e_diff = export("MaterialExpressionTextureSampleParameter2D", "Diff",
+                    Props(b).name("ParameterName", "Diffuse_Map").object("Texture", tex["CTH_Diff"]).end())
+    e_tone = export("MaterialExpressionVectorParameter", "Tone", Props(b).name("ParameterName", "SkinTone").end())
+    master = export("Material", "CTH_MASTER_MAT", Props(b).array("Expressions", 2, struct.pack("<2i", e_diff, e_tone)).end())
+
+    def tex_params(*pairs):
+        return b"".join(Props(b).name("ParameterName", n).object("ParameterValue", tex[t]).end() for n, t in pairs)
+
+    def vec_param(name, rgba):
+        return Props(b).name("ParameterName", name).struct("ParameterValue", "LinearColor", struct.pack("<4f", *rgba)).end()
+
+    mic = export("MaterialInstanceConstant", "CTH_MAT_1a", Props(b).object("Parent", master)
+                 .array("TextureParameterValues", 1, tex_params(("Diffuse_Map", "CTH_Diff"))).end())
+    override = export("MaterialInstanceConstant", "MaterialInstanceConstant_1", Props(b).object("Parent", mic)
+                      .array("TextureParameterValues", 2, tex_params(("HAIR_Diff", "HAIR_Long_Diff"), ("HED_Diff", "HED_Face_Diff")))
+                      .array("VectorParameterValues", 2, vec_param("SkinTone", (0.5, 0.25, 0.1, 1.0)) + vec_param("HED_Hair_Colour_Vector", (0.1, 0.1, 0.1, 1.0)))
+                      .end())
+    dirty = export("MaterialInstanceConstant", "MaterialInstanceConstant_2", Props(b).object("Parent", mic)
+                   .array("TextureParameterValues", 2, tex_params(("HAIR_Diff", "HAIR_Long_Diff"), ("Diffuse_Map", "CTH_Dirty_Diff"))).end())
+    return ME3Package("Appearance.pcc", raw_bytes=b.build()), master, override, dirty
+
+
+def test_instance_parameters_the_master_lacks_are_ignored():
+    pkg, master, override, dirty = _appearance_package()
+    assert master_parameter_names(pkg, pkg.get_export(override)) == {"diffuse_map", "skintone"}
+    assert master_parameter_names(pkg, pkg.get_export(master)) == {"diffuse_map", "skintone"}
+    # The head set on a body's override neither replaces the uniform nor makes it a hair material
+    m = parse_material(pkg, pkg.get_export(override))
+    assert m.diffuse_tex.export.object_name == "CTH_Diff"
+    assert "HAIR_Diff" not in m.all_textures and "HED_Diff" not in m.all_textures
+    assert character_family(m) is None
+    assert m.vectors["SkinTone"] == pytest.approx((0.5, 0.25, 0.1, 1.0)) and "HED_Hair_Colour_Vector" not in m.vectors
+    # A parameter the master does have still overrides the parent's value
+    assert parse_material(pkg, pkg.get_export(dirty)).diffuse_tex.export.object_name == "CTH_Dirty_Diff"
+
+
+def test_mean_strand_highlight():
+    import math
+    assert mean_strand_highlight(0.0) == pytest.approx(1.0, rel=1e-3)  # exponent 0: always on (Judge1's Highlight2)
+    assert mean_strand_highlight(2.0) == pytest.approx(2.0 / 3.0)  # mean of 1 - u^2 over u in [0, 1]
+    for e in (50.0, 250.0, 750.0):
+        assert mean_strand_highlight(e) == pytest.approx(math.sqrt(math.pi / (2.0 * e)), rel=0.02)
+    assert mean_strand_highlight(750.0) < mean_strand_highlight(50.0) < 1.0
+
+
+def test_opacity_mask_connected():
+    scalp = _mat("HMM_HED_PRO_MASTER_SCALP_MAT")
+    scalp.material_inputs = ["DiffuseColor", "SpecularColor", "SpecularPower", "Normal"]
+    assert not opacity_mask_connected(scalp)  # Masked, but nothing is cut out
+    leaves = _mat("Foliage_MM")
+    leaves.material_inputs = ["DiffuseColor", "OpacityMask"]
+    assert opacity_mask_connected(leaves)
+    assert opacity_mask_connected(_mat("Unknown"))  # inputs not read: keep clipping

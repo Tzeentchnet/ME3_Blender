@@ -12,7 +12,7 @@ from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
 
 from ..blender_import.anim_builder import build_action_on_armature, push_action_to_nla
-from ..blender_import.cutscene_builder import build_cutscene_actors, build_cutscene_cameras
+from ..blender_import.cutscene_builder import build_cutscene_actors, build_cutscene_cameras, build_cutscene_lights
 from ..blender_import.level_builder import LevelImportOptions, exclude_from_view_layer, import_level_package
 from ..blender_import.material_builder import MaterialBuilder
 from ..blender_import.mesh_builder import EmptyMeshError, MeshBuilder
@@ -640,8 +640,8 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
     bl_idname = "import_scene.me3_cutscene"
     bl_label = "Import Mass Effect 3 Cutscene (.pcc)"
     bl_description = (
-        "Import a Matinee cutscene's cameras from an ME3 .pcc: animated cameras with their field of view, "
-        "and the director's cuts as camera markers on the timeline"
+        "Import a Matinee cutscene from an ME3 .pcc: animated cameras with their field of view, the director's "
+        "cuts as camera markers on the timeline, the animated characters and props, and the characters' light rigs"
     )
     bl_options = {"REGISTER", "UNDO"}
 
@@ -690,6 +690,15 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
         ),
         default="MALE",
     )
+    light_rigs: BoolProperty(
+        name="Light Rigs",
+        description=(
+            "Build each character's cinematic lights: a key, a fill and a rim sun lamp that light only that "
+            "character and change with each shot. Level lights already in the scene stop lighting those "
+            "characters, as in the game (import the level first)"
+        ),
+        default=True,
+    )
     import_materials: BoolProperty(name="Materials & Textures", default=True)
     max_texture_size: EnumProperty(name="Max Texture Size", items=TEX_SIZE_ITEMS, default="1024")
 
@@ -734,6 +743,11 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
                     collection=stats.collection, scene=context.scene,
                     characters=self.characters, props=self.props, player=self.player,
                 )
+            lights = None
+            if self.light_rigs and actors is not None and actors.armatures:
+                lights = build_cutscene_lights(
+                    pkg, cs, resolver, actors.armatures, collection=stats.collection, scene=context.scene,
+                )
         issues.print_report(f"{pkg.name} cutscene import")
         msg = f"Imported {cs.name}: {stats.cameras} cameras, {stats.markers} cuts, {stats.frames} frames"
         if actors is not None:
@@ -741,8 +755,23 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
             for label, names in (("stand-in", actors.stand_ins), ("plot variants left out", actors.alternates), ("not found", actors.missing)):
                 if names:
                     print(f"    {label}: {', '.join(names)}")
+        if lights is not None and lights.rigs:
+            msg += f", {len(lights.rigs)} light rigs"
+            print(f"    light rigs: {lights.lights} lights on {', '.join(n.rstrip('_') for n in lights.rigs)}; {lights.keys} lighting keys")
+            if lights.level_lights_excluded:
+                print(f"    {lights.level_lights_excluded} level lights no longer light the rig-lit characters")
+            for label, n in (("keys that light from the level (rim light only)", lights.level_keys),
+                             ("camera-relative rim lights placed from the key light", lights.camera_rims)):
+                if n:
+                    print(f"    {n} {label}")
+            if lights.missing_rigs:
+                print(f"    light rigs not found: {', '.join(lights.missing_rigs)}")
+        if stats.gameplay_cuts:
+            print(f"    {stats.gameplay_cuts} cuts back to the gameplay camera (no marker; the previous camera stays live)")
         if stats.skipped_cameras:
-            msg += f"; {len(stats.skipped_cameras)} keyframed cameras not supported yet"
+            msg += f"; {len(stats.skipped_cameras)} cameras left out (see System Console)"
+            for s in stats.skipped_cameras:
+                print(f"    camera left out: {s}")
         _report_result(self, msg, issues)
         return {"FINISHED"}
 
