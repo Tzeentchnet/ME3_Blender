@@ -14,6 +14,7 @@ from ..me3_io.asset_resolver import AssetResolver
 from ..me3_io.diagnostics import note_issue
 from ..me3_io.package import ExportEntry, ME3Package
 from ..me3_io.level import compose_ue3_matrix
+from ..me3_io.morph_face import MorphFace, ParameterOverrides, bone_offsets, parse_morph_face, skinned_offsets
 from ..me3_io.skeletal_mesh import SkeletalMeshData, parse_skeletal_mesh, parse_skeletal_mesh_sockets
 from ..me3_io.static_mesh import StaticMeshData, parse_static_mesh
 
@@ -118,6 +119,7 @@ class MeshBuilder:
         # Datablocks from earlier imports into this file (see reuse.py).
         self._existing_meshes = DatablockIndex("meshes")
         self._existing_mats = DatablockIndex("materials")
+        self._morph_faces: Dict[str, Optional[MorphFace]] = {}
 
     @property
     def build_tag(self) -> str:
@@ -145,6 +147,7 @@ class MeshBuilder:
         indices: np.ndarray,
         sections: list,
         pkg: ME3Package,
+        material_overrides=None,
     ) -> None:
         verts_bl = ue3_positions_to_blender(positions)
         norms_bl = ue3_normals_to_blender(normals)
@@ -176,7 +179,7 @@ class MeshBuilder:
             if m_uid != 0 and slot_idx not in slot_for_sec_mat:
                 res = self.resolver.resolve_object(pkg, m_uid) if self.resolver else ((pkg, pkg.get_export(m_uid)) if m_uid > 0 else None)
                 if res is not None and res[1] is not None and self.mat_builder is not None:
-                    mat = self.mat_builder.get_or_create_material(res[0], res[1])
+                    mat = self.mat_builder.get_or_create_material(res[0], res[1], overrides=material_overrides)
                 else:
                     mat = self._placeholder_material(pkg.resolve_object_name(m_uid))
                 mesh.materials[slot_idx] = mat
@@ -322,6 +325,29 @@ class MeshBuilder:
             arm_obj["me3_bone_names"] = [entry[0] for entry in combined_raw]
             arm_obj["me3_ref_bones_json"] = json.dumps(combined_raw)
 
+    def morph_face(self, ref: Tuple[ME3Package, ExportEntry]) -> Optional[MorphFace]:
+        """A BioMorphFace, parsed once per builder (None when it can't be read)."""
+        key = ref[0].canonical_object_key(ref[1].uindex)
+        if key not in self._morph_faces:
+            try:
+                self._morph_faces[key] = parse_morph_face(ref[0], ref[1], self.resolver)
+            except Exception as ex:
+                note_issue(self.resolver, "morph face", f"{ref[0].name}.{ref[1].object_name}", ex)
+                self._morph_faces[key] = None
+        return self._morph_faces[key]
+
+    def morph_kwargs(self, mesh_pkg: ME3Package, mesh_exp: ExportEntry, morph_ref, own_materials: bool) -> dict:
+        """build_skeletal_mesh arguments for a part of an actor with a morph head: the morph itself
+        on the base head (its parameters only when the part has no material instances of its
+        own), the morph's parameters on any other part (the hair the morph adds)."""
+        face = self.morph_face(morph_ref) if morph_ref is not None else None
+        if face is None:
+            return {}
+        base = face.base_head
+        if base is not None and base[0].canonical_object_key(base[1].uindex) == mesh_pkg.canonical_object_key(mesh_exp.uindex):
+            return {"morph": face, "morph_materials": not own_materials}
+        return {"material_overrides": face.overrides} if face.overrides and not own_materials else {}
+
     def build_skeletal_mesh(
         self,
         pkg: ME3Package,
@@ -330,6 +356,9 @@ class MeshBuilder:
         name_override: Optional[str] = None,
         target_armature: Optional[bpy.types.Object] = None,
         share_data: bool = False,
+        morph: Optional[MorphFace] = None,
+        material_overrides: Optional[ParameterOverrides] = None,
+        morph_materials: bool = True,
     ) -> Tuple[bpy.types.Object, bpy.types.Object, SkeletalMeshData]:
         """Build Armature + skinned Mesh object for a USkeletalMesh export.
 
@@ -337,8 +366,19 @@ class MeshBuilder:
         an attachment) gets new objects that share its Armature and Mesh datablocks, the
         way static mesh instances share meshes. Attaching a part to a shared armature
         later gives that armature its own copy first.
+
+        `morph` (a head's MorphFace) replaces the vertex positions with its LOD 0, moves the face
+        bones it names to its local positions (bones the target armature already has keep
+        theirs) and applies its material parameters. `material_overrides` applies parameters
+        alone (a morph head's hair). Either one builds the mesh on its own, never shared.
+        `morph_materials=False` keeps the morph's parameters off (NPC heads whose component
+        carries its own material instances, cooked from the same values).
         """
         key = pkg.canonical_object_key(exp.uindex)
+        if morph is not None and material_overrides is None and morph_materials:
+            material_overrides = morph.overrides
+        if morph is not None or material_overrides:
+            share_data = False
         if share_data and target_armature is None:
             cached = self._skeletal_cache.get(key)
             if cached is not None:
@@ -347,6 +387,23 @@ class MeshBuilder:
         sk = parse_skeletal_mesh(pkg, exp)
         if len(sk.positions) == 0 and target_armature is None:
             raise EmptyMeshError(f"{sk.name} has no vertices")
+        if morph is not None:
+            verts = morph.vertices_for(len(sk.positions))
+            if verts is not None:
+                # The morph's positions are for the base skeleton: the face bones' moves (eyes,
+                # lids, lips, ...) come on top through skinning, as in game. The mesh is bound
+                # to the moved skeleton below, so the moves go into the vertices.
+                moved = bone_offsets(sk.bones, morph.bone_positions)
+                sk.positions = verts + skinned_offsets(sk.bone_indices, sk.bone_weights, moved)
+            else:
+                note_issue(
+                    self.resolver, "morph face", f"{morph.source} on {sk.name}",
+                    ValueError(f"{len(morph.lod_vertices[0]) if morph.lod_vertices else 0} vertices for a {len(sk.positions)}-vertex head"),
+                )
+            for bone in sk.bones:
+                pos = morph.bone_positions.get(bone.name.lower())
+                if pos is not None:
+                    bone.position = pos
         base_name = name_override or sk.name
 
         # 1. Create or reuse Armature
@@ -418,9 +475,12 @@ class MeshBuilder:
             indices=sk.indices,
             sections=sk.sections,
             pkg=pkg,
+            material_overrides=material_overrides,
         )
 
         mesh_obj = bpy.data.objects.new(name=base_name, object_data=mesh)
+        if morph is not None:
+            mesh_obj["me3_morph_face"] = morph.source
         collection.objects.link(mesh_obj)
         mesh_obj.parent = arm_obj
 

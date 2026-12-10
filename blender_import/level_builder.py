@@ -295,6 +295,9 @@ def _import_single_level_data(
                     target_armature=target_arm,
                     # Identical props (doors, ...) share datablocks; rigs that get parts attached don't.
                     share_data=s_inst.component_uid not in has_attachments,
+                    **mesh_builder.morph_kwargs(
+                        s_inst.mesh_pkg, s_inst.mesh_export, s_inst.morph_head, any(s_inst.material_overrides)
+                    ),
                 )
                 if target_arm is None:
                     arm_obj.matrix_world = ue3_matrix_to_blender(_offset_ue3_matrix(s_inst.local_to_world, offset))

@@ -1693,8 +1693,12 @@ class MaterialBuilder:
         self._add_normal_chain(nodes, links, norm, bsdf)
         mat.surface_render_method = "BLENDED"
 
-    def get_or_create_material(self, pkg: ME3Package, exp: ExportEntry) -> bpy.types.Material:
+    def get_or_create_material(self, pkg: ME3Package, exp: ExportEntry, overrides=None) -> bpy.types.Material:
+        """`overrides`: a morph head's parameter values (me3_io.morph_face.ParameterOverrides); the
+        material is then its own copy, named `<instance>.<face>`."""
         key = pkg.canonical_object_key(exp.uindex)
+        if overrides:
+            key = f"{key}|{overrides.key}"
         cached = self._mat_cache.get(key)
         if cached is not None:
             return cached
@@ -1704,7 +1708,8 @@ class MaterialBuilder:
             self._mat_cache[key] = existing
             return existing
 
-        mat = bpy.data.materials.new(name=exp.object_name)
+        label = overrides.label if overrides else ""
+        mat = bpy.data.materials.new(name=f"{exp.object_name}.{label}" if label else exp.object_name)
         # Tagged now: a material whose parse fails stays a plain placeholder either way.
         self._existing_mats.add(reuse_key, mat)
         if mat.node_tree is None:
@@ -1722,11 +1727,13 @@ class MaterialBuilder:
         links.new(bsdf.outputs["BSDF"], out_node.inputs["Surface"])
 
         try:
-            mdata = parse_material(pkg, exp, resolver=self.resolver)
+            mdata = parse_material(pkg, exp, resolver=self.resolver, overrides=overrides)
         except Exception as ex:
             note_issue(self.resolver, "material", f"{pkg.name}.{exp.object_name}", ex)
             self._mat_cache[key] = mat
             return mat
+        if overrides:
+            mat["me3_morph_face"] = overrides.key
 
         mat.use_backface_culling = not mdata.two_sided
         if mdata.unlit:

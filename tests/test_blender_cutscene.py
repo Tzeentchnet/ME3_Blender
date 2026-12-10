@@ -217,7 +217,13 @@ def run_tests() -> None:
     assert all(o.parent in arms.values() for o in meshes), [o.name for o in meshes if o.parent not in arms.values()]
     heads = [o.name for o in meshes if o.parent == arms["HMM_Anderson_"]]
     assert sorted(heads) == ["HMM_Anderson", "HMM_Anderson_HeadSMC"], heads
-    print(f"[PASS] {len(arms)} actors ({', '.join(sorted(n.rstrip('_') for n in arms))}); Shepard stand-in; Kai variant left out")
+    # The stand-in wears the default Shepard's own head; the judges and the guard their morph heads
+    assert arms["HMM_PC_"]["me3_player_face"] == "default"
+    assert any(o.name.endswith("HMM_HED_PROSheppard_MDL") for o in meshes if o.parent == arms["HMM_PC_"])
+    morphs = {o.parent["me3_group"]: o["me3_morph_face"] for o in meshes if o.get("me3_morph_face")}
+    assert morphs == {"HMM_Judge02_": "bioChar_ProEar.Faces.proear_Council01_F", "HMM_Judge03_": "bioChar_ProEar.Faces.proear_Council02_F",
+                      "HMF2_Judge1_": "bioChar_ProEar.Faces.proear_Council03_F", "HMM_Guard_": "bioChar_ProEar.Faces.ProEar_FemaleMedic_F"}, morphs
+    print(f"[PASS] {len(arms)} actors ({', '.join(sorted(n.rstrip('_') for n in arms))}); Shepard stand-in; Kai variant left out; {len(morphs)} morph heads")
 
     # 7. NLA: one strip per AnimControl key, starting at the key's time
     strips = 0
@@ -703,10 +709,92 @@ def run_placed_actor_tests() -> None:
     print(f"[PASS] {len(fx4.meshes)} rockets on their Move keys with their smoke attached; {len(fx4.emitters)} emitters toggled")
 
 
+def _synthetic_save(pkg, face_exp) -> bytes:
+    """A BioMorphFace written the way a save stores the player's MorphHead (references as full
+    paths), between random bytes and after HasMorphHead = 1."""
+    import struct
+
+    import numpy as np
+
+    from_props = _sub("me3_io.properties")
+    morph = _sub("me3_io.morph_face")
+
+    def fstr(text):
+        raw = text.encode("latin-1") + b"\0"
+        return struct.pack("<i", len(raw)) + raw
+
+    def path(uid):
+        return pkg.get_full_object_path(uid) if uid else "None"
+
+    props, r = from_props.parse_export_properties(pkg, face_exp)
+    lods = morph.parse_lod_vertices(bytes(r.read_bytes(r.size - r.tell())))
+    over, _ = from_props.parse_export_properties(pkg, pkg.get_export(props["m_oMaterialOverrides"]))
+    out = fstr(path(props.get("m_oHairMesh", 0))) + struct.pack("<ii", 0, 0)
+    bones = props.get("m_aFinalSkeleton")
+    out += struct.pack("<i", len(bones)) + b"".join(fstr(str(b.get("nName"))) + struct.pack("<3f", *b.get("vPos")) for b in bones)
+    for i in range(4):
+        v = lods[i] if i < len(lods) else np.zeros((0, 3), np.float32)
+        out += struct.pack("<i", len(v)) + v.astype(np.float32).tobytes()
+    sc, co = over.get("m_aScalarOverrides") or [], over.get("m_aColorOverrides") or []
+    tx = [x for x in over.get("m_aTextureOverrides") or [] if x.get("m_pTexture", 0)]
+    out += struct.pack("<i", len(sc)) + b"".join(fstr(str(x.get("nName"))) + struct.pack("<f", x.get("sValue")) for x in sc)
+    out += struct.pack("<i", len(co)) + b"".join(fstr(str(x.get("nName"))) + struct.pack("<4f", *x.get("cValue")) for x in co)
+    out += struct.pack("<i", len(tx)) + b"".join(fstr(str(x.get("nName"))) + fstr(path(x.get("m_pTexture"))) for x in tx)
+    rng = np.random.default_rng(0)
+    return rng.bytes(30000) + fstr("Jane") + struct.pack("<i", 1) + out + rng.bytes(100000)
+
+
+def run_player_face_tests() -> None:
+    """Shepard's face from a save: a synthetic one holding the female medic's morph head."""
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    scene.render.fps, scene.render.fps_base = 30, 1.0
+    scene.me3_props.me3_root = ME3_ROOT
+    resolver = _sub("me3_io.asset_resolver").AssetResolver(ME3_ROOT)
+    pkg = resolver.get_package(PACKAGE)
+    save = os.path.join(OUT_DIR, "me3_test_morph.pcsav")
+    with open(save, "wb") as f:
+        f.write(_synthetic_save(pkg, pkg.find_export_by_path("bioChar_ProEar.Faces.ProEar_FemaleMedic_F")))
+    path = os.path.join(COOKED, PACKAGE + ".pcc")
+    assert bpy.ops.import_scene.me3_cutscene(
+        filepath=path, player="FEMALE", player_save=save, moved_actors=False, effects=False, light_rigs=False,
+    ) == {"FINISHED"}
+    arm = next(o for o in scene.objects if o.get("me3_group") == "HMF_PC_")
+    assert arm["me3_player_face"] == "me3_test_morph.pcsav"
+    parts = {o.name: o for o in arm.children if o.type == "MESH"}
+    assert set(parts) == {"HMF_PC", "HMF_PC_HMF_HED_PROCustom_MDL", "HMF_PC_HMF_HIR_Mom_MDL"}, sorted(parts)
+    head = parts["HMF_PC_HMF_HED_PROCustom_MDL"]
+    assert head["me3_morph_face"] == "me3_test_morph.pcsav" and len(head.data.vertices) == 2390
+    assert all(m.name.endswith(".me3_test_morph") for m in head.data.materials), [m.name for m in head.data.materials]
+    face_mat = next(m for m in head.data.materials if m.get("me3_material_family") == "face")
+    images = {n.image.name for n in face_mat.node_tree.nodes if n.type == "TEX_IMAGE" and n.image}
+    assert any("HMF_HED_PROBase_Face_Diff" in i for i in images), images
+    # The same face on the guard, the NPC it comes from: the same vertices, to within the face
+    # bones' moves (the guard's base head, HMF_HED_PROBase_MDL, has slightly other skin weights)
+    guard = next(o for o in scene.objects if o.get("me3_morph_face") == "bioChar_ProEar.Faces.ProEar_FemaleMedic_F")
+    import numpy as np
+    a = np.empty(len(head.data.vertices) * 3, np.float32)
+    b = np.empty(len(guard.data.vertices) * 3, np.float32)
+    head.data.vertices.foreach_get("co", a)
+    guard.data.vertices.foreach_get("co", b)
+    assert np.abs(a - b).max() < 1e-3, np.abs(a - b).max()
+    # A male Shepard keeps the default head when the save's is female
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.context.scene.me3_props.me3_root = ME3_ROOT
+    assert bpy.ops.import_scene.me3_cutscene(
+        filepath=path, player="MALE", player_save=save, moved_actors=False, effects=False, light_rigs=False,
+    ) == {"FINISHED"}
+    arm = next(o for o in bpy.context.scene.objects if o.get("me3_group") == "HMM_PC_")
+    assert arm["me3_player_face"] == "default"
+    print("[PASS] Shepard's face from a save: base head morphed like the NPC it came from, its hair and materials; "
+          "a male Shepard keeps the default head")
+
+
 if __name__ == "__main__":
     if not ME3_ROOT or not os.path.isdir(COOKED):
         print("[SKIP] Set ME3_ROOT to a Mass Effect 3 install (the folder containing BIOGame) to run these tests.")
     else:
         run_tests()
+        run_player_face_tests()
         run_move_camera_tests()
         run_placed_actor_tests()

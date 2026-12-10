@@ -14,6 +14,7 @@ from .package import ExportEntry, ME3Package
 from .diagnostics import note_issue
 from .game import ME3, GameProfile
 from .lightmap import LightMap, SmcLodData, parse_smc_lod_data
+from .morph_face import actor_morph_head
 from .properties import PropertyCollection, parse_export_properties
 from .skeletal_mesh import is_character_skeleton, parse_skeletal_mesh_bone_names
 
@@ -104,6 +105,10 @@ class SkeletalMeshInstance:
     actor_class: str = ""
     # A cinematic BioStage rig (see is_cinematic_stage)
     stage: bool = False
+    # The actor's MorphHead (BioMorphFace), on its head component (the one whose mesh is the
+    # morph's base head) and on the hair the morph adds. The game applies it at run time
+    # (see morph_face.py).
+    morph_head: Optional[Tuple[ME3Package, ExportEntry]] = None
     # The actor export the component belongs to, and the component's own transform relative to
     # it (None: identity). Cutscenes move the actor and keep the component offset (pawn bodies
     # sit 88 units below the actor).
@@ -365,6 +370,53 @@ def _resolve_component_props_with_archetype(
                 merged[k] = (cur_pkg, aprops.get(k))
 
     return cprops, c_rem, merged
+
+
+def _ref_path(ref: Tuple[ME3Package, ExportEntry]) -> str:
+    return ref[0].get_full_object_path(ref[1].uindex).lower()
+
+
+def morph_meshes(
+    pkg: ME3Package, exp: ExportEntry, resolver: Optional[AssetResolver]
+) -> Tuple[Optional[str], Optional[Tuple[ME3Package, ExportEntry]]]:
+    """A BioMorphFace's base head (lower-case full path) and hair mesh, without its vertices."""
+    props, _ = parse_export_properties(pkg, exp)
+    out = []
+    for name in ("m_oBaseHead", "m_oHairMesh"):
+        uid = props.get(name, 0)
+        res = (resolver.resolve_object(pkg, uid) if resolver else ((pkg, pkg.get_export(uid)) if uid > 0 else None)) if isinstance(uid, int) and uid else None
+        out.append(res if res is not None and res[1] is not None and res[1].class_name == "SkeletalMesh" else None)
+    return (_ref_path(out[0]) if out[0] is not None else None), out[1]
+
+
+def _add_morph_hair(
+    instances: List["SkeletalMeshInstance"],
+    first: int,
+    hair: Tuple[ME3Package, ExportEntry],
+    name: str,
+) -> None:
+    """The game puts the morph head's hair on the pawn's hair component at run time. When the
+    actor's instances (from `first` on) have a morph head but no hair mesh (`_HIR_` in the name),
+    add one attached like the head."""
+    mine = instances[first:]
+    head = next((i for i in mine if i.morph_head is not None), None)
+    if head is None or any("_hir_" in i.mesh_export.object_name.lower() for i in mine):
+        return
+    instances.append(
+        SkeletalMeshInstance(
+            name=name,
+            mesh_pkg=hair[0],
+            mesh_export=hair[1],
+            local_to_world=head.local_to_world,
+            hidden=head.hidden,
+            parent_component_uid=head.parent_component_uid,
+            actor_class=head.actor_class,
+            actor_uid=head.actor_uid,
+            component_local=head.component_local,
+            lighting_channels=head.lighting_channels,
+            morph_head=head.morph_head,
+        )
+    )
 
 
 def _resolve_material_overrides(
@@ -864,6 +916,18 @@ def parse_level(
                 level_data.skipped_characters += 1
                 comp_exps = []
 
+        # The actor's morph head, and the base head and hair it names (by lower-case full path)
+        morph_ref = morph_base = morph_hair = None
+        if any(c.class_name == "SkeletalMeshComponent" for c in comp_exps):
+            try:
+                morph_ref = actor_morph_head(pkg, a_exp, aprops, resolver)
+                if morph_ref is not None:
+                    morph_base, morph_hair = morph_meshes(morph_ref[0], morph_ref[1], resolver)
+            except Exception as ex:
+                note_issue(resolver, "morph head", f"{pkg.name}.{a_exp.object_name}", ex)
+                morph_ref = None
+        n_skel_before = len(level_data.skeletal_instances)
+
         for c_exp in comp_exps:
             if c_exp.class_name == "StaticMeshComponent":
                 try:
@@ -935,6 +999,7 @@ def parse_level(
                     pac_raw = _cprops.get("ParentAnimComponent", 0)
                     pac_uid = pac_raw if isinstance(pac_raw, int) and pac_raw > 0 else 0
                     inst_name = f"{a_exp.object_name}_{a_exp.uindex}_{c_exp.object_name}" if pac_uid > 0 else f"{a_exp.object_name}_{a_exp.uindex}"
+                    is_morph_head = morph_base is not None and _ref_path(m_res) == morph_base
                     level_data.skeletal_instances.append(
                         SkeletalMeshInstance(
                             name=inst_name,
@@ -954,10 +1019,14 @@ def parse_level(
                                 movable=True,
                                 light_environment=True,
                             ),
+                            morph_head=morph_ref if is_morph_head else None,
                         )
                     )
                 except Exception as ex:
                     note_issue(resolver, "skeletal mesh actor", f"{pkg.name}.{a_exp.object_name}", ex)
+
+        if morph_hair is not None:
+            _add_morph_hair(level_data.skeletal_instances, n_skel_before, morph_hair, f"{a_exp.object_name}_{a_exp.uindex}_MorphHair")
 
         lc_uid = aprops.get("LightComponent", 0)
         if isinstance(lc_uid, int) and lc_uid > 0:

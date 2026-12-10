@@ -22,6 +22,7 @@ own copies of the actors the cutscene builds are hidden (hide_level_copies).
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass, field
 from typing import Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
@@ -56,6 +57,12 @@ from ..me3_io.matinee import (
     locate_group_actor,
     resolve_move_camera,
     source_frame,
+)
+from ..me3_io.morph_face import (
+    MorphFace,
+    find_morph_face,
+    morph_face_from_save,
+    read_save_morph_head,
 )
 from ..me3_io.package import ME3Package
 from .anim_builder import _sample_positions, _sample_rotations, build_action_on_armature
@@ -356,11 +363,21 @@ def build_cutscene_cameras(
 # Actors: characters and props
 # ---------------------------------------------------------------------------
 
-# The player is filled in at runtime (SeqVar_Player). Stand-in: the casual outfit and the base
-# player head (Shepard's own face is a morph, which the importer doesn't apply yet).
+# The player is filled in at runtime (SeqVar_Player). Stand-in: the casual outfit, then the
+# default Shepard's own head (and hair): unique heads, not morphs. A custom Shepard (a save's
+# morph head) wears the character creator's base head instead, named by PLAYER_BASE_FACES'
+# m_oBaseHead, with the morph applied and the morph's hair.
 PLAYER_STAND_INS = {
-    "HMM": (("BIOG_HMM_ARM_CTH_R", "HMM_ARM_CTHa_MDL"), ("BIOG_HMM_HED_PROMorph", "HMM_HED_PROCustom_MDL")),
-    "HMF": (("BIOG_HMF_ARM_CTH_R", "HMF_ARM_CTHa_MDL"), ("BIOG_HMF_HED_PROMorph_R", "HMF_HED_PROCustom_MDL")),
+    "HMM": (("BIOG_HMM_ARM_CTH_R", "HMM_ARM_CTHa_MDL"), ("BIOG_HMM_HED_PROMorph", "HMM_HED_PROSheppard_MDL")),
+    "HMF": (
+        ("BIOG_HMF_ARM_CTH_R", "HMF_ARM_CTHa_MDL"),
+        ("BIOG_HMF_HED_PROMorph_R", "HMF_HED_PROShepard_MDL"),
+        ("BIOG_HMF_HIR_PRO", "HMF_HIR_PROShepard_MDL"),
+    ),
+}
+PLAYER_BASE_FACES = {
+    "HMM": ("BIOG_MORPH_FACE", "Player_Base_Male"),
+    "HMF": ("BIOG_MORPH_FACE", "Player_Base_Female"),
 }
 
 
@@ -369,6 +386,7 @@ class CutsceneActorStats:
     characters: List[str] = field(default_factory=list)  # group names
     props: List[str] = field(default_factory=list)
     stand_ins: List[str] = field(default_factory=list)  # player groups built from PLAYER_STAND_INS
+    player_faces: Dict[str, str] = field(default_factory=dict)  # stand-in group -> its face's source
     alternates: List[str] = field(default_factory=list)  # groups whose actor another group already drives
     skipped: List[str] = field(default_factory=list)  # left out by the options
     missing: List[str] = field(default_factory=list)  # bound actor not found or not skeletal
@@ -561,15 +579,62 @@ def _play_keys_on_nla(
     return made, missing
 
 
+def _face_kwargs(face: Optional[MorphFace], m_pkg: ME3Package, m_exp) -> dict:
+    """build_skeletal_mesh arguments for a stand-in part: the face on its base head, its material
+    parameters on its hair, nothing on the body."""
+    if face is None:
+        return {}
+    key = m_pkg.canonical_object_key(m_exp.uindex)
+    if face.base_head is not None and face.base_head[0].canonical_object_key(face.base_head[1].uindex) == key:
+        return {"morph": face}
+    if face.hair_mesh is not None and face.hair_mesh[0].canonical_object_key(face.hair_mesh[1].uindex) == key:
+        return {"material_overrides": face.overrides} if face.overrides else {}
+    return {}
+
+
+def save_player_faces(path: str, resolver: AssetResolver, mesh_builder: MeshBuilder) -> Dict[str, MorphFace]:
+    """The player's face from a save, keyed by head kind ("HMM" / "HMF"; for build_cutscene_actors'
+    player_faces). The kind is the base face (PLAYER_BASE_FACES) whose head the save's LOD 0 fits.
+    Empty, with the reason in the issue log, when the save has no morph head that fits."""
+    name = os.path.basename(path)
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+        head = read_save_morph_head(data)
+    except Exception as ex:
+        note_issue(resolver, "save morph head", name, ex)
+        return {}
+    if head is None:
+        note_issue(resolver, "save morph head", name, ValueError("no morph head found (a default-face Shepard has none)"))
+        return {}
+    bases = []
+    for kind, (p_name, f_name) in PLAYER_BASE_FACES.items():
+        ref = find_morph_face(resolver, p_name, f_name)
+        base = mesh_builder.morph_face(ref) if ref is not None else None
+        if base is not None and base.base_head is not None and base.lod_vertices:
+            bases.append((kind, base.base_head, len(base.lod_vertices[0])))
+        else:
+            note_issue(resolver, "save morph head", f"{p_name}.{f_name}", FileNotFoundError("base face not found"))
+    kind, face = morph_face_from_save(head, resolver, bases, name)
+    if kind is None:
+        note_issue(resolver, "save morph head", name, ValueError(f"no player head has {len(head.lod_vertices[0])} vertices"))
+        return {}
+    return {kind: face}
+
+
 def _build_parts(
     mesh_builder: MeshBuilder,
     parts: Sequence[Tuple[ME3Package, object, object]],
     collection: bpy.types.Collection,
     name: str,
     mat_builder,
+    face: Optional[MorphFace] = None,
 ) -> Optional[bpy.types.Object]:
     """Build (mesh package, mesh export, SkeletalMeshInstance or None) parts; the first is the body and
-    the rest go onto its armature. Returns the armature."""
+    the rest go onto its armature. Returns the armature.
+
+    A part with an instance gets the instance's morph head (its actor's); the stand-in's parts
+    (no instance) get `face`."""
     arm = None
     for i, (m_pkg, m_exp, inst) in enumerate(parts):
         if i == 0:
@@ -578,9 +643,14 @@ def _build_parts(
             part_name = f"{name}_{inst.name.rsplit('_', 1)[-1]}"  # SFXStuntActor_8622_HeadSMC -> <name>_HeadSMC
         else:
             part_name = f"{name}_{m_exp.object_name}"
+        if inst is not None:
+            extra = mesh_builder.morph_kwargs(m_pkg, m_exp, inst.morph_head, any(inst.material_overrides))
+        else:
+            extra = _face_kwargs(face, m_pkg, m_exp)
         try:
             a, mesh_obj, _sk = mesh_builder.build_skeletal_mesh(
                 m_pkg, m_exp, collection=collection, name_override=part_name, target_armature=arm, share_data=False,
+                **extra,
             )
         except EmptyMeshError:
             continue
@@ -727,13 +797,17 @@ def build_cutscene_actors(
     placed: bool = True,
     hide_level_copies: bool = True,
     finder: Optional[ActorFinder] = None,
+    player_faces: Optional[Dict[str, MorphFace]] = None,
 ) -> CutsceneActorStats:
     """Build the skeletal actors `cs` drives and play their Matinee keys.
 
     Each group with AnimControl keys and an actor gets the actor's skeletal meshes (body first,
     head, hair and headgear on its armature) in a `<cutscene>_Actors` collection, its keys as NLA
-    strips, and its Move / DrawScale3D tracks as keys on the armature object. `player` ("MALE",
-    "FEMALE" or "NONE") picks which player group gets a stand-in (see PLAYER_STAND_INS).
+    strips, and its Move / DrawScale3D tracks as keys on the armature object. A head whose actor
+    has a morph head gets its vertices, face bones and hair. `player` ("MALE", "FEMALE" or
+    "NONE") picks which player group gets a stand-in (see PLAYER_STAND_INS): the casual outfit
+    with the default Shepard's head, or the face `player_faces` gives for its head kind ("HMM" /
+    "HMF"; a save's, see save_player_faces) on the character creator's base head.
 
     With `placed`, the skeletal actors the cutscene only moves, shows or hides are built too
     (Cutscene.placed_groups): ships, and characters that play gestures the game picks at runtime,
@@ -765,6 +839,7 @@ def build_cutscene_actors(
         comp_local = None
         base = ((0.0, 0.0, 0.0), (0, 0, 0), 1.0, (1.0, 1.0, 1.0))
         stand_in = False
+        face: Optional[MorphFace] = None
         key: Optional[Tuple[str, int]] = None
         saved = mathutils.Matrix.Identity(4)
         level_names: Set[str] = set()
@@ -776,14 +851,23 @@ def build_cutscene_actors(
             if not characters or want_player == "NONE" or (want_player == "FEMALE") != (kind == "HMF"):
                 stats.skipped.append(group.name)
                 continue
+            face = (player_faces or {}).get(kind)
+            if face is not None and face.base_head is None:
+                face = None
             parts = []
-            for p_name, m_name in PLAYER_STAND_INS[kind]:
+            for i, (p_name, m_name) in enumerate(PLAYER_STAND_INS[kind]):
+                if i > 0 and face is not None:
+                    break  # the face's base head and hair below
                 p_pkg = resolver.get_package(p_name)
                 m_exp = next((e for e in p_pkg.find_exports_by_class("SkeletalMesh") if e.object_name == m_name), None) if p_pkg else None
                 if m_exp is None:
                     note_issue(resolver, "cutscene stand-in", f"{p_name}.{m_name}", FileNotFoundError("not found"))
                     continue
                 parts.append((p_pkg, m_exp, None))
+            if face is not None and parts:
+                parts.append((*face.base_head, None))
+                if face.hair_mesh is not None:
+                    parts.append((*face.hair_mesh, None))
             if not parts:
                 stats.missing.append(group.name)
                 continue
@@ -831,7 +915,7 @@ def build_cutscene_actors(
                 note_issue(resolver, "cutscene actor", f"{cs.name}.{group.name}", ex)
 
         try:
-            arm = _build_parts(mesh_builder, parts, col, name, mat_builder)
+            arm = _build_parts(mesh_builder, parts, col, name, mat_builder, face if stand_in else None)
         except Exception as ex:
             note_issue(resolver, "cutscene actor", f"{cs.name}.{group.name}", ex)
             stats.missing.append(group.name)
@@ -842,6 +926,8 @@ def build_cutscene_actors(
         arm["me3_group"] = group.name
         if stand_in:
             arm["me3_stand_in"] = True
+            arm["me3_player_face"] = face.source if face is not None else "default"
+            stats.player_faces[group.name] = face.source if face is not None else "the default Shepard's head"
         if key is not None:
             arm["me3_level_actor"] = f"{a_pkg.name}.{finder.info(a_pkg, key[1]).name}" if finder.info(a_pkg, key[1]) else a_pkg.name
 

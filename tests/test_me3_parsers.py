@@ -18,6 +18,7 @@ from me3_io.animation import list_anim_sets, parse_anim_set
 from me3_io.asset_resolver import AssetResolver
 from me3_io.level import parse_level
 from me3_io.material import parse_material
+from me3_io.morph_face import bone_offsets, bone_world_positions, find_morph_face, parse_morph_face, skinned_offsets
 from me3_io.package import ME3Package
 from me3_io.properties import parse_export_properties
 from me3_io.sfar import SfarArchive
@@ -245,6 +246,34 @@ def run_all() -> None:
     assert garrus_body_inst.component_uid > 0
     assert garrus_head_inst.parent_component_uid == garrus_body_inst.component_uid
     print("[PASS] Character attachment links: Garrus, Kaidan, EDI, BioD_Nor_134RomGarrus")
+
+    # Morph heads. The character creator's base faces are the base heads unchanged
+    for name, head in (("Player_Base_Male", "HMM_HED_PROCustom_MDL"), ("Player_Base_Female", "HMF_HED_PROCustom_MDL")):
+        ref = find_morph_face(resolver, "BIOG_MORPH_FACE", name)
+        face = parse_morph_face(*ref, resolver)
+        assert face.base_head[1].object_name == head and len(face.lod_vertices) == 3
+        sk = parse_skeletal_mesh(*face.base_head)
+        assert np.array_equal(face.vertices_for(len(sk.positions)), sk.positions)
+        assert len(face.bone_positions) == 33 and not np.any(bone_offsets(sk.bones, face.bone_positions))
+    # NPC stunt actors name theirs as MorphHead (on the archetype): the head component holds the base head
+    inv_pkg = resolver.get_package("BioD_ProEar_140Invasion")
+    lvl_inv = parse_level(inv_pkg, resolver=resolver, include_hidden=True, ignore_characters=False)
+    morphed = {s.morph_head[1].object_name: s.mesh_export.object_name for s in lvl_inv.skeletal_instances if s.morph_head is not None}
+    assert morphed == {"proear_Council01_F": "HMM_HED_PROAverage_MDL", "proear_Council02_F": "HMM_HED_PROAverage_MDL",
+                       "proear_Council03_F": "HMF_HED_PROBase_MDL", "ProEar_FemaleMedic_F": "HMF_HED_PROBase_MDL"}, morphed
+    medic = parse_morph_face(inv_pkg, inv_pkg.find_export_by_path("bioChar_ProEar.Faces.ProEar_FemaleMedic_F"), resolver)
+    sk = parse_skeletal_mesh(*medic.base_head)
+    names = [b.name for b in sk.bones]
+    # The bone chain puts each eye bone at its eyeball's centre (checks the rotation convention)
+    world = bone_world_positions(sk.bones)
+    for eye in ("Eye_Left", "Eye_Right"):
+        i = names.index(eye)
+        rigid = (sk.bone_indices[:, 0] == i) & (sk.bone_weights[:, 0] > 0.99)
+        assert np.linalg.norm(sk.positions[rigid].mean(0) - world[i]) < 0.1
+    # The face bones move (lips, lids, eyes, by up to ~0.7 cm) on top of the morphed positions
+    moved = skinned_offsets(sk.bone_indices, sk.bone_weights, bone_offsets(sk.bones, medic.bone_positions))
+    assert 0.3 < np.linalg.norm(moved, axis=1).max() < 2.0
+    print(f"[PASS] Morph heads: creator base faces, {len(morphed)} NPC MorphHeads on their base heads, face bones on top")
 
 
 if __name__ == "__main__":

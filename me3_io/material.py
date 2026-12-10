@@ -783,12 +783,37 @@ def _gather_material_recursive(
                 mat.diffuse_tex = only_ref
 
 
+def _apply_parameter_overrides(mat: MaterialData, overrides, declared: Optional[Set[str]]) -> None:
+    """Run-time parameter values (a morph head's BioMaterialOverride, see morph_face.py) set ahead
+    of the instance chain, so they win. Names the master doesn't declare are ignored, as in game."""
+
+    def wanted(name: str) -> bool:
+        return bool(name) and name != "None" and (declared is None or name.lower() in declared)
+
+    for pname, (tpkg, texp) in overrides.textures.items():
+        if not wanted(pname):
+            continue
+        ref = TextureRef(param_name=pname, pkg=tpkg, export=texp)
+        mat.all_textures.setdefault(pname, ref)
+        _append_referenced_texture(mat, ref)
+        _assign_slot(mat, _classify_texture_slot(pname, texp.object_name), ref)
+    for pname, val in overrides.vectors.items():
+        if wanted(pname):
+            mat.vectors.setdefault(pname, tuple(val))
+    for pname, val in overrides.scalars.items():
+        if wanted(pname):
+            mat.scalars.setdefault(pname, float(val))
+
+
 def parse_material(
     pkg: ME3Package,
     exp: ExportEntry,
     resolver: Optional[AssetResolver] = None,
+    overrides=None,
 ) -> MaterialData:
-    """Parse a Material or MaterialInstanceConstant (following Parent chain)."""
+    """Parse a Material or MaterialInstanceConstant (following Parent chain).
+
+    `overrides`: a morph_face.ParameterOverrides whose values win over the instance chain's."""
     mat = MaterialData(name=exp.object_name, full_path=pkg.get_full_object_path(exp.uindex))
     declared = None
     if exp.class_name in (*_INSTANCE_CLASSES, "RvrEffectsMaterialUser"):
@@ -796,5 +821,7 @@ def parse_material(
             declared = master_parameter_names(pkg, exp, resolver)
         except Exception as ex:
             note_issue(resolver, "material parameters", f"{pkg.name}.{exp.object_name}", ex)
+    if overrides:
+        _apply_parameter_overrides(mat, overrides, declared)
     _gather_material_recursive(pkg, exp, resolver, mat, set(), declared)
     return mat

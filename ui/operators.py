@@ -18,6 +18,7 @@ from ..blender_import.cutscene_builder import (
     build_cutscene_cameras,
     build_cutscene_effects,
     build_cutscene_lights,
+    save_player_faces,
 )
 from ..blender_import.level_builder import LevelImportOptions, exclude_from_view_layer, import_level_package
 from ..blender_import.material_builder import MaterialBuilder
@@ -788,7 +789,7 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
         name="Shepard",
         description=(
             "The game fills in the player at runtime. Pick which Shepard group gets a stand-in model "
-            "(casual outfit, default head: Shepard's own face is not imported)"
+            "(casual outfit, with the default face or the one from the save below)"
         ),
         items=(
             ("MALE", "Male", "Stand-in for the male Shepard group (HMM_PC_)"),
@@ -796,6 +797,15 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
             ("NONE", "None", "No Shepard"),
         ),
         default="MALE",
+    )
+    player_save: StringProperty(
+        name="Shepard's Face From Save",
+        description=(
+            "A Mass Effect 3 save (.pcsav) whose custom Shepard face the stand-in wears: head shape, skin, eyes, "
+            "hair and make-up. Empty: the game's default face. The save's Shepard must match the Shepard picked above"
+        ),
+        subtype="FILE_PATH",
+        default="",
     )
     moved_actors: BoolProperty(
         name="Moved Actors",
@@ -876,11 +886,22 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
                 mesh_builder = MeshBuilder(resolver=resolver, mat_builder=mat_builder)
                 finder = ActorFinder(pkg, resolver)
                 if want_actors:
+                    faces = None
+                    if self.player_save.strip() and self.player != "NONE":
+                        save = bpy.path.abspath(self.player_save.strip())
+                        faces = save_player_faces(save, resolver, mesh_builder)
+                        want = "HMF" if self.player == "FEMALE" else "HMM"
+                        if faces and want not in faces:
+                            note_issue(
+                                resolver, "save morph head", os.path.basename(save),
+                                ValueError(f"the save's Shepard is {'female' if 'HMF' in faces else 'male'}: the stand-in keeps the default face"),
+                            )
                     actors = build_cutscene_actors(
                         pkg, cs, resolver, mesh_builder,
                         collection=stats.collection, scene=context.scene,
                         characters=self.characters, props=self.props, player=self.player,
                         placed=self.moved_actors, hide_level_copies=self.hide_level_copies, finder=finder,
+                        player_faces=faces,
                     )
                 if self.moved_actors or self.effects:
                     effects = build_cutscene_effects(
@@ -899,6 +920,8 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
         msg = f"Imported {cs.name}: {stats.cameras} cameras, {stats.markers} cuts, {stats.frames} frames"
         if actors is not None:
             msg += f", {len(actors.characters) + len(actors.stand_ins)} characters, {len(actors.props)} props"
+            for group, source in actors.player_faces.items():
+                print(f"    {group.rstrip('_')}'s face: {source}")
             for label, names in (
                 ("stand-in", actors.stand_ins),
                 ("in their reference pose (the game picks their gestures at runtime)", actors.posed),
