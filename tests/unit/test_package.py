@@ -108,7 +108,8 @@ def test_oodle_package_blocks(monkeypatch):
     pkg = ME3Package("BIOA_Test.pcc", raw_bytes=raw)
     assert pkg.game is LE1 and pkg.compression_flags == 0x400
     assert bytes(pkg.get_export_bytes(pkg.exports[0])) == bytes(range(256)) * 2000
-    assert len(calls) == 2 and calls[0] == 0x40000  # two 256 KiB blocks
+    # Two blocks, the first a full 256 KiB. They decode on a thread pool, in either order.
+    assert len(calls) == 2 and max(calls) == 0x40000
 
 
 def test_oodle_missing_is_explained(monkeypatch, tmp_path):

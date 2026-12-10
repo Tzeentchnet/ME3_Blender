@@ -585,6 +585,11 @@ def run_blender_tests() -> None:
     assert all(o.data.get("me3_key") is not None for o in vert_lit), "vertex light-mapped instance lost its shared mesh"
     for o in vert_lit:
         _check_vertex_data(o, "me3_lightmap")
+    # Type 1's max components go in a second attribute, which the variants weight per pixel
+    dir_lit = [o for o in vert_lit if o.modifiers.get("ME3 me3_lightmap_dir") is not None]
+    assert dir_lit, "vertex light-maps lost their second coefficient"
+    for o in dir_lit:
+        _check_vertex_data(o, "me3_lightmap_dir")
     lm_variant_count = sum(1 for m in bpy.data.materials if m.get("me3_lightmap_base"))
     assert not any(m.get("me3_unlit") for m in bpy.data.materials if m.get("me3_lightmap_base")), "unlit material given baked light"
     print(f"[PASS] Baked lighting BioA_Nor_200: {len(vert_lit)} vertex + {len(tex_lit)} texture light-mapped, "

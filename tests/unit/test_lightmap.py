@@ -11,7 +11,10 @@ from me3_io.lightmap import (
     LMT_SIMPLE_VERTEX,
     LMT_VECTOR_TEXTURE,
     LMT_VECTOR_VERTEX,
+    HL2_BASIS,
+    hl2_weights,
     parse_smc_lod_data,
+    vertex_coefficients,
     vertex_irradiance,
 )
 
@@ -105,6 +108,44 @@ def test_type3_vertex_vector_flat_normal():
     assert irr[1, 0] == pytest.approx(0.25, abs=0.01)  # cos 60
     # (127, 127, 127) is a tiny direction of (-0.004, ...): normalised it still points up the normal
     assert irr.shape == (3, 3)
+
+
+def test_hl2_basis_and_weights():
+    # Orthonormal basis, each vector 54.7 degrees off the normal: a flat normal weights each 1/3
+    np.testing.assert_allclose(HL2_BASIS @ HL2_BASIS.T, np.eye(3), atol=1e-6)
+    np.testing.assert_allclose(hl2_weights(np.array([[0.0, 0.0, 1.0]])), [[1 / 3] * 3], atol=1e-6)
+    # A normal along B_0 takes all of coefficient 0; the others fall to the 1e-6 floor
+    np.testing.assert_allclose(hl2_weights(HL2_BASIS[:1]), [[1.0, 1e-6, 1e-6]], atol=1e-6)
+
+
+def test_type1_normal_mapped():
+    # max components (bytes B, G, R) = (0, 0, 255): only basis 0 has light
+    samples = bytes([0, 0, 255, 255, 0, 0, 255, 255])
+    body = struct.pack("<i", 99) + _bulk(samples, 8) + struct.pack("<9f", 1, 1, 1, 1, 1, 1, 1, 1, 1) + struct.pack("<4i", 0, 0, 0, 0)
+    lm = _parse(_lod_header() + struct.pack("<i", LMT_1D) + _guids([GUID_A]) + body + _no_vcols()).light_map
+    colour, max_comp = vertex_coefficients(lm)
+    np.testing.assert_allclose(max_comp, [[1.0, 0.0, 0.0]], atol=1e-6)
+    assert vertex_irradiance(lm)[0, 0] == pytest.approx(1 / 3, abs=1e-5)
+    assert vertex_irradiance(lm, HL2_BASIS[0])[0, 0] == pytest.approx(1.0, abs=1e-5)  # facing basis 0
+    assert vertex_irradiance(lm, HL2_BASIS[1])[0, 0] == pytest.approx(1e-6, abs=1e-6)  # facing away
+
+
+def test_type3_normal_mapped():
+    tilted = [127 + round(127.5 * np.sin(np.pi / 3)), 127, 127 + round(127.5 * 0.5), 255]
+    samples = bytes([255, 255, 255, 255] + tilted)
+    body = struct.pack("<i", 0) + _bulk(samples, 8) + struct.pack("<6f", 1, 1, 1, 1, 1, 1)
+    lm = _parse(_lod_header() + struct.pack("<i", LMT_VECTOR_VERTEX) + _guids([GUID_A]) + body + _no_vcols()).light_map
+    colour, light = vertex_coefficients(lm)
+    assert np.linalg.norm(light[0]) == pytest.approx(1.0, abs=1e-6)
+    # A normal-mapped normal turned towards the light gets all of it, one turned away none
+    assert vertex_irradiance(lm, light[0])[0, 0] == pytest.approx(1.0, abs=1e-5)
+    assert vertex_irradiance(lm, -light[0])[0, 0] == 0.0
+
+
+def test_type5_has_no_second_coefficient():
+    body = struct.pack("<i", 0) + _bulk(bytes([255, 128, 0, 255]), 4) + struct.pack("<3f", 1, 1, 1)
+    lm = _parse(_lod_header() + struct.pack("<i", LMT_SIMPLE_VERTEX) + _guids([]) + body + _no_vcols()).light_map
+    assert vertex_coefficients(lm)[1] is None
 
 
 def test_type5_vertex_simple_gamma():

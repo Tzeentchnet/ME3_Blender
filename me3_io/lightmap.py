@@ -16,6 +16,16 @@ parse ends exactly at the end of its export).
 Texture coefficients are decoded as `texel * scale + bias` (bias is 0 for type 2). Colour
 atlases are sRGB textures; type 4's direction atlas is linear. Vertex samples are bytes
 decoded with a 2.2 power curve.
+
+The maths here follows the game's base-pass shaders for each light-map policy, read from
+RefShaderCache-PC-D3D-SM3.upk (docs/file-formats.md 3.6). Irradiance per type, for the
+normal-mapped normal n:
+    1, 2  colour * sum_i M_i * max(1e-6, saturate(n . B_i)^2)   (tangent space, HL2 basis)
+    3     colour * saturate(n . normalize(L))                    (tangent space)
+    4     colour * saturate(n . L), L not normalised              (world space)
+    5, 6  max(|colour|, 1e-6)
+The shaders also add a specular term with the same light-map colour and direction; the
+import leaves it out, as it depends on each master material's specular maths.
 """
 
 from __future__ import annotations
@@ -180,17 +190,37 @@ def _gamma22(b: np.ndarray) -> np.ndarray:
     return np.power(b.astype(np.float32) / 255.0, 2.2)
 
 
-def vertex_irradiance(lm: LightMap) -> Optional[np.ndarray]:
-    """Per-vertex linear RGB irradiance, (N, 3) float32, for the surface's own normal.
+# UE3's HL2 basis for directional light-maps (types 1 and 2), in tangent space. The game's
+# shaders weight coefficient i by max(1e-6, saturate(n . B_i) ^ 2).
+HL2_BASIS = np.array(
+    [
+        [0.0, np.sqrt(2.0 / 3.0), 1.0 / np.sqrt(3.0)],
+        [-1.0 / np.sqrt(2.0), -1.0 / np.sqrt(6.0), 1.0 / np.sqrt(3.0)],
+        [1.0 / np.sqrt(2.0), -1.0 / np.sqrt(6.0), 1.0 / np.sqrt(3.0)],
+    ],
+    dtype=np.float32,
+)
+FLAT_NORMAL = np.array([0.0, 0.0, 1.0], dtype=np.float32)
 
-    This is what the game's shaders produce for an unperturbed (flat) tangent-space
-    normal; normal maps would modulate it.
-      type 1: colour * mean(max components), the HL2 basis weights being 1/3 each.
-              Stock UE3 FColors: bytes are B, G, R, A.
-      type 3: colour * saturate(normalize(L).z). BioWare's layout: colour RGB = bytes
-              0-2, and L = bytes 4-6 / 127.5 - 1 with z in byte 6 (byte 6 is >= 127,
-              the upper hemisphere, in every lit sample of the levels checked).
-      type 5: colour, bytes 0-2 as RGB like type 3 (assumed: no ME3 level checked uses it).
+
+def hl2_weights(n_tangent: np.ndarray) -> np.ndarray:
+    """(N, 3) basis weights for unit tangent-space normals (UE3's own tangent space)."""
+    d = np.clip(np.asarray(n_tangent, np.float32) @ HL2_BASIS.T, 0.0, 1.0)
+    return np.maximum(d * d, 1e-6)
+
+
+def vertex_coefficients(lm: LightMap) -> Optional[Tuple[np.ndarray, Optional[np.ndarray]]]:
+    """A vertex light-map's decoded samples: (colour, second), each (N, 3) float32 or None.
+
+    Decoded as the game's vertex shaders do: max(|v|, 1e-6) ^ 2.2 * scale for colours, and
+    v * 2/255 - 1 for type 3's direction (a UBYTE4 stream).
+      type 1: colour, and the three HL2 max components. Stock UE3 FColors, bytes B, G, R, A,
+              which D3DCOLOR streams read as R, G, B (confirmed by the light colours of
+              single-hue light-maps: 329 against 172 components in 173 levels).
+      type 3: colour (bytes 0-2) and the dominant light direction, normalised, in UE3's
+              tangent space (bytes 4-6; byte 6, z, is >= 127 in every lit sample checked).
+              The colour's order makes no visible difference: these colours are near grey.
+      type 5: colour (bytes 0-2, as type 3), no second coefficient. 2 components in 173 levels.
     """
     s = lm.samples
     if s is None or not lm.is_vertex or not lm.scales:
@@ -198,15 +228,40 @@ def vertex_irradiance(lm: LightMap) -> Optional[np.ndarray]:
     if lm.kind == LMT_SIMPLE_VERTEX:
         if s.shape[1] < 3:
             return None
-        return (_gamma22(s[:, 0:3]) * np.asarray(lm.scales[0], np.float32)).astype(np.float32)
+        return (_gamma22(s[:, 0:3]) * np.asarray(lm.scales[0], np.float32)).astype(np.float32), None
     if s.shape[1] < 8 or len(lm.scales) < 2:
         return None
     if lm.kind == LMT_1D:
         colour = _gamma22(s[:, [2, 1, 0]]) * np.asarray(lm.scales[0], np.float32)
         max_comp = _gamma22(s[:, [6, 5, 4]]) * np.asarray(lm.scales[1], np.float32)
-        return (colour * max_comp.mean(axis=1, keepdims=True)).astype(np.float32)
+        return colour.astype(np.float32), max_comp.astype(np.float32)
     colour = _gamma22(s[:, 0:3]) * np.asarray(lm.scales[0], np.float32)
     d = s[:, 4:7].astype(np.float32) / 127.5 - 1.0
-    length = np.linalg.norm(d, axis=1)
-    cos = np.where(length > 1e-6, d[:, 2] / np.maximum(length, 1e-6), 0.0)
-    return (colour * np.clip(cos, 0.0, 1.0)[:, None]).astype(np.float32)
+    length = np.linalg.norm(d, axis=1, keepdims=True)
+    d = np.where(length > 1e-6, d / np.maximum(length, 1e-6), 0.0)
+    return colour.astype(np.float32), d.astype(np.float32)
+
+
+def vertex_irradiance(lm: LightMap, n_tangent: Optional[np.ndarray] = None) -> Optional[np.ndarray]:
+    """Per-vertex linear RGB irradiance, (N, 3) float32, as the game's pixel shaders compute it.
+
+    `n_tangent` is the shading normal in UE3's tangent space, (3,) or (N, 3), unit length; by
+    default the surface's own normal (0, 0, 1). The Blender materials do the same per pixel
+    with the normal map's texel.
+      type 1: colour * dot(max components, hl2_weights(n)); 1/3 each for the flat normal.
+      type 3: colour * saturate(n . L).
+      type 5: colour.
+    """
+    coeffs = vertex_coefficients(lm)
+    if coeffs is None:
+        return None
+    colour, second = coeffs
+    if second is None:
+        return colour
+    n = FLAT_NORMAL if n_tangent is None else np.asarray(n_tangent, np.float32)
+    n = np.broadcast_to(n, second.shape)
+    if lm.kind == LMT_1D:
+        w = (second * hl2_weights(n)).sum(axis=1, keepdims=True)
+    else:
+        w = np.clip((second * n).sum(axis=1, keepdims=True), 0.0, 1.0)
+    return (colour * w).astype(np.float32)
