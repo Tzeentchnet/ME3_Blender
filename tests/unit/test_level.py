@@ -45,3 +45,21 @@ def test_display_name_keeps_file_spelling(tmp_path):
     assert res.display_name("biop_nor") == "BioP_Nor"
     assert res.display_name("BIOP_NOR") == "BioP_Nor"
     assert res.display_name("unknown_pkg") == "unknown_pkg"
+
+
+def test_cinematic_stages():
+    from types import SimpleNamespace
+    from me3_io.level import is_cinematic_stage, stage_component_uids
+
+    assert is_cinematic_stage("BioStage_104", "BioStage")
+    assert is_cinematic_stage("BioStage_Convo_3", "SkeletalMeshActorMAT")
+    assert not is_cinematic_stage("SkeletalMeshActor_12", "SkeletalMeshActor")
+    assert not is_cinematic_stage("SFXStuntActor_1864", "SFXStuntActor")
+
+    def inst(uid, parent=0, stage=False):
+        return SimpleNamespace(component_uid=uid, parent_component_uid=parent, stage=stage)
+
+    # 1 is a stage, 2 hangs off it, 3 hangs off 2; 4 is a door with an attachment 5
+    insts = [inst(3, parent=2), inst(2, parent=1), inst(1, stage=True), inst(4), inst(5, parent=4), inst(6, parent=99)]
+    assert stage_component_uids(insts) == {1, 2, 3}
+    assert stage_component_uids([inst(7, parent=8), inst(8, parent=7)]) == set()  # a cycle ends

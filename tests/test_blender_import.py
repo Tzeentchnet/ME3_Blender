@@ -505,6 +505,19 @@ def run_blender_tests() -> None:
     cat_lights = [o for o in bpy.data.collections["BioP_Cat002"].all_objects if o.type == "LIGHT"]
     assert stats.lights_hidden == 0 and not any(o.hide_get() for o in cat_lights)
     print(f"[PASS] Mesh Names: {len(static_objs)} static objects named after their mesh, actor kept in me3_actor")
+    # Cinematic Stages (default Hide): the shuttle's BioStage rig goes to an excluded _Stages collection
+    stage_col = bpy.data.collections.get("BioA_Cat002_050Shuttle_Stages")
+    assert stats.stages_hidden >= 1 and stage_col is not None, stats.stages_hidden
+    assert level_builder._find_layer_collection(bpy.context.view_layer.layer_collection, stage_col).exclude
+    assert any(o.type == "ARMATURE" and o.name.startswith("BioStage_104") for o in stage_col.objects), [o.name for o in stage_col.objects]
+    assert not any(o.name.startswith("BioStage") for o in bpy.data.collections["BioA_Cat002_050Shuttle"].objects)
+    skip_stage = import_level_package("BioA_Cat002_050Shuttle", resolver, options=LevelImportOptions(
+        import_streaming_levels=False, import_materials=False, import_lights=False, import_static_meshes=False,
+        cinematic_stages="SKIP"))
+    assert skip_stage.stages_skipped >= 1 and skip_stage.stages_hidden == 0, skip_stage
+    shuttle_only = bpy.data.collections["BioA_Cat002_050Shuttle.001"]
+    assert not any(o.name.startswith("BioStage") for o in shuttle_only.all_objects)
+    print(f"[PASS] Cinematic Stages: {stats.stages_hidden} hidden in {stage_col.name}, {skip_stage.stages_skipped} skipped")
     print(f"[PASS] Level assembly BioP_Cat002 (5 streaming): sublevels={stats.sublevels_loaded}, static={stats.static_instances} ({stats.unique_static_meshes} unique), skel={stats.skeletal_instances}, lights={stats.lights}")
 
     # 7a. Override vertex colours (5 instances in BioA_MPNov_000_BG) keep the shared mesh

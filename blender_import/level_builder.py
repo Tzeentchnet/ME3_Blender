@@ -12,7 +12,7 @@ import bpy
 
 from ..me3_io.asset_resolver import AssetResolver
 from ..me3_io.diagnostics import IssueLog, note_issue
-from ..me3_io.level import LevelData, parse_level, parse_streaming_levels, select_streaming_levels
+from ..me3_io.level import LevelData, parse_level, parse_streaming_levels, select_streaming_levels, stage_component_uids
 from ..me3_io.package import ME3Package
 
 from .coords import UE3_TO_BLENDER_SCALE, ue3_matrix_to_blender
@@ -35,6 +35,9 @@ class LevelImportOptions:
     # Name static mesh objects after their mesh rather than their actor (kept in me3_actor).
     mesh_names: bool = True
     ignore_characters: bool = True  # leave out pawns/stunt actors and their attached parts
+    # Cinematic BioStage rigs and what is attached to them: "IMPORT", "HIDE" (into an
+    # excluded <level>_Stages collection) or "SKIP" (left out).
+    cinematic_stages: str = "HIDE"
     import_materials: bool = True
     import_textures: bool = True
     max_texture_size: int = 1024
@@ -60,6 +63,8 @@ class LevelImportStats:
     volumetrics_hidden: int = 0
     lights_hidden: int = 0
     skipped_characters: int = 0
+    stages_hidden: int = 0
+    stages_skipped: int = 0
     missing_packages: List[str] = field(default_factory=list)
     issues: IssueLog = field(default_factory=IssueLog)
 
@@ -143,7 +148,8 @@ def hide_lights(light_objects, view_layer=None) -> int:
 
 
 class _HiddenCollection:
-    """The level's `<level>_Hidden` collection, made on first use and excluded from the view layer."""
+    """A level's `<level>_Hidden` or `<level>_Stages` collection, made on first use and excluded
+    from the view layer."""
 
     def __init__(self, parent: bpy.types.Collection, name: str) -> None:
         self._parent = parent
@@ -203,6 +209,7 @@ def _import_single_level_data(
     vertex_data: Optional[VertexDataStore] = None,
 ) -> None:
     hidden_col = _HiddenCollection(target_col, f"{lvl.package_name}_Hidden")
+    stage_col = _HiddenCollection(target_col, f"{lvl.package_name}_Stages")
     if options.import_static_meshes:
         for inst in lvl.static_instances:
             seen_unique_meshes.add(inst.mesh_pkg.canonical_object_key(inst.mesh_export.uindex))
@@ -249,14 +256,24 @@ def _import_single_level_data(
             _visit_comp(idx)
 
         comp_armatures: Dict[int, bpy.types.Object] = {}
+        stage_mode = options.cinematic_stages.upper()
+        on_stage = stage_component_uids(lvl.skeletal_instances) if stage_mode in ("HIDE", "SKIP") else set()
         has_attachments = {s.parent_component_uid for s in lvl.skeletal_instances if s.parent_component_uid}
         for s_inst in ordered_skel:
+            staged = s_inst.component_uid in on_stage
+            if staged and stage_mode == "SKIP":
+                stats.stages_skipped += s_inst.stage
+                continue
+            if staged:
+                dest_col = stage_col.get()
+            else:
+                dest_col = hidden_col.get() if s_inst.hidden else target_col
             try:
                 target_arm = comp_armatures.get(s_inst.parent_component_uid) if s_inst.parent_component_uid else None
                 arm_obj, mesh_obj, _sk = mesh_builder.build_skeletal_mesh(
                     s_inst.mesh_pkg,
                     s_inst.mesh_export,
-                    collection=hidden_col.get() if s_inst.hidden else target_col,
+                    collection=dest_col,
                     name_override=s_inst.name,
                     target_armature=target_arm,
                     # Identical props (doors, ...) share datablocks; rigs that get parts attached don't.
@@ -268,6 +285,8 @@ def _import_single_level_data(
                     comp_armatures[s_inst.component_uid] = arm_obj
                 _apply_material_overrides(mesh_obj, s_inst.material_overrides, mat_builder)
                 stats.skeletal_instances += 1
+                if staged:
+                    stats.stages_hidden += s_inst.stage
             except EmptyMeshError:
                 continue
             except Exception as ex:
@@ -444,6 +463,7 @@ def import_level_package(
         f"({stats.unique_static_meshes} unique, {stats.lightmapped_instances} light-mapped), "
         f"{stats.skeletal_instances} skeletal, {stats.lights} lights ({stats.lights_hidden} hidden), "
         f"{stats.volumetrics_hidden} volumetric hidden, "
+        f"{stats.stages_hidden} stages hidden, {stats.stages_skipped} stages skipped, "
         f"{stats.skipped_characters} characters skipped in {time.perf_counter() - t0:.1f}s"
     )
     if stats.missing_packages:

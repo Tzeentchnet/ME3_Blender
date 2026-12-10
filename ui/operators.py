@@ -113,6 +113,15 @@ IGNORE_CHARACTERS_DESC = (
     "Skip character actors (pawns and cinematic stunt actors with a character rig) together with "
     "their heads, hair, headgear and held props. Skeletal props such as doors are still imported"
 )
+CINEMATIC_STAGES_DESC = (
+    "Cinematic BioStage rigs (the armatures cutscenes play on) and anything attached to them"
+)
+CINEMATIC_STAGES_ITEMS = (
+    ("IMPORT", "Import", "Import BioStage rigs with the rest of the level"),
+    ("HIDE", "Hide", "Put BioStage rigs in an excluded <level>_Stages collection: out of the viewport and "
+     "renders until you tick it in the outliner"),
+    ("SKIP", "Skip", "Leave BioStage rigs out of the import"),
+)
 
 TEX_SIZE_ITEMS = (
     ("512", "512 px (Fast)", "Cap imported textures at 512 px"),
@@ -186,6 +195,8 @@ def _import_level(op: bpy.types.Operator, name_or_path: str, resolver: AssetReso
     )
     if stats.skipped_characters:
         msg += f", {stats.skipped_characters} characters skipped"
+    if stats.stages_hidden or stats.stages_skipped:
+        msg += f", {stats.stages_hidden + stats.stages_skipped} cinematic stages {'hidden' if stats.stages_hidden else 'skipped'}"
     if stats.missing_packages:
         msg += f", {len(stats.missing_packages)} sub-level(s) not found"
     _report_result(op, msg, stats.issues)
@@ -264,6 +275,7 @@ class ME3_OT_import_selected_level(bpy.types.Operator):
             import_lights=props.import_lights,
             ignore_characters=props.ignore_characters,
             include_hidden=props.include_hidden,
+            cinematic_stages=props.cinematic_stages,
             import_materials=props.import_materials,
             import_textures=props.import_materials,
             max_texture_size=int(props.max_texture_size),
@@ -298,6 +310,9 @@ class IMPORT_SCENE_OT_me3_level(bpy.types.Operator, ImportHelper):
         default=True,
     )
     include_hidden: BoolProperty(name="Hidden Actors", description=INCLUDE_HIDDEN_DESC, default=False)
+    cinematic_stages: EnumProperty(
+        name="Cinematic Stages", description=CINEMATIC_STAGES_DESC, items=CINEMATIC_STAGES_ITEMS, default="HIDE"
+    )
     import_materials: BoolProperty(name="Import Materials & Textures", default=True)
     baked_lighting: BoolProperty(name="Light-Maps", description=BAKED_LIGHTING_DESC, default=False)
     hide_volumetrics: BoolProperty(name="Hide Volumetrics", description=HIDE_VOLUMETRICS_DESC, default=True)
@@ -313,6 +328,7 @@ class IMPORT_SCENE_OT_me3_level(bpy.types.Operator, ImportHelper):
             import_lights=self.import_lights,
             ignore_characters=self.ignore_characters,
             include_hidden=self.include_hidden,
+            cinematic_stages=self.cinematic_stages,
             import_materials=self.import_materials,
             import_textures=self.import_materials,
             max_texture_size=int(self.max_texture_size),

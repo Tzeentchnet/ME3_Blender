@@ -94,6 +94,33 @@ class SkeletalMeshInstance:
     component_uid: int = 0
     parent_component_uid: int = 0
     actor_class: str = ""
+    # A cinematic BioStage rig (see is_cinematic_stage)
+    stage: bool = False
+
+
+def is_cinematic_stage(actor_name: str, actor_class: str) -> bool:
+    """A BioStage actor: the stage rig (ST_*_mesh) that cinematics play their actors and
+    cameras on. Its class is BioStage and its actors are named BioStage_<n>."""
+    return actor_class.lower() == "biostage" or "biostage" in actor_name.lower()
+
+
+def stage_component_uids(instances: Sequence[SkeletalMeshInstance]) -> Set[int]:
+    """Component uids of stage rigs and of everything attached to one, at any depth."""
+    by_uid = {s.component_uid: s for s in instances if s.component_uid}
+    memo: Dict[int, bool] = {}
+
+    def on_stage(inst: SkeletalMeshInstance, depth: int = 0) -> bool:
+        if inst.stage:
+            return True
+        parent = by_uid.get(inst.parent_component_uid)
+        if parent is None or depth > 32:
+            return False
+        hit = memo.get(parent.component_uid)
+        if hit is None:
+            hit = memo[parent.component_uid] = on_stage(parent, depth + 1)
+        return hit
+
+    return {s.component_uid for s in instances if s.component_uid and on_stage(s)}
 
 
 @dataclass(slots=True)
@@ -742,6 +769,7 @@ def parse_level(
                             component_uid=c_exp.uindex,
                             parent_component_uid=pac_uid,
                             actor_class=cls,
+                            stage=is_cinematic_stage(a_exp.object_name, cls),
                         )
                     )
                 except Exception as ex:

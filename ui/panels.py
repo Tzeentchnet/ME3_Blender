@@ -7,6 +7,8 @@ from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatPrope
 
 from .operators import (
     BAKED_LIGHTING_DESC,
+    CINEMATIC_STAGES_DESC,
+    CINEMATIC_STAGES_ITEMS,
     HIDE_LIGHTS_DESC,
     HIDE_VOLUMETRICS_DESC,
     IGNORE_CHARACTERS_DESC,
@@ -84,6 +86,9 @@ class ME3SceneProperties(bpy.types.PropertyGroup):
     mesh_names: BoolProperty(name="Mesh Names", description=MESH_NAMES_DESC, default=True)
     ignore_characters: BoolProperty(name="Ignore Characters", description=IGNORE_CHARACTERS_DESC, default=True)
     include_hidden: BoolProperty(name="Hidden Actors", description=INCLUDE_HIDDEN_DESC, default=False)
+    cinematic_stages: EnumProperty(
+        name="Cinematic Stages", description=CINEMATIC_STAGES_DESC, items=CINEMATIC_STAGES_ITEMS, default="HIDE"
+    )
     import_materials: BoolProperty(name="Materials & Textures", default=True)
     max_texture_size: EnumProperty(name="Max Tex Size", items=TEX_SIZE_ITEMS, default="1024")
     baked_lighting: BoolProperty(name="Light-Maps", description=BAKED_LIGHTING_DESC, default=False)
@@ -204,6 +209,9 @@ class VIEW3D_PT_me3_importer(bpy.types.Panel):
             sub = col.row()
             sub.active = props.import_skeletal_meshes or props.import_static_meshes
             sub.prop(props, "include_hidden")
+            sub = col.row()
+            sub.active = props.import_skeletal_meshes
+            sub.prop(props, "cinematic_stages")
             sub = col.row()
             sub.active = props.import_static_meshes
             sub.prop(props, "mesh_names")
