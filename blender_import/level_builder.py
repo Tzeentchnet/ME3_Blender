@@ -6,13 +6,20 @@ import math
 import os
 import time
 from dataclasses import dataclass, field
-from typing import Dict, FrozenSet, List, Optional, Set, Tuple
+from typing import Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 import bpy
 
 from ..me3_io.asset_resolver import AssetResolver
 from ..me3_io.diagnostics import IssueLog, note_issue
-from ..me3_io.level import LevelData, parse_level, parse_streaming_levels, select_streaming_levels, stage_component_uids
+from ..me3_io.level import (
+    LevelData,
+    SkeletalMeshInstance,
+    parse_level,
+    parse_streaming_levels,
+    select_streaming_levels,
+    stage_component_uids,
+)
 from ..me3_io.package import ME3Package
 
 from .coords import UE3_TO_BLENDER_SCALE, ue3_matrix_to_blender
@@ -196,6 +203,28 @@ def _apply_material_overrides(
                 note_issue(mat_builder.resolver, "material override", f"{obj.name} slot {slot_idx}", ex)
 
 
+def order_skeletal_instances(instances: Sequence[SkeletalMeshInstance]) -> List[SkeletalMeshInstance]:
+    """Instances ordered so each parent component (a body) comes before the parts attached to it
+    through ParentAnimComponent (head, hair, headgear), which are then built onto its armature."""
+    idx_by_uid = {s.component_uid: i for i, s in enumerate(instances) if s.component_uid}
+    ordered: List[SkeletalMeshInstance] = []
+    visited: Set[int] = set()
+
+    def visit(i: int) -> None:
+        if i in visited:
+            return
+        visited.add(i)
+        p_uid = instances[i].parent_component_uid
+        p_idx = idx_by_uid.get(p_uid) if p_uid else None
+        if p_idx is not None:
+            visit(p_idx)
+        ordered.append(instances[i])
+
+    for i in range(len(instances)):
+        visit(i)
+    return ordered
+
+
 def _import_single_level_data(
     lvl: LevelData,
     target_col: bpy.types.Collection,
@@ -240,24 +269,7 @@ def _import_single_level_data(
             stats.static_instances += 1
 
     if options.import_skeletal_meshes and lvl.skeletal_instances:
-        comp_idx_by_uid = {s.component_uid: idx for idx, s in enumerate(lvl.skeletal_instances) if s.component_uid}
-        ordered_skel = []
-        visited_idx: Set[int] = set()
-
-        def _visit_comp(idx: int) -> None:
-            if idx in visited_idx:
-                return
-            visited_idx.add(idx)
-            inst = lvl.skeletal_instances[idx]
-            p_uid = inst.parent_component_uid
-            p_idx = comp_idx_by_uid.get(p_uid) if p_uid else None
-            if p_idx is not None and p_idx not in visited_idx:
-                _visit_comp(p_idx)
-            ordered_skel.append(inst)
-
-        for idx in range(len(lvl.skeletal_instances)):
-            _visit_comp(idx)
-
+        ordered_skel = order_skeletal_instances(lvl.skeletal_instances)
         comp_armatures: Dict[int, bpy.types.Object] = {}
         stage_mode = options.cinematic_stages.upper()
         on_stage = stage_component_uids(lvl.skeletal_instances) if stage_mode in ("HIDE", "SKIP") else set()

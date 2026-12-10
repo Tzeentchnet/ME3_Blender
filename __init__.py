@@ -7,6 +7,7 @@ from bpy.props import PointerProperty, StringProperty
 
 from .ui.operators import (
     IMPORT_SCENE_OT_me3_animset,
+    IMPORT_SCENE_OT_me3_cutscene,
     IMPORT_SCENE_OT_me3_level,
     IMPORT_SCENE_OT_me3_models,
     ME3_OT_import_anim_sequences,
@@ -49,6 +50,7 @@ def _menu_func_import(self, context):
     self.layout.operator(IMPORT_SCENE_OT_me3_level.bl_idname, text="Mass Effect 3 Level (.pcc)")
     self.layout.operator(IMPORT_SCENE_OT_me3_models.bl_idname, text="Mass Effect 3 Models (.pcc)")
     self.layout.operator(IMPORT_SCENE_OT_me3_animset.bl_idname, text="Mass Effect 3 Animations (.pcc)")
+    self.layout.operator(IMPORT_SCENE_OT_me3_cutscene.bl_idname, text="Mass Effect 3 Cutscene (.pcc)")
 
 
 _CLASSES = (
@@ -65,6 +67,7 @@ _CLASSES = (
     IMPORT_SCENE_OT_me3_level,
     IMPORT_SCENE_OT_me3_models,
     IMPORT_SCENE_OT_me3_animset,
+    IMPORT_SCENE_OT_me3_cutscene,
     ME3_OT_list_anim_sequences,
     ME3_OT_select_anim_sequences,
     ME3_OT_import_anim_sequences,

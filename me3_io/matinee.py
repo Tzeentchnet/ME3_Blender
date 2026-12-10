@@ -1,0 +1,643 @@
+"""Matinee (InterpData) cutscenes: groups, tracks, curves, actor bindings and camera rigs.
+
+A cutscene is a Kismet SeqAct_Interp that plays an InterpData. The InterpData holds
+InterpGroups (one per actor, camera or effect) and each group holds InterpTracks. ME3's
+authored cutscenes are imported from an external tool and baked to world space:
+
+* characters play AnimSequences (InterpTrackAnimControl) whose top "God" bone carries the
+  world placement, so a rig left at the origin lands in the right spot;
+* each camera rides a "boom" group (Cam0Boom) whose AnimControl plays sequences of the
+  one-bone Camera_World AnimSet; that bone's track is the camera's world transform. The
+  camera group itself (Cam0Camera) carries the FOVAngle track;
+* the director group's CutTrack says which camera group is live from when.
+
+Everything here is Blender-independent; blender_import/cutscene_builder.py builds the scene.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Callable, Dict, List, Optional, Sequence, Tuple, Union
+
+from .package import ExportEntry, ME3Package
+from .properties import PropertyCollection, parse_export_properties
+
+
+Value = Union[float, Tuple[float, ...]]
+
+# UE3 FOVAngle default for a CameraActor (degrees, horizontal)
+DEFAULT_FOV = 90.0
+
+# Key times are float32 (4.9 is stored as 4.900000095): times this close count as equal, so a key
+# that starts on a frame is live on that frame. cutscene_builder.cut_frame uses the same tolerance.
+TIME_EPS = 1e-4
+
+
+# ---------------------------------------------------------------------------
+# Curves
+# ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class CurvePoint:
+    time: float
+    value: Value
+    arrive: Value
+    leave: Value
+    mode: str = "CIM_Linear"
+
+
+def _lerp(a: Value, b: Value, t: float) -> Value:
+    if isinstance(a, tuple):
+        return tuple(x + (y - x) * t for x, y in zip(a, b))  # type: ignore[arg-type]
+    return a + (b - a) * t  # type: ignore[operator]
+
+
+def _hermite(p0: Value, t0: Value, p1: Value, t1: Value, a: float) -> Value:
+    """UE3 CubicInterp: Hermite spline with tangents already scaled by the segment length."""
+    a2 = a * a
+    a3 = a2 * a
+    h00 = 2 * a3 - 3 * a2 + 1
+    h10 = a3 - 2 * a2 + a
+    h01 = -2 * a3 + 3 * a2
+    h11 = a3 - a2
+    if isinstance(p0, tuple):
+        return tuple(
+            h00 * x0 + h10 * m0 + h01 * x1 + h11 * m1
+            for x0, m0, x1, m1 in zip(p0, t0, p1, t1)  # type: ignore[arg-type]
+        )
+    return h00 * p0 + h10 * t0 + h01 * p1 + h11 * t1  # type: ignore[operator]
+
+
+def _scale(v: Value, s: float) -> Value:
+    return tuple(x * s for x in v) if isinstance(v, tuple) else v * s  # type: ignore[operator]
+
+
+@dataclass(slots=True)
+class InterpCurve:
+    """An FInterpCurve (Float or Vector). Cooked tangents are final, so no auto-tangent pass is needed."""
+
+    points: List[CurvePoint] = field(default_factory=list)
+
+    def __bool__(self) -> bool:
+        return bool(self.points)
+
+    def eval(self, t: float, default: Value = 0.0) -> Value:
+        """FInterpCurve::Eval: clamp outside the keys, then constant, linear or Hermite per segment."""
+        pts = self.points
+        n = len(pts)
+        if n == 0:
+            return default
+        if n == 1 or t <= pts[0].time:
+            return pts[0].value
+        if t >= pts[-1].time:
+            return pts[-1].value
+        lo, hi = 0, n - 1
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            if pts[mid].time <= t:
+                lo = mid
+            else:
+                hi = mid
+        p0, p1 = pts[lo], pts[hi]
+        diff = p1.time - p0.time
+        if diff <= 0.0 or p0.mode == "CIM_Constant":
+            return p0.value
+        a = (t - p0.time) / diff
+        if p0.mode == "CIM_Linear":
+            return _lerp(p0.value, p1.value, a)
+        return _hermite(p0.value, _scale(p0.leave, diff), p1.value, _scale(p1.arrive, diff), a)
+
+
+def _as_value(v, vector: bool) -> Value:
+    if vector:
+        if isinstance(v, tuple) and len(v) >= 3:
+            return (float(v[0]), float(v[1]), float(v[2]))
+        return (0.0, 0.0, 0.0)
+    return float(v) if isinstance(v, (int, float)) else 0.0
+
+
+def parse_curve(struct_val, vector: bool = False) -> InterpCurve:
+    """Read an InterpCurveFloat / InterpCurveVector struct value (a PropertyCollection with Points)."""
+    curve = InterpCurve()
+    if not isinstance(struct_val, PropertyCollection):
+        return curve
+    for p in struct_val.get("Points", []) or []:
+        if not isinstance(p, PropertyCollection):
+            continue
+        # Cooking omits fields equal to the struct default (0, CIM_Linear)
+        curve.points.append(
+            CurvePoint(
+                time=float(p.get("InVal", 0.0)),
+                value=_as_value(p.get("OutVal", 0.0), vector),
+                arrive=_as_value(p.get("ArriveTangent", 0.0), vector),
+                leave=_as_value(p.get("LeaveTangent", 0.0), vector),
+                mode=str(p.get("InterpMode", "CIM_Linear")),
+            )
+        )
+    curve.points.sort(key=lambda cp: cp.time)
+    return curve
+
+
+# ---------------------------------------------------------------------------
+# Tracks and groups
+# ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class AnimKey:
+    """One InterpTrackAnimControl key (AnimControlTrackKey)."""
+
+    start_time: float
+    seq_name: str
+    start_offset: float = 0.0
+    end_offset: float = 0.0
+    play_rate: float = 1.0
+    looping: bool = False
+    reverse: bool = False
+
+
+@dataclass(slots=True)
+class CutKey:
+    """One director cut: from `time`, the view is `target_group`'s camera."""
+
+    time: float
+    target_group: str
+    transition: float = 0.0
+
+
+@dataclass(slots=True)
+class InterpTrack:
+    uindex: int
+    class_name: str
+    title: str = ""
+    disabled: bool = False
+    # InterpTrackAnimControl
+    anim_keys: List[AnimKey] = field(default_factory=list)
+    # InterpTrackMove
+    pos_curve: InterpCurve = field(default_factory=InterpCurve)
+    euler_curve: InterpCurve = field(default_factory=InterpCurve)
+    move_frame: str = "IMF_World"
+    # InterpTrackFloatProp / InterpTrackFade / material params
+    property_name: str = ""
+    float_curve: InterpCurve = field(default_factory=InterpCurve)
+    # InterpTrackVectorProp
+    vector_curve: InterpCurve = field(default_factory=InterpCurve)
+    # InterpTrackDirector
+    cuts: List[CutKey] = field(default_factory=list)
+
+    @property
+    def is_anim_control(self) -> bool:
+        return bool(self.anim_keys) or self.class_name.endswith("AnimControl")
+
+    @property
+    def is_move(self) -> bool:
+        return self.class_name.endswith("TrackMove")
+
+    def anim_at(self, t: float, seq_length: Callable[[str], Optional[float]]) -> Optional[Tuple[AnimKey, float]]:
+        """InterpTrackAnimControl::GetAnimForTime: (key, position in seconds into its sequence) at `t`.
+
+        The last key starting at or before `t` plays; before the first key, the first key's
+        start pose shows. Non-looping keys hold their last frame until the next key.
+        `seq_length(name)` gives a sequence's SequenceLength, or None when it is unknown.
+        """
+        keys = self.anim_keys
+        if not keys:
+            return None
+        idx = 0
+        for i, k in enumerate(keys):
+            if k.start_time <= t + TIME_EPS:
+                idx = i
+            else:
+                break
+        key = keys[idx]
+        length = seq_length(key.seq_name)
+        if length is None:
+            return key, max(0.0, t - key.start_time) * key.play_rate + key.start_offset
+        seq_start = key.start_offset
+        seq_end = length - key.end_offset
+        span = max(seq_end - seq_start, 0.01)
+        if t <= key.start_time:
+            pos = 0.0
+        else:
+            pos = (t - key.start_time) * key.play_rate
+            pos = math.fmod(pos, span) if key.looping else min(pos, span)
+        return key, (seq_end - pos) if key.reverse else (seq_start + pos)
+
+
+def euler_to_rotator(euler_deg: Tuple[float, float, float]) -> Tuple[float, float, float]:
+    """InterpTrackMove EulerTrack (degrees: X roll, Y pitch, Z yaw) -> FRotator (pitch, yaw, roll) in
+    UE3 units (65536 = 360 degrees), kept fractional so smooth rotation stays smooth."""
+    k = 65536.0 / 360.0
+    roll, pitch, yaw = euler_deg
+    return (pitch * k, yaw * k, roll * k)
+
+
+def source_frame(position: float, length: float, num_frames: int, looping: bool = False) -> float:
+    """Key position for `position` seconds into a sequence.
+
+    Keys are SequenceLength / NumFrames apart (1/30 s: every sequence has SequenceLength ==
+    NumFrames / 30), the add-on's animation timing. Cutscene shots agree: in the 90 cutscenes
+    with camera rigs, 466 shots last exactly NumFrames / 30 and 54 last (NumFrames - 1) / 30.
+    Stock UE3 instead spreads a non-looping sequence's keys over the whole length, which would
+    play these 1/NumFrames slower. A non-looping sequence holds its last key; a looping one wraps.
+    """
+    if num_frames <= 1 or length <= 1e-6:
+        return 0.0
+    f = max(position, 0.0) / length * num_frames
+    if looping:
+        return math.fmod(f, float(num_frames))
+    return min(f, float(num_frames - 1))
+
+
+@dataclass(slots=True)
+class GroupBinding:
+    """What a group drives, from the SeqAct_Interp variable link named after it."""
+
+    actors: List[int] = field(default_factory=list)  # export/import uindices (SeqVar_Object.ObjValue)
+    tags: List[str] = field(default_factory=list)  # BioSeqVar_ObjectFindByTag tags
+    player: bool = False  # SeqVar_Player
+
+
+@dataclass(slots=True)
+class InterpGroup:
+    uindex: int
+    name: str
+    class_name: str
+    tracks: List[InterpTrack] = field(default_factory=list)
+    anim_sets: List[int] = field(default_factory=list)  # GroupAnimSets uindices
+    find_actor: str = ""  # m_nmSFXFindActor: the actor is looked up by this tag at runtime
+    binding: GroupBinding = field(default_factory=GroupBinding)
+
+    @property
+    def is_director(self) -> bool:
+        return self.class_name == "InterpGroupDirector"
+
+    def track(self, pred: Callable[[InterpTrack], bool]) -> Optional[InterpTrack]:
+        return next((t for t in self.tracks if not t.disabled and pred(t)), None)
+
+    @property
+    def anim_track(self) -> Optional[InterpTrack]:
+        return self.track(lambda t: t.is_anim_control and bool(t.anim_keys))
+
+    @property
+    def move_track(self) -> Optional[InterpTrack]:
+        return self.track(lambda t: t.is_move)
+
+    def float_prop(self, name: str) -> Optional[InterpTrack]:
+        low = name.lower()
+        return self.track(lambda t: t.property_name.lower() == low and bool(t.float_curve))
+
+    def vector_prop(self, name: str) -> Optional[InterpTrack]:
+        low = name.lower()
+        return self.track(lambda t: t.property_name.lower() == low and bool(t.vector_curve))
+
+
+@dataclass(slots=True)
+class CameraRig:
+    """A camera the director cuts to.
+
+    kind "anim": the transform comes from `anim_group`'s AnimControl (a Camera_World boom).
+    kind "move": the camera group has only an InterpTrackMove (not built yet).
+    """
+
+    name: str
+    camera_group: InterpGroup
+    kind: str
+    anim_group: Optional[InterpGroup] = None
+    fov_track: Optional[InterpTrack] = None
+
+    def fov_at(self, t: float) -> float:
+        if self.fov_track is None:
+            return DEFAULT_FOV
+        return float(self.fov_track.float_curve.eval(t, DEFAULT_FOV))  # type: ignore[arg-type]
+
+
+@dataclass(slots=True)
+class Cutscene:
+    name: str
+    interp_uindex: int
+    seq_act_uindex: int
+    length: float
+    groups: List[InterpGroup] = field(default_factory=list)
+
+    def group(self, name: str) -> Optional[InterpGroup]:
+        low = name.lower()
+        return next((g for g in self.groups if g.name.lower() == low), None)
+
+    @property
+    def director(self) -> Optional[InterpGroup]:
+        return next((g for g in self.groups if g.is_director), None)
+
+    @property
+    def cuts(self) -> List[CutKey]:
+        d = self.director
+        if d is None:
+            return []
+        out: List[CutKey] = []
+        for t in d.tracks:
+            if not t.disabled:
+                out.extend(t.cuts)
+        return sorted(out, key=lambda c: c.time)
+
+    def camera_rigs(self) -> List[CameraRig]:
+        """One rig per camera group the director cuts to, in order of first use."""
+        rigs: List[CameraRig] = []
+        seen = set()
+        for cut in self.cuts:
+            key = cut.target_group.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            cam = self.group(cut.target_group)
+            if cam is None:
+                continue
+            anim_group = cam if cam.anim_track is not None else self._boom_for(cam)
+            fov = cam.float_prop("FOVAngle") or (anim_group.float_prop("FOVAngle") if anim_group else None)
+            if anim_group is not None:
+                rigs.append(CameraRig(cam.name, cam, "anim", anim_group, fov))
+            elif cam.move_track is not None:
+                rigs.append(CameraRig(cam.name, cam, "move", None, fov))
+        return rigs
+
+    def actor_groups(self) -> List[InterpGroup]:
+        """Groups that animate an actor (AnimControl keys and a bound actor or the player), camera booms
+        left out. When several groups bind the same actor (plot variants such as AndersonPt2ASH /
+        AndersonPt2Kai), they are all listed; the builder lets the first one drive it."""
+        booms = {id(r.anim_group) for r in self.camera_rigs() if r.anim_group is not None}
+        return [
+            g for g in self.groups
+            if id(g) not in booms and g.anim_track is not None and (g.binding.actors or g.binding.player)
+        ]
+
+    def _boom_for(self, cam: InterpGroup) -> Optional[InterpGroup]:
+        """The boom that carries camera group `cam`: Cam0Camera -> Cam0Boom (same prefix, AnimControl)."""
+        low = cam.name.lower()
+        prefix = low[: -len("camera")] if low.endswith("camera") else low
+        if not prefix:
+            return None
+        found = [
+            g for g in self.groups
+            if g is not cam and g.anim_track is not None and g.name.lower().startswith(prefix)
+        ]
+        found.sort(key=lambda g: (not g.name.lower().endswith("boom"), g.name))
+        return found[0] if found else None
+
+
+@dataclass(slots=True)
+class CutsceneInfo:
+    name: str
+    interp_uindex: int
+    length: float
+    groups: int
+    cameras: int
+    cuts: int
+
+
+# ---------------------------------------------------------------------------
+# Parsing
+# ---------------------------------------------------------------------------
+
+
+def _obj_name(exp: ExportEntry) -> str:
+    return f"{exp.object_name}_{exp.object_number - 1}" if exp.object_number > 0 else exp.object_name
+
+
+def _uids(v) -> List[int]:
+    return [x for x in (v or []) if isinstance(x, int) and x != 0]
+
+
+def _anim_keys(props: PropertyCollection) -> List[AnimKey]:
+    keys: List[AnimKey] = []
+    for k in props.get("AnimSeqs", []) or []:
+        if not isinstance(k, PropertyCollection):
+            continue
+        keys.append(
+            AnimKey(
+                start_time=float(k.get("StartTime", 0.0)),
+                seq_name=str(k.get("AnimSeqName", "None")),
+                start_offset=float(k.get("AnimStartOffset", 0.0)),
+                end_offset=float(k.get("AnimEndOffset", 0.0)),
+                play_rate=float(k.get("AnimPlayRate", 1.0)),
+                looping=bool(k.get("bLooping", False)),
+                reverse=bool(k.get("bReverse", False)),
+            )
+        )
+    keys.sort(key=lambda k: k.start_time)
+    return keys
+
+
+def parse_track(pkg: ME3Package, exp: ExportEntry) -> InterpTrack:
+    props, _ = parse_export_properties(pkg, exp)
+    tr = InterpTrack(
+        uindex=exp.uindex,
+        class_name=exp.class_name,
+        title=str(props.get("TrackTitle", "") or ""),
+        disabled=bool(props.get("bDisableTrack", False)),
+    )
+    if "AnimSeqs" in props:
+        tr.anim_keys = _anim_keys(props)
+    if "PosTrack" in props or "EulerTrack" in props:
+        tr.pos_curve = parse_curve(props.get("PosTrack"), vector=True)
+        tr.euler_curve = parse_curve(props.get("EulerTrack"), vector=True)
+        tr.move_frame = str(props.get("MoveFrame", "IMF_World"))
+    if "PropertyName" in props:
+        tr.property_name = str(props.get("PropertyName"))
+    if "ParamName" in props and not tr.property_name:
+        tr.property_name = str(props.get("ParamName"))
+    if "FloatTrack" in props:
+        tr.float_curve = parse_curve(props.get("FloatTrack"))
+    if "VectorTrack" in props:
+        tr.vector_curve = parse_curve(props.get("VectorTrack"), vector=True)
+    if exp.class_name == "InterpTrackFade" and not tr.property_name:
+        tr.property_name = "Fade"
+    for c in props.get("CutTrack", []) or []:
+        if isinstance(c, PropertyCollection):
+            tr.cuts.append(
+                CutKey(
+                    time=float(c.get("Time", 0.0)),
+                    target_group=str(c.get("TargetCamGroup", "None")),
+                    transition=float(c.get("TransitionTime", 0.0)),
+                )
+            )
+    return tr
+
+
+def parse_group(pkg: ME3Package, exp: ExportEntry) -> InterpGroup:
+    props, _ = parse_export_properties(pkg, exp)
+    name = props.get("GroupName")
+    grp = InterpGroup(
+        uindex=exp.uindex,
+        name=str(name) if name is not None else ("Director" if exp.class_name == "InterpGroupDirector" else _obj_name(exp)),
+        class_name=exp.class_name,
+        anim_sets=_uids(props.get("GroupAnimSets")),
+        find_actor=str(props.get("m_nmSFXFindActor", "") or ""),
+    )
+    if grp.find_actor == "None":
+        grp.find_actor = ""
+    for uid in _uids(props.get("InterpTracks")):
+        t_exp = pkg.get_export(uid) if uid > 0 else None
+        if t_exp is not None:
+            grp.tracks.append(parse_track(pkg, t_exp))
+    return grp
+
+
+def _set_object_sources(pkg: ME3Package) -> Dict[int, List[int]]:
+    """Kismet SeqAct_SetObject: Target variable uindex -> the Value variables copied into it at runtime.
+
+    Cutscenes leave some group variables empty and fill them this way: the player
+    (SeqVar_Player) for HMM_PC_ / HMF_PC_, or another variable's actor.
+    """
+    out: Dict[int, List[int]] = {}
+    for exp in pkg.find_exports_by_class("SeqAct_SetObject"):
+        try:
+            props, _ = parse_export_properties(pkg, exp)
+        except Exception:
+            continue
+        targets: List[int] = []
+        values: List[int] = []
+        for vl in props.get("VariableLinks", []) or []:
+            if not isinstance(vl, PropertyCollection):
+                continue
+            desc = str(vl.get("LinkDesc", "") or "").lower()
+            if desc == "target":
+                targets.extend(_uids(vl.get("LinkedVariables")))
+            elif desc == "value":
+                values.extend(_uids(vl.get("LinkedVariables")))
+        for t in targets:
+            out.setdefault(t, []).extend(values)
+    return out
+
+
+def _variable_binding(pkg: ME3Package, var_uids: Sequence[int], set_sources: Optional[Dict[int, List[int]]] = None) -> GroupBinding:
+    b = GroupBinding()
+    seen = set()
+    todo = list(var_uids)
+    while todo:
+        uid = todo.pop(0)
+        if uid in seen:
+            continue
+        seen.add(uid)
+        v_exp = pkg.get_export(uid) if uid > 0 else None
+        if v_exp is None:
+            continue
+        cls = v_exp.class_name
+        if cls == "SeqVar_Player":
+            b.player = True
+            continue
+        vprops, _ = parse_export_properties(pkg, v_exp)
+        obj = vprops.get("ObjValue", 0)
+        tag = vprops.get("m_sObjectTagToFind")
+        if isinstance(obj, int) and obj != 0:
+            if obj not in b.actors:
+                b.actors.append(obj)
+        elif tag is not None and str(tag) != "None":
+            b.tags.append(str(tag))
+        elif set_sources:
+            # Empty in the package: filled at runtime by a SeqAct_SetObject
+            todo.extend(set_sources.get(uid, ()))
+    return b
+
+
+def _seq_act_links(pkg: ME3Package) -> Dict[int, Tuple[int, Dict[str, List[int]]]]:
+    """InterpData uindex -> (SeqAct_Interp uindex, {lower-cased link name: variable uindices})."""
+    out: Dict[int, Tuple[int, Dict[str, List[int]]]] = {}
+    for exp in pkg.exports:
+        if not exp.class_name.endswith("SeqAct_Interp"):
+            continue
+        props, _ = parse_export_properties(pkg, exp)
+        links: Dict[str, List[int]] = {}
+        data_uid = 0
+        for vl in props.get("VariableLinks", []) or []:
+            if not isinstance(vl, PropertyCollection):
+                continue
+            desc = str(vl.get("LinkDesc", "") or "")
+            uids = _uids(vl.get("LinkedVariables"))
+            for u in uids:
+                v = pkg.get_export(u) if u > 0 else None
+                if v is not None and v.class_name == "InterpData":
+                    data_uid = u
+            links.setdefault(desc.lower(), []).extend(uids)
+        if data_uid and data_uid not in out:
+            out[data_uid] = (exp.uindex, links)
+    return out
+
+
+def _cutscene_names(pkg: ME3Package, datas: Sequence[ExportEntry]) -> Dict[int, str]:
+    """Name each InterpData after its Kismet sequence (ANIMCUTSCENE_proear_trial_reapers); repeats get the
+    InterpData's own name appended."""
+    base: Dict[int, str] = {}
+    for d in datas:
+        outer = pkg.get_export(d.outer_index) if d.outer_index > 0 else None
+        base[d.uindex] = _obj_name(outer) if outer is not None else _obj_name(d)
+    counts: Dict[str, int] = {}
+    for n in base.values():
+        counts[n] = counts.get(n, 0) + 1
+    return {u: (n if counts[n] == 1 else f"{n}.{_obj_name(pkg.get_export(u))}") for u, n in base.items()}
+
+
+def parse_cutscene(pkg: ME3Package, interp_data: Union[int, ExportEntry], _links=None, _names=None) -> Cutscene:
+    exp = interp_data if isinstance(interp_data, ExportEntry) else pkg.get_export(interp_data)
+    if exp is None or exp.class_name != "InterpData":
+        raise ValueError(f"{interp_data} is not an InterpData export of {pkg.name}")
+    props, _ = parse_export_properties(pkg, exp)
+    links = _links if _links is not None else _seq_act_links(pkg)
+    names = _names if _names is not None else _cutscene_names(pkg, [exp])
+    seq_act, var_links = links.get(exp.uindex, (0, {}))
+    set_sources = _set_object_sources(pkg) if var_links else {}
+    cs = Cutscene(
+        name=names.get(exp.uindex, _obj_name(exp)),
+        interp_uindex=exp.uindex,
+        seq_act_uindex=seq_act,
+        length=float(props.get("InterpLength", 0.0) or 0.0),
+    )
+    for uid in _uids(props.get("InterpGroups")):
+        g_exp = pkg.get_export(uid) if uid > 0 else None
+        if g_exp is None:
+            continue
+        grp = parse_group(pkg, g_exp)
+        if grp.name.lower() in var_links:
+            grp.binding = _variable_binding(pkg, var_links[grp.name.lower()], set_sources)
+        cs.groups.append(grp)
+    return cs
+
+
+def parse_cutscenes(pkg: ME3Package) -> List[Cutscene]:
+    datas = pkg.find_exports_by_class("InterpData")
+    links = _seq_act_links(pkg)
+    names = _cutscene_names(pkg, datas)
+    return [parse_cutscene(pkg, d, links, names) for d in datas]
+
+
+def list_cutscenes(pkg: ME3Package) -> List[CutsceneInfo]:
+    """Every InterpData in the package with its length and how many cameras and cuts it has."""
+    out = []
+    for cs in parse_cutscenes(pkg):
+        out.append(
+            CutsceneInfo(
+                name=cs.name,
+                interp_uindex=cs.interp_uindex,
+                length=cs.length,
+                groups=len(cs.groups),
+                cameras=sum(1 for r in cs.camera_rigs() if r.kind == "anim"),
+                cuts=len(cs.cuts),
+            )
+        )
+    return out
+
+
+def find_cutscene(infos: Sequence[CutsceneInfo], query: str) -> Tuple[Optional[CutsceneInfo], List[CutsceneInfo]]:
+    """Pick a cutscene by name: an exact (case-insensitive) match wins, else a unique substring match.
+
+    An empty query picks the only cutscene with a camera rig. Returns (match or None, candidates).
+    """
+    q = query.strip().lower()
+    if not q:
+        cands = [i for i in infos if i.cameras > 0]
+    else:
+        exact = [i for i in infos if i.name.lower() == q]
+        if exact:
+            return exact[0], exact
+        cands = [i for i in infos if q in i.name.lower()]
+    return (cands[0] if len(cands) == 1 else None), cands

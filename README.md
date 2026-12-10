@@ -7,6 +7,7 @@ A Blender 5.x extension that reads **Mass Effect 3 (PC, 2012)** game data direct
 - **Materials and textures**: Principled BSDF node graphs with textures packed into the `.blend` as DDS (DXT1/3/5 stay block-compressed; BC5/3Dc, V8U8, G8, A8R8G8B8 and FloatRGBA are decoded)
 - **Animations**: AnimSets/AnimSequences converted into Blender 5 layered Actions (one action per sequence), picked from a list in the sidebar or imported in bulk
 - **Levels**: `BioP_*` persistent levels with their `BioA_*`/`BioD_*` streaming sub-levels, mesh instances, collection actors, skeletal actors and lights, organised into collections. Characters are left out by default
+- **Cutscenes**: a Matinee cutscene's cameras (animated with their field of view, the director's cuts as camera markers on the timeline) and the characters and props it animates, playing their sequences on NLA strips
 
 Everything is parsed in pure Python and NumPy. You don't need any external tools, converters or ME3Explorer/Legendary Explorer exports.
 
@@ -121,6 +122,7 @@ Then adjust to taste:
 | Mass Effect 3 Level (.pcc) | `import_scene.me3_level` | Same as the sidebar level import, but for a `.pcc` you pick on disk |
 | Mass Effect 3 Models (.pcc) | `import_scene.me3_models` | Every `StaticMesh` and/or `SkeletalMesh` in the package, into a `<package>_Models` collection |
 | Mass Effect 3 Animations (.pcc) | `import_scene.me3_animset` | Every `AnimSequence` in the package's AnimSets, as Actions on the **active armature** |
+| Mass Effect 3 Cutscene (.pcc) | `import_scene.me3_cutscene` | A Matinee cutscene's cameras, camera cuts, characters and props (see below) |
 
 **Models options:** *StaticMeshes*, *SkeletalMeshes*, *Link Character Parts to Body Armature* (binds head, hair and headgear to the body rig via `ParentAnimComponent`), *Sockets* (adds each SkeletalMesh socket, the points the game attaches weapons, props and effects to, as an empty parented to its bone; on by default), *Hide Effect Meshes*, *Materials & Textures*, *Max Texture Size*, *Name Filter* (case-insensitive substring).
 
@@ -129,6 +131,18 @@ Then adjust to taste:
 **Animations options:** *Sequence Filter*, *Max Sequences* (0 = all), *Apply Rate Scale* (play each sequence at its in-game speed), *Fit Scene Frame Range*, *Push to NLA Tracks* (each Action also goes on its own muted NLA track, so a batch can be browsed and blended in the NLA editor). Select the armature, or any mesh bound to it, before running the import. Each sequence becomes its own Action named `<AnimSet>.<Sequence>`, with its own frame range and a fake user so it is kept when you save. The last one imported is left active. Switch between them in the Action Editor.
 
 > ME3 animations are sampled at 30 fps. They are resampled to the scene's frame rate, which the import never changes. Set the scene to 30 fps first if you want one key per game frame.
+
+**Cutscene options:** *Cutscene* (name or part of it; leave empty when the package has a single cutscene with cameras), *Fit Scene Frame Range*, *Camera Cuts as Markers*, *Characters*, *Props*, *Player* (*Male*, *Female* or *None*: which Shepard stand-in to add), *Materials & Textures*, *Max Texture Size*. Pick the cutscene's `BioD_*` package, for example `BioD_ProEar_140Invasion` (the Earth trial). The System Console lists the package's cutscenes with their length, cameras and cuts. The import adds a collection named after the cutscene (`ANIMCUTSCENE_proear_trial_reapers`) with one camera per camera the cutscene cuts to:
+
+- Each camera is keyed on every scene frame, from the camera sequences the game plays for it, and its focal length follows the cutscene's field of view (sensor fit *Horizontal*, as in the game).
+- Each director cut becomes a timeline marker bound to the camera that goes live, so playback and renders switch cameras with the edit. The first camera becomes the scene camera.
+- Each character and skeletal prop the cutscene animates goes into a `<cutscene>_Actors` child collection: an armature named after its Matinee group (`HMM_Anderson`, `Trial_Debris2`), with the body and its head, hair and headgear on it. Each animation key is an NLA strip on a track named after the cutscene, at the key's time, with its play rate, start/end trims, looping and reverse. A strip holds its last pose until the next one starts.
+- The armature object is keyed with the actor's Matinee movement and scale. Cutscenes hide actors by sinking them under the floor or scaling them to nearly nothing, and bring them in the same way; for example, the stunt actors start at 0.0002 scale.
+- Shepard is chosen by the game at run time, so the player group gets a stand-in: the casual outfit and the default head, without your Shepard's face (a morph the importer doesn't apply yet), and its hair and skin keep the material's placeholder colours. *Player* picks the male (`HMM_PC_`) or female (`HMF_PC_`) group.
+- When two groups drive the same actor (plot variants such as `AndersonPt2ASH` / `AndersonPt2Kai`, which depend on who survived Virmire), the first one is imported and the console lists the other.
+- Time 0 of the cutscene is frame 0; the scene frame rate is never changed. Set the scene to 30 fps for one key per game frame.
+
+Cameras and actors are in the level's own coordinates, so they line up with the level imported with the sidebar: for the Earth trial, import `BioA_ProEar_200` and `BioA_ProEar_210` (and `BioD_ProEar_130Trial` for the room's props). Not imported yet: facial animation (FaceFX), the cutscene's light rigs, so characters are only lit by the level's lights and look dark in the black in-game world (add a light or some world light to see them); effects toggled by the cutscene; sound and subtitles; and cameras keyframed directly in Matinee (some cutscenes, such as `BioD_Cat002_100Intro`, use those). The import reports how many cameras it left out.
 
 ### 3. Pick animations (ME3 sidebar tab → Animations)
 
@@ -171,7 +185,7 @@ python -m pip install numpy pytest
 python -m pytest tests/unit
 ```
 
-The other two scripts run against a real game install:
+The other scripts run against a real game install:
 
 ```powershell
 # Parser tests (plain Python 3.11+ with NumPy, no Blender needed)
@@ -179,9 +193,11 @@ python tests\test_me3_parsers.py
 
 # End-to-end import tests inside Blender
 & "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" -b --factory-startup --python tests\test_blender_import.py
+# Cutscene import: cameras, characters and props (BioD_ProEar_140Invasion)
+& "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" -b --factory-startup --python tests\test_blender_cutscene.py
 ```
 
-Both scripts read the game location from the `ME3_ROOT` environment variable (the folder that contains `BIOGame`) and skip when it is unset. `test_blender_import.py` saves and reloads a `.blend` in `ME3_TEST_OUT`, or in the system temp folder when that is unset.
+Both scripts read the game location from the `ME3_ROOT` environment variable (the folder that contains `BIOGame`) and skip when it is unset. The Blender scripts save and reload a `.blend` in `ME3_TEST_OUT`, or in the system temp folder when that is unset.
 
 ```powershell
 $env:ME3_ROOT = "D:\Games\Mass Effect 3"

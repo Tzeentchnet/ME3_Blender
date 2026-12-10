@@ -1,10 +1,10 @@
 # Mass Effect 3 Blender Importer (`io_scene_me3`)
 
-`ME3_Blender` is a Blender 5.x extension (`blender_version_min = "5.0.0"`, built for Blender 5.2) that parses Mass Effect 3 Unreal Engine 3 packages (`.pcc`), DLC archives (`.sfar`), and texture file caches (`.tfc`) in pure Python + NumPy, and constructs Blender meshes, armatures, Principled BSDF materials, layered animations, and streaming levels.
+`ME3_Blender` is a Blender 5.x extension (`blender_version_min = "5.0.0"`, built for Blender 5.2) that parses Mass Effect 3 Unreal Engine 3 packages (`.pcc`), DLC archives (`.sfar`), and texture file caches (`.tfc`) in pure Python + NumPy, and constructs Blender meshes, armatures, Principled BSDF materials, layered animations, streaming levels, and cutscene cameras.
 
 ## Documentation
 
-- [File Formats](file-formats.md) — Binary layouts and serialization rules for `.pcc` packages, `.sfar` DLC archives, `.tfc` texture caches, UE3 primitives/tagged properties, `StaticMesh`, `SkeletalMesh`, `Texture2D`, `Material`/`MaterialInstanceConstant`, `AnimSet`/`AnimSequence`, and `Level`/Actor structures.
+- [File Formats](file-formats.md) — Binary layouts and serialization rules for `.pcc` packages, `.sfar` DLC archives, `.tfc` texture caches, UE3 primitives/tagged properties, `StaticMesh`, `SkeletalMesh`, `Texture2D`, `Material`/`MaterialInstanceConstant`, `AnimSet`/`AnimSequence`, `Level`/Actor structures, and Matinee (`InterpData`) cutscenes.
 - [Audit & Review](AUDIT.md) — Findings from the 1.0.0 review, with evidence.
 - [Roadmap](ROADMAP.md) — Status of the audit findings, new gaps, and planned releases.
 - [Importer Architecture & Structures](importer-architecture.md) — Extension registration, `me3_io` parser dataclasses and cross-package resolution (`AssetResolver`), `blender_import` coordinate conversions and scene builders, `ui` operators/panel, and test suite.
@@ -19,9 +19,11 @@ flowchart LR
     IO --> MeshB["blender_import/mesh_builder.py"]
     IO --> AnimB["blender_import/anim_builder.py"]
     IO --> LvlB["blender_import/level_builder.py"]
+    IO --> CutB["blender_import/cutscene_builder.py"]
     Coords --> MeshB
     Coords --> AnimB
     Coords --> LvlB
+    Coords --> CutB
     MatB --> MeshB
     MatB --> LvlB
     MeshB --> LvlB
@@ -29,9 +31,11 @@ flowchart LR
     UI --> MeshB
     UI --> AnimB
     UI --> LvlB
+    UI --> CutB
     LvlB --> Scene["Blender 5.2 Scene"]
     MeshB --> Scene
     AnimB --> Scene
+    CutB --> Scene
 ```
 
 ## Repository Layout
@@ -52,14 +56,17 @@ flowchart LR
 | [me3_io/material.py](../me3_io/material.py) | `Material`, `MaterialInstanceConstant`, `FMaterialResource`, and `FStaticParameterSet` parser with parent-chain inheritance. |
 | [me3_io/animation.py](../me3_io/animation.py) | `AnimSet`, `BioAnimSetData`, and `AnimSequence` parser and keyframe track decompressor. |
 | [me3_io/level.py](../me3_io/level.py) | World `StreamingLevels`, `Level` actor list, `StaticMeshCollectionActor`, `StaticLightCollectionActor`, actor/component transforms, lights, and optional character-actor filtering (`ignore_characters`). |
+| [me3_io/matinee.py](../me3_io/matinee.py) | Matinee cutscenes: `SeqAct_Interp` / `InterpData` groups and tracks (AnimControl, Move, float/vector properties, director cuts), UE3 curve evaluation, actor bindings (following `SeqAct_SetObject`), actor groups and camera rigs. |
 | [blender_import/](../blender_import/__init__.py) | Blender 5.2 scene construction layer. |
 | [blender_import/coords.py](../blender_import/coords.py) | Coordinate system, quaternion, triangle winding, and 4x4 matrix conversions (UE3 LH Z-up cm to Blender RH Z-up m). |
 | [blender_import/mesh_builder.py](../blender_import/mesh_builder.py) | `MeshBuilder` for cached `bpy.types.Mesh` datablocks, shared skeletal-prop armatures/meshes, unified armatures, and bone weights. |
 | [blender_import/material_builder.py](../blender_import/material_builder.py) | `MaterialBuilder` for DDS-packed `bpy.types.Image`s and ME3 shader-specialized Principled BSDF node graphs. |
 | [blender_import/anim_builder.py](../blender_import/anim_builder.py) | `build_action_on_armature` creating Blender 5.2 Layered Actions from `AnimSequenceData`, and `push_action_to_nla`. |
 | [blender_import/level_builder.py](../blender_import/level_builder.py) | `import_level_package` assembling persistent and streaming sub-levels into Blender Collections. |
+| [blender_import/cutscene_builder.py](../blender_import/cutscene_builder.py) | `build_cutscene_cameras`: a cutscene's cameras keyed per frame from their Camera_World booms, lens keys from `FOVAngle`, director cuts as camera-bound timeline markers. `build_cutscene_actors`: the characters and skeletal props the cutscene animates, their keys as NLA strips and their Move / `DrawScale3D` tracks on the armature object, with a stand-in for the player. |
 | [ui/](../ui/__init__.py) | Blender UI operators and View3D sidebar panel. |
 | [ui/operators.py](../ui/operators.py) | Install scanner and File > Import operators (`me3.scan_install`, `me3.import_selected_level`, `import_scene.me3_*`). |
 | [ui/panels.py](../ui/panels.py) | `ME3SceneProperties`, `ME3_UL_level_list`, `ME3_UL_anim_list`, `VIEW3D_PT_me3_importer` (`ME3` N-Panel tab) and its `VIEW3D_PT_me3_animations` child panel. |
 | [tests/test_me3_parsers.py](../tests/test_me3_parsers.py) | Standalone parser and regression verification script against a local ME3 install. |
 | [tests/test_blender_import.py](../tests/test_blender_import.py) | Headless Blender 5.2 end-to-end integration tests. |
+| [tests/test_blender_cutscene.py](../tests/test_blender_cutscene.py) | Headless Blender 5.2 test of the cutscene import: cameras, characters and props (`BioD_ProEar_140Invasion`). |

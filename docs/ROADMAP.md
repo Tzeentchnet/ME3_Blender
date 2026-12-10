@@ -193,7 +193,20 @@ These are bigger bets. Each needs a short spike before it's scheduled.
 
 1. ~~**Material graph translation.**~~ **Not feasible (checked).** The histogram this item asked for shows that cooking strips every expression except parameters: in 1,081 Materials across 10 packages, the only expression classes left are `ScalarParameter`, `VectorParameter`, `TextureSampleParameter2D`/`Normal`/`Cube` and `StaticSwitchParameter` (plus 2 others). Output pins keep a link only when wired straight to a parameter. The graph survives only as compiled shader bytecode. Material fidelity has to come from per-master or per-family builders driven by parameter names.
    **Update:** that bytecode can be read by hand. `RefShaderCache-PC-D3D-SM3.upk` maps each material to its shader map and uniform expressions (which constant register holds which parameter, panners included), and `d3dcompiler_47.dll` disassembles the SM3 pixel shaders (see [file-formats](file-formats.md) 3.4). The smoke-card builder was translated this way and matches the game's maths, so a per-master builder no longer has to be guessed for a master that matters. Automatic translation of the bytecode to nodes is still out of scope.
-2. **Cinematics.** `InterpData` / Matinee groups hold camera tracks, actor movement and the animation sequence each actor plays. Importing a conversation or cutscene as a camera plus animated, placed characters would be a distinctive feature. Depends on 1.1 (timing, AnimSet handling).
+2. **Cinematics.** ◐ `InterpData` / Matinee groups hold camera tracks, actor movement and the animation sequence each actor plays. Importing a conversation or cutscene as a camera plus animated, placed characters would be a distinctive feature.
+   **Spike done; cameras, characters and props imported.** Authored cutscenes (129 non-LOC `BioD_*` packages) are baked in world space: characters' sequences carry their placement in the `God` bone, and each camera rides a `Camera_World` boom whose `Root` track is the camera's world transform (see [file-formats](file-formats.md) 3.7). `me3_io/matinee.py` parses cutscenes (groups, tracks, curves, director cuts, actor bindings, camera rigs). *File → Import → Mass Effect 3 Cutscene* builds the cameras with FOV keys and the director's cuts as camera markers, and the animated characters and skeletal props as armatures playing their keys on NLA strips, placed by their Move and `DrawScale3D` tracks (the player gets a stand-in Shepard). Checked on `BioD_ProEar_140Invasion` against the game data and by rendering the shots over `BioA_ProEar_200` / `_210`. Next:
+
+   | Step | Effort | Notes |
+   | --- | --- | --- |
+   | ~~Characters~~ | M | Done: each group's bound actor (body, head, hair, headgear), its AnimControl keys as NLA strips at their start times, its Move / `DrawScale3D` tracks on the armature object; a casual-outfit stand-in for `HMM_PC_` / `HMF_PC_`; plot variants on one actor left to the first group |
+   | ~~Skeletal props~~ | S | Done with the characters: debris, desks, chairs and girders play their AnimSets the same way |
+   | Light rigs | M | `BioEvtSysTrackLighting`: the per-character lights a cutscene switches on. Without them characters are lit only by the level, and look dark in the in-game black world |
+   | Shepard's face | M | Apply the player's `BioMorphFace` (a default one, or one from a save) to the stand-in head: morph vertices and its material parameters. The stand-in head shows the material's placeholder colours |
+   | Effects and toggles | M | `InterpTrackToggle` / `InterpTrackVisibility` (emitters, fires, the in-game desk swapped for the cinematic one), `InterpActor` Move tracks, emitters as empties, `InterpTrackFloatMaterialParam` |
+   | Move-track cameras | S | Cameras keyed with `InterpTrackMove` (69 `InterpData` in the same packages, e.g. `BioD_Cat002_100Intro`); needs `MoveFrame` and the relative-to-initial rule checked |
+   | Depth of field | S | `BioEvtSysTrackDOF` keys (focus distance, blur) onto the camera's DOF |
+   | Conversations | L | One `InterpData` per line; cameras relative to the `BioStage`, gestures named in `BioEvtSysTrackGesture` from AnimSets loaded at runtime. Needs `BioConversation` parsing |
+   | Sidebar list | S | Pick a cutscene from a list (length, cameras, cuts) as for animations |
 3. **Facial animation.** FaceFX (`FaceFXAnimSet`) drives morph targets and face bones. It depends on morph-target import and is a large reverse-engineering job.
 4. **Mass Effect Legendary Edition.** This is where most current modding happens, but it's a different engine build: different package versions, different serialisation details, and Oodle-compressed packages. Oodle decompression needs a proprietary library that can't be bundled. Treat it as a separate investigation, not an extension of the current reader.
 
@@ -210,3 +223,4 @@ These are bigger bets. Each needs a short spike before it's scheduled.
 5. ~~Cross-import asset reuse (N3), the sub-level checklist (N5) and SFAR block reads (3.7).~~ Done.
 6. Baked lighting mode. First version done (N7); open items listed there.
 7. ~~A spike on material graph translation.~~ Done: not feasible, cooked materials keep only parameter nodes (see §4).
+8. Cinematics (§4.2). Spike done; cutscene cameras, characters and skeletal props imported. Light rigs and Move-track cameras next.

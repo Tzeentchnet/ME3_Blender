@@ -98,6 +98,11 @@ class SkeletalMeshInstance:
     actor_class: str = ""
     # A cinematic BioStage rig (see is_cinematic_stage)
     stage: bool = False
+    # The actor export the component belongs to, and the component's own transform relative to
+    # it (None: identity). Cutscenes move the actor and keep the component offset (pawn bodies
+    # sit 88 units below the actor).
+    actor_uid: int = 0
+    component_local: Optional[Tuple[float, ...]] = None
     lighting_channels: FrozenSet[str] = frozenset(("Dynamic", "CompositeDynamic"))
 
 
@@ -830,6 +835,8 @@ def parse_level(
                             parent_component_uid=pac_uid,
                             actor_class=cls,
                             stage=is_cinematic_stage(a_exp.object_name, cls),
+                            actor_uid=a_exp.uindex,
+                            component_local=comp_local,
                             lighting_channels=primitive_lighting_channels(
                                 merged["LightingChannels"][1] if "LightingChannels" in merged else None,
                                 movable=True,

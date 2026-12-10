@@ -1,4 +1,4 @@
-"""Blender 5.2 operators for importing Mass Effect 3 Levels, Models, and Animations."""
+"""Blender 5.2 operators for importing Mass Effect 3 Levels, Models, Animations and Cutscenes."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
 
 from ..blender_import.anim_builder import build_action_on_armature, push_action_to_nla
+from ..blender_import.cutscene_builder import build_cutscene_actors, build_cutscene_cameras
 from ..blender_import.level_builder import LevelImportOptions, exclude_from_view_layer, import_level_package
 from ..blender_import.material_builder import MaterialBuilder
 from ..blender_import.mesh_builder import EmptyMeshError, MeshBuilder
@@ -19,6 +20,7 @@ from ..me3_io.animation import list_anim_sets, parse_anim_set
 from ..me3_io.asset_resolver import AssetResolver
 from ..me3_io.diagnostics import IssueLog, note_issue
 from ..me3_io.level import parse_streaming_levels, select_streaming_levels
+from ..me3_io.matinee import find_cutscene, list_cutscenes, parse_cutscene
 from ..me3_io.skeletal_mesh import resolve_skeletal_mesh_parents
 
 
@@ -631,6 +633,117 @@ class IMPORT_SCENE_OT_me3_animset(bpy.types.Operator, ImportHelper):
             push_to_nla=self.push_to_nla,
         )
         _report_result(self, f"Imported {imported} animation actions onto {arm_obj.name}", issues)
+        return {"FINISHED"}
+
+
+class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
+    bl_idname = "import_scene.me3_cutscene"
+    bl_label = "Import Mass Effect 3 Cutscene (.pcc)"
+    bl_description = (
+        "Import a Matinee cutscene's cameras from an ME3 .pcc: animated cameras with their field of view, "
+        "and the director's cuts as camera markers on the timeline"
+    )
+    bl_options = {"REGISTER", "UNDO"}
+
+    filename_ext = ".pcc"
+    filter_glob: StringProperty(default="*.pcc", options={"HIDDEN"})
+
+    cutscene: StringProperty(
+        name="Cutscene",
+        description=(
+            "Name (or part of it) of the cutscene to import, e.g. ANIMCUTSCENE_proear_trial_reapers. "
+            "Leave empty when the package has a single cutscene with cameras. "
+            "The System Console lists the package's cutscenes"
+        ),
+        default="",
+    )
+    fit_scene_range: BoolProperty(
+        name="Fit Scene Frame Range",
+        description="Set the scene's frame range to the cutscene. The scene frame rate is never changed",
+        default=True,
+    )
+    camera_markers: BoolProperty(
+        name="Camera Cuts as Markers",
+        description="Add a timeline marker bound to the live camera at each director cut, so playback and renders follow the edit",
+        default=True,
+    )
+    characters: BoolProperty(
+        name="Characters",
+        description="Import the characters the cutscene animates, with their animation as NLA strips and their moves as object keys",
+        default=True,
+    )
+    props: BoolProperty(
+        name="Props",
+        description="Import the animated skeletal props too (furniture, debris, ships)",
+        default=True,
+    )
+    player: EnumProperty(
+        name="Shepard",
+        description=(
+            "The game fills in the player at runtime. Pick which Shepard group gets a stand-in model "
+            "(casual outfit, default head: Shepard's own face is not imported)"
+        ),
+        items=(
+            ("MALE", "Male", "Stand-in for the male Shepard group (HMM_PC_)"),
+            ("FEMALE", "Female", "Stand-in for the female Shepard group (HMF_PC_)"),
+            ("NONE", "None", "No Shepard"),
+        ),
+        default="MALE",
+    )
+    import_materials: BoolProperty(name="Materials & Textures", default=True)
+    max_texture_size: EnumProperty(name="Max Texture Size", items=TEX_SIZE_ITEMS, default="1024")
+
+    def execute(self, context):
+        return _run_guarded(self, f"Importing {os.path.basename(self.filepath)}", lambda: self._import(context))
+
+    def _import(self, context) -> set:
+        resolver = get_resolver(get_me3_root(context))
+        pkg = resolver.get_package(self.filepath)
+        if pkg is None:
+            self.report({"ERROR"}, f"Failed to open {self.filepath}")
+            return {"CANCELLED"}
+        infos = list_cutscenes(pkg)
+        with_cams = [i for i in infos if i.cameras]
+        print(f"[ME3] {pkg.name}: {len(infos)} Matinee sequences, {len(with_cams)} with cameras")
+        for i in with_cams:
+            print(f"    {i.name}: {i.length:.1f} s, {i.cameras} cameras, {i.cuts} cuts")
+        pick, cands = find_cutscene(infos, self.cutscene)
+        if pick is None:
+            if not cands:
+                what = f"matches '{self.cutscene}'" if self.cutscene.strip() else "has cameras"
+                self.report({"ERROR"}, f"No cutscene in {pkg.name} {what}. See System Console for the list.")
+            else:
+                shown = ", ".join(c.name for c in cands[:5]) + (", ..." if len(cands) > 5 else "")
+                self.report({"ERROR"}, f"{len(cands)} cutscenes match; type one in Cutscene: {shown}")
+            return {"CANCELLED"}
+        with resolver.collect_issues() as issues:
+            cs = parse_cutscene(pkg, pick.interp_uindex)
+            stats = build_cutscene_cameras(
+                pkg, cs, resolver, scene=context.scene,
+                fit_scene_range=self.fit_scene_range, add_markers=self.camera_markers,
+            )
+            actors = None
+            if self.characters or self.props:
+                mat_builder = (
+                    MaterialBuilder(resolver=resolver, max_texture_size=int(self.max_texture_size), import_textures=True)
+                    if self.import_materials
+                    else None
+                )
+                actors = build_cutscene_actors(
+                    pkg, cs, resolver, MeshBuilder(resolver=resolver, mat_builder=mat_builder),
+                    collection=stats.collection, scene=context.scene,
+                    characters=self.characters, props=self.props, player=self.player,
+                )
+        issues.print_report(f"{pkg.name} cutscene import")
+        msg = f"Imported {cs.name}: {stats.cameras} cameras, {stats.markers} cuts, {stats.frames} frames"
+        if actors is not None:
+            msg += f", {len(actors.characters) + len(actors.stand_ins)} characters, {len(actors.props)} props"
+            for label, names in (("stand-in", actors.stand_ins), ("plot variants left out", actors.alternates), ("not found", actors.missing)):
+                if names:
+                    print(f"    {label}: {', '.join(names)}")
+        if stats.skipped_cameras:
+            msg += f"; {len(stats.skipped_cameras)} keyframed cameras not supported yet"
+        _report_result(self, msg, issues)
         return {"FINISHED"}
 
 
