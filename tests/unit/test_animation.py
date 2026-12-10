@@ -66,8 +66,18 @@ def test_key_times():
 
 
 def test_variable_key_track_reads_aligned_times():
-    # Two Float96NoW rotation keys, then their frame numbers aligned to 4 bytes
-    data = struct.pack("<3f", 0.0, 0.0, 0.0) + struct.pack("<3f", 0.0, 0.0, 0.6) + bytes([0, 7]) + b"\0\0"
+    # The 24-byte mins / ranges header every multi-key rotation track has (Float96NoW too), two
+    # Float96NoW keys, then their frame numbers aligned to 4 bytes. The header's floats are not
+    # keys: read as keys they shift every value by two and the times into the values (the Earth
+    # trial's Shepard froze from frame 415).
+    header = struct.pack("<6f", -0.9, -0.9, -0.9, 1.8, 1.8, 1.8)
+    data = header + struct.pack("<3f", 0.0, 0.0, 0.0) + struct.pack("<3f", 0.0, 0.0, 0.6) + bytes([0, 7]) + b"\0\0"
     keys = anim._decode_rot_track(data, 0, 2, 20, "ACF_Float96NoW", var_times=True)
     assert [k[0] for k in keys] == [0, 7]
+    assert keys[0][1] == pytest.approx((0.0, 0.0, 0.0, 1.0))
     assert keys[1][1] == pytest.approx((0.0, 0.0, 0.6, 0.8))
+
+
+def test_single_rotation_key_has_no_header():
+    data = struct.pack("<3f", 0.0, 0.6, 0.0)
+    assert anim._decode_rot_track(data, 0, 1, 20, "ACF_BioFixed48", var_times=True) == [(0, pytest.approx((0.0, 0.6, 0.0, 0.8)))]

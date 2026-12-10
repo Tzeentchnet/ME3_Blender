@@ -188,6 +188,17 @@ def _decode_rot_track(
     pos = off
     vals: List[Tuple[float, float, float, float]] = []
 
+    # A track with more than one key starts with a 24-byte header (float3 mins, float3 ranges)
+    # whatever its format: BioWare's compressor writes it for Float96NoW and BioFixed48 too, where
+    # stock UE3 writes it for IntervalFixed32NoW only. Checked on every multi-key rotation track
+    # sampled in all four games (about 45,000; Float96NoW and BioFixed48, constant and variable
+    # keys). A single key is always Float96NoW, without the header.
+    mins = rngs = (0.0, 0.0, 0.0)
+    if num_keys > 1:
+        mins = struct.unpack_from("<3f", bs, pos)
+        rngs = struct.unpack_from("<3f", bs, pos + 12)
+        pos += 24
+
     if num_keys == 1 or fmt == "ACF_Float96NoW":
         for _ in range(num_keys):
             vals.append(_decode_float96_now(bs, pos))
@@ -197,9 +208,8 @@ def _decode_rot_track(
             vals.append(struct.unpack_from("<4f", bs, pos))
             pos += 16
     elif fmt == "ACF_BioFixed48":
-        # 24-byte header (6 floats) followed by 3 uint16s per key using 15-bit smallest-three encoding.
+        # 3 uint16s per key using 15-bit smallest-three encoding (the header's ranges go unused).
         # Top bits of u0 and u1 select the omitted largest component (0=X, 1=Y, 2=Z, 3=W).
-        pos += 24
         inv_sqrt2 = 1.0 / math.sqrt(2.0)
         for _ in range(num_keys):
             u0, u1, u2 = struct.unpack_from("<3H", bs, pos); pos += 6
@@ -221,8 +231,6 @@ def _decode_rot_track(
             vals.append(_decode_fixed48_now(bs, pos))
             pos += 6
     elif fmt == "ACF_IntervalFixed32NoW":
-        mins = struct.unpack_from("<3f", bs, pos); pos += 12
-        rngs = struct.unpack_from("<3f", bs, pos); pos += 12
         for _ in range(num_keys):
             v, = struct.unpack_from("<I", bs, pos); pos += 4
             vals.append(_decode_interval_fixed32_now(v, mins, rngs))
