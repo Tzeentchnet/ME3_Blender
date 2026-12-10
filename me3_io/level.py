@@ -83,6 +83,11 @@ class StaticMeshInstance:
     light_map_pkg: Optional[ME3Package] = None
     # Lighting channels the mesh is in (see primitive_lighting_channels)
     lighting_channels: FrozenSet[str] = frozenset(("Static",))
+    # The actor export the component belongs to (0 inside a collection actor), its class, and the
+    # component's own transform relative to it (None: identity). Cutscenes move the actor.
+    actor_uid: int = 0
+    actor_class: str = ""
+    component_local: Optional[Tuple[float, ...]] = None
 
 
 @dataclass(slots=True)
@@ -162,6 +167,106 @@ class LevelData:
     skeletal_instances: List[SkeletalMeshInstance] = field(default_factory=list)
     lights: List[LightInstance] = field(default_factory=list)
     skipped_characters: int = 0  # character actors left out by ignore_characters
+
+
+@dataclass(slots=True)
+class ActorInfo:
+    """What a cutscene needs to know about a level actor (see actor_index)."""
+
+    uindex: int
+    name: str  # object name with its number, as Kismet shows it (InterpActor_3)
+    class_name: str
+    tag: str = ""
+    location: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+    rotation: Tuple[int, int, int] = (0, 0, 0)
+    draw_scale: float = 1.0
+    draw_scale3d: Tuple[float, float, float] = (1.0, 1.0, 1.0)
+    hidden: bool = False  # bHidden: shown by Kismet or a cutscene's Visibility track
+    # The actor this one is attached to (it follows when that one moves), and the bone on it
+    base: int = 0
+    base_bone: str = ""
+    # Emitter / LensFlareSource: the ParticleSystem or LensFlare it plays, and whether it starts on
+    effect: str = ""
+    auto_activate: bool = True
+
+    @property
+    def matrix(self) -> Tuple[float, ...]:
+        return compose_ue3_matrix(self.location, self.rotation, self.draw_scale, self.draw_scale3d)
+
+
+def _vec3(v, default):
+    return tuple(v) if isinstance(v, tuple) and len(v) == 3 else default
+
+
+def actor_index(pkg: ME3Package) -> Dict[int, ActorInfo]:
+    """Every actor of the package's levels by export uindex, read once per package.
+
+    Actors are the exports directly inside a Level. Cutscenes find theirs by Kismet binding (the
+    uindex) or by Tag, move them, and take along the actors attached to them (Base)."""
+    hit = pkg.memo.get("actor_index")
+    if hit is not None:
+        return hit  # type: ignore[return-value]
+    out: Dict[int, ActorInfo] = {}
+    levels = {e.uindex for e in pkg.find_exports_by_class("Level")}
+    for exp in pkg.exports:
+        if exp.outer_index not in levels:
+            continue
+        try:
+            props, _ = parse_export_properties(pkg, exp)
+        except Exception:
+            continue
+        tag = props.get("Tag")
+        base = props.get("Base", 0)
+        bone = props.get("BaseBoneName")
+        ds = _prop_ci(props, "DrawScale", default=1.0)
+        info = ActorInfo(
+            uindex=exp.uindex,
+            name=f"{exp.object_name}_{exp.object_number - 1}" if exp.object_number > 0 else exp.object_name,
+            class_name=exp.class_name,
+            tag=str(tag) if tag is not None and str(tag) != "None" else "",
+            location=_vec3(_prop_ci(props, "location", "Location"), (0.0, 0.0, 0.0)),
+            rotation=_vec3(_prop_ci(props, "Rotation"), (0, 0, 0)),
+            draw_scale=float(ds) if isinstance(ds, (int, float)) else 1.0,
+            draw_scale3d=_vec3(_prop_ci(props, "DrawScale3D"), (1.0, 1.0, 1.0)),
+            hidden=bool(props.get("bHidden", False)),
+            base=base if isinstance(base, int) and base > 0 else 0,
+            base_bone=str(bone) if bone is not None and str(bone) != "None" else "",
+        )
+        for comp_prop in ("ParticleSystemComponent", "LensFlareComp"):
+            c_uid = props.get(comp_prop, 0)
+            c_exp = pkg.get_export(c_uid) if isinstance(c_uid, int) and c_uid > 0 else None
+            if c_exp is None:
+                continue
+            try:
+                cprops, _ = parse_export_properties(pkg, c_exp)
+            except Exception:
+                continue
+            template = cprops.get("Template", 0)
+            if isinstance(template, int) and template != 0:
+                info.effect = pkg.resolve_object_name(template)
+            info.auto_activate = bool(cprops.get("bAutoActivate", True))
+        out[exp.uindex] = info
+    pkg.memo["actor_index"] = out
+    return out
+
+
+def attached_actors(pkg: ME3Package, actor_uid: int) -> List[ActorInfo]:
+    """The actors attached to `actor_uid` (their Base), at any depth, parents first."""
+    index = actor_index(pkg)
+    children: Dict[int, List[ActorInfo]] = {}
+    for info in index.values():
+        if info.base:
+            children.setdefault(info.base, []).append(info)
+    out: List[ActorInfo] = []
+    seen = {actor_uid}
+    todo = [actor_uid]
+    while todo:
+        for child in children.get(todo.pop(0), ()):
+            if child.uindex not in seen:
+                seen.add(child.uindex)
+                out.append(child)
+                todo.append(child.uindex)
+    return out
 
 
 def _prop_ci(props: PropertyCollection, *names: str, default=None):
@@ -797,6 +902,9 @@ def parse_level(
                                 merged["LightingChannels"][1] if "LightingChannels" in merged else None,
                                 movable=is_movable_actor_class(cls),
                             ),
+                            actor_uid=a_exp.uindex,
+                            actor_class=cls,
+                            component_local=comp_local,
                         )
                     )
                 except Exception as ex:

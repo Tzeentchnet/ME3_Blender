@@ -82,6 +82,8 @@ class ME3Package:
         self._exports_by_path: Dict[str, ExportEntry] = {}
         self._canon_keys: Dict[int, str] = {}
         self._path_cache: Dict[int, str] = {}
+        # Derived data readers keep with the package, so it lives exactly as long (level.actor_index)
+        self.memo: Dict[str, object] = {}
 
         self._parse(raw_bytes)
 

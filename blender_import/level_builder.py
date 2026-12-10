@@ -250,7 +250,9 @@ def _import_single_level_data(
                 continue
 
             obj = bpy.data.objects.new(name=inst.mesh_export.object_name if options.mesh_names else inst.name, object_data=mesh_data)
+            # Which actor of which package: a cutscene import hides the copies of the actors it builds
             obj["me3_actor"] = inst.name
+            obj["me3_package"] = lvl.package_name
             vcols = inst.override_vertex_colors
             if vertex_data is not None and vcols is not None and len(vcols) == len(mesh_data.vertices):
                 vertex_data.add(obj, "Color", vcols)
@@ -296,6 +298,8 @@ def _import_single_level_data(
                 )
                 if target_arm is None:
                     arm_obj.matrix_world = ue3_matrix_to_blender(_offset_ue3_matrix(s_inst.local_to_world, offset))
+                    arm_obj["me3_actor"] = s_inst.name
+                    arm_obj["me3_package"] = lvl.package_name
                 if s_inst.component_uid:
                     comp_armatures[s_inst.component_uid] = arm_obj
                 _apply_material_overrides(mesh_obj, s_inst.material_overrides, mat_builder)

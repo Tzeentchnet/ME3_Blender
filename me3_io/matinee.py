@@ -14,7 +14,11 @@ authored cutscenes are imported from an external tool and baked to world space:
   actor (MoveCamera); a cut to the player's group hands the view back to the game;
 * the director group's CutTrack says which camera group is live from when;
 * a character's group may carry a BioEvtSysTrackLighting: the light rig that lights it, per shot
-  (light_rig.py).
+  (light_rig.py);
+* any other group moves its actor with an InterpTrackMove (ships, rockets, emitters, characters
+  that play gestures), shows and hides it with an InterpTrackVisibility and switches its
+  particle system with an InterpTrackToggle. The actor is bound by a Kismet variable or found by
+  its Tag, often in another package of the map (effect_groups, switch_states).
 
 Everything here is Blender-independent; blender_import/cutscene_builder.py builds the scene.
 """
@@ -23,9 +27,9 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
-from .level import compose_ue3_matrix, mul_ue3_row_matrices
+from .level import actor_index, compose_ue3_matrix, mul_ue3_row_matrices
 from .light_rig import LightingKey, parse_lighting_keys
 from .package import ExportEntry, ME3Package
 from .properties import PropertyCollection, parse_export_properties
@@ -175,6 +179,17 @@ class CutKey:
 
 
 @dataclass(slots=True)
+class SwitchKey:
+    """One InterpTrackToggle or InterpTrackVisibility key.
+
+    Toggle actions: "on", "off", "trigger" (a one-shot burst). Visibility actions: "show", "hide",
+    "toggle"."""
+
+    time: float
+    action: str
+
+
+@dataclass(slots=True)
 class InterpTrack:
     uindex: int
     class_name: str
@@ -197,6 +212,9 @@ class InterpTrack:
     cuts: List[CutKey] = field(default_factory=list)
     # BioEvtSysTrackLighting
     lighting_keys: List[LightingKey] = field(default_factory=list)
+    # InterpTrackToggle (particle systems on and off) / InterpTrackVisibility (the actor's bHidden)
+    toggle_keys: List[SwitchKey] = field(default_factory=list)
+    visibility_keys: List[SwitchKey] = field(default_factory=list)
 
     @property
     def is_anim_control(self) -> bool:
@@ -301,6 +319,24 @@ class InterpGroup:
         """The BioEvtSysTrackLighting that lights the group's actor (see light_rig)."""
         return self.track(lambda t: bool(t.lighting_keys))
 
+    @property
+    def toggle_track(self) -> Optional[InterpTrack]:
+        return self.track(lambda t: bool(t.toggle_keys))
+
+    @property
+    def visibility_track(self) -> Optional[InterpTrack]:
+        return self.track(lambda t: bool(t.visibility_keys))
+
+    @property
+    def keyed_move_track(self) -> Optional[InterpTrack]:
+        """The Move track, when it has keys (an empty one leaves the actor where it is)."""
+        return self.track(lambda t: t.is_move and bool(t.pos_curve or t.euler_curve))
+
+    @property
+    def tag(self) -> str:
+        """The Tag the group's actor is found by at runtime, or ""."""
+        return self.find_actor or (self.binding.tags[0] if self.binding.tags else "")
+
     def float_prop(self, name: str) -> Optional[InterpTrack]:
         low = name.lower()
         return self.track(lambda t: t.property_name.lower() == low and bool(t.float_curve))
@@ -393,13 +429,28 @@ class Cutscene:
         return rigs
 
     def actor_groups(self) -> List[InterpGroup]:
-        """Groups that animate an actor (AnimControl keys and a bound actor or the player), camera booms
-        left out. When several groups bind the same actor (plot variants such as AndersonPt2ASH /
-        AndersonPt2Kai), they are all listed; the builder lets the first one drive it."""
+        """Groups that animate an actor (AnimControl keys and a bound actor, a Tag to find it by, or
+        the player), camera booms left out. When several groups bind the same actor (plot variants
+        such as AndersonPt2ASH / AndersonPt2Kai), they are all listed; the builder lets the first
+        one drive it."""
         booms = {id(r.anim_group) for r in self.camera_rigs() if r.anim_group is not None}
         return [
             g for g in self.groups
-            if id(g) not in booms and g.anim_track is not None and (g.binding.actors or g.binding.player)
+            if id(g) not in booms and g.anim_track is not None and (g.binding.actors or g.binding.player or g.tag)
+        ]
+
+    def placed_groups(self) -> List[InterpGroup]:
+        """Groups that place, show or switch an actor without animating it: a keyed Move track, a
+        Visibility track or a Toggle track, and no AnimControl keys. Cameras, their booms, the
+        director and the player are left out. Ships, rockets, emitters, and the characters that
+        only play gestures."""
+        rigs = self.camera_rigs()
+        skip = {id(r.camera_group) for r in rigs} | {id(r.anim_group) for r in rigs if r.anim_group is not None}
+        return [
+            g for g in self.groups
+            if id(g) not in skip and not g.is_director and g.anim_track is None
+            and not g.binding.player and g.find_actor.lower() != "player"
+            and (g.keyed_move_track is not None or g.visibility_track is not None or g.toggle_track is not None)
         ]
 
     def _boom_for(self, cam: InterpGroup) -> Optional[InterpGroup]:
@@ -459,6 +510,79 @@ def _anim_keys(props: PropertyCollection) -> List[AnimKey]:
     return keys
 
 
+def _switch_keys(keys, action_prop: str, default: str) -> List[SwitchKey]:
+    """ToggleTrack / VisibilityTrack keys. A key without an action has the enum's first value
+    (ETTA_Off, EVTA_Hide); the game's packages spell every key out."""
+    out: List[SwitchKey] = []
+    for k in keys or []:
+        if isinstance(k, PropertyCollection):
+            action = str(k.get(action_prop, default)).split("_", 1)[-1].lower()
+            out.append(SwitchKey(float(k.get("Time", 0.0)), action))
+    out.sort(key=lambda k: k.time)
+    return out
+
+
+def switch_states(keys: Sequence[SwitchKey], initial: bool, pulse: float = 0.0) -> List[Tuple[float, bool]]:
+    """The on / off (or shown / hidden) state over time: (time, state) at 0 and at each change.
+
+    "on" and "show" set it, "off" and "hide" clear it, "toggle" flips it. A "trigger" fires a
+    one-shot burst: the state is set for `pulse` seconds and then goes back to what it was (the
+    burst's real length is the particle system's own)."""
+    out: List[Tuple[float, bool]] = [(0.0, initial)]
+    state = initial
+
+    def put(t: float, value: bool) -> None:
+        t = max(t, 0.0)
+        while out and out[-1][0] >= t - TIME_EPS:
+            out.pop()  # a later key on the same time wins; the pulse of a trigger ends at the next key
+        if not out or out[-1][1] != value:
+            out.append((t, value))
+
+    for k in keys:
+        if k.action in ("on", "show"):
+            state = True
+        elif k.action in ("off", "hide"):
+            state = False
+        elif k.action == "toggle":
+            state = not state
+        elif k.action == "trigger":
+            if pulse > 0.0 and not state:
+                put(k.time, True)
+                out.append((max(k.time, 0.0) + pulse, False))
+            continue
+        else:
+            continue
+        put(k.time, state)
+    return out
+
+
+def group_visibility(group: "InterpGroup", hidden_in_level: bool = False) -> Optional[List[Tuple[float, bool]]]:
+    """(time, shown) states of the group's actor from its Visibility track, or None without one.
+
+    Kismet usually shows or hides the actor just before the cutscene, so the state before the
+    first key is read off that key: an actor about to be hidden is on show, one about to be
+    shown is hidden. Only a first "toggle" key falls back to the actor's own bHidden."""
+    track = group.visibility_track
+    if track is None:
+        return None
+    first = track.visibility_keys[0].action
+    initial = {"hide": True, "show": False}.get(first, not hidden_in_level)
+    return switch_states(track.visibility_keys, initial)
+
+
+def group_toggle(group: "InterpGroup", auto_activate: bool = True, pulse: float = 0.0) -> Optional[List[Tuple[float, bool]]]:
+    """(time, on) states of the group's emitter from its Toggle track, or None without one.
+
+    It starts as the particle system's bAutoActivate says. A track of nothing but "trigger" keys
+    drives a one-shot effect (a muzzle flash, an explosion), which is over long before the
+    cutscene fires it again: that one starts off, and each trigger shows as a `pulse`."""
+    track = group.toggle_track
+    if track is None:
+        return None
+    one_shot = all(k.action == "trigger" for k in track.toggle_keys)
+    return switch_states(track.toggle_keys, auto_activate and not one_shot, pulse)
+
+
 def parse_track(pkg: ME3Package, exp: ExportEntry) -> InterpTrack:
     props, _ = parse_export_properties(pkg, exp)
     tr = InterpTrack(
@@ -486,6 +610,8 @@ def parse_track(pkg: ME3Package, exp: ExportEntry) -> InterpTrack:
         tr.vector_curve = parse_curve(props.get("VectorTrack"), vector=True)
     if "m_aLightingKeys" in props:
         tr.lighting_keys = parse_lighting_keys(props)
+    tr.toggle_keys = _switch_keys(props.get("ToggleTrack"), "ToggleAction", "ETTA_Off")
+    tr.visibility_keys = _switch_keys(props.get("VisibilityTrack"), "Action", "EVTA_Hide")
     if exp.class_name == "InterpTrackFade" and not tr.property_name:
         tr.property_name = "Fade"
     for c in props.get("CutTrack", []) or []:
@@ -683,6 +809,9 @@ Placement = Tuple[Tuple[float, float, float], Tuple[float, float, float], float,
 
 def actor_placement(pkg: ME3Package, actor_uid: int) -> Placement:
     """(Location, Rotation, DrawScale, DrawScale3D) of an actor export, with UE3's defaults."""
+    info = actor_index(pkg).get(actor_uid)
+    if info is not None:
+        return info.location, info.rotation, info.draw_scale, info.draw_scale3d
     loc, rot, ds, ds3 = (0.0, 0.0, 0.0), (0, 0, 0), 1.0, (1.0, 1.0, 1.0)
     exp = pkg.get_export(actor_uid) if actor_uid > 0 else None
     if exp is None:
@@ -705,22 +834,18 @@ def find_tagged_actor(pkg: ME3Package, tag: str) -> int:
     """The first actor in one of the package's levels whose Tag is `tag` (case-insensitive), or 0.
 
     Groups that name their actor in m_nmSFXFindActor (or a BioSeqVar_ObjectFindByTag) are bound
-    this way at runtime; the actor is often in another package of the map."""
+    this way at runtime; the actor is often in another package of the map (locate_group_actor)."""
     want = tag.strip().lower()
     if not want:
         return 0
-    levels = {e.uindex for e in pkg.find_exports_by_class("Level")}
-    for exp in pkg.exports:
-        if exp.outer_index not in levels:
-            continue
-        try:
-            props, _ = parse_export_properties(pkg, exp)
-        except Exception:
-            continue
-        t = props.get("Tag")
-        if t is not None and str(t).lower() == want:
-            return exp.uindex
-    return 0
+    tags = pkg.memo.get("actor_tags")
+    if tags is None:
+        tags = {}
+        for info in actor_index(pkg).values():
+            if info.tag:
+                tags.setdefault(info.tag.lower(), info.uindex)
+        pkg.memo["actor_tags"] = tags
+    return tags.get(want, 0)  # type: ignore[union-attr]
 
 
 def group_actor(pkg: ME3Package, group: InterpGroup) -> int:
@@ -733,6 +858,28 @@ def group_actor(pkg: ME3Package, group: InterpGroup) -> int:
         if uid:
             return uid
     return 0
+
+
+def locate_group_actor(
+    pkg: ME3Package, group: InterpGroup, siblings: Iterable[ME3Package] = ()
+) -> Optional[Tuple[ME3Package, int]]:
+    """(package, export uindex) of the actor `group` drives: bound or tagged in `pkg`, else tagged
+    in one of `siblings`, the other packages of the map (a lazy iterable: it is only walked when
+    the actor isn't in `pkg`). None for the player and for actors the game spawns at runtime."""
+    uid = group_actor(pkg, group)
+    if uid:
+        return pkg, uid
+    tags = ([group.find_actor] if group.find_actor else []) + group.binding.tags
+    if not tags or group.binding.player or group.find_actor.lower() == "player":
+        return None
+    for other in siblings:
+        if other is pkg:
+            continue
+        for tag in tags:
+            uid = find_tagged_actor(other, tag)
+            if uid:
+                return other, uid
+    return None
 
 
 def _actor_fov(pkg: ME3Package, actor_uid: int) -> Optional[float]:
@@ -762,31 +909,37 @@ def _move_matrix(track: InterpTrack, t: float, base: Optional[Tuple[float, ...]]
     return mul_ue3_row_matrices(m, base) if base is not None else m
 
 
+def anchor_matrix(pkg: ME3Package, cs: Cutscene) -> Tuple[Optional[Tuple[float, ...]], str, str]:
+    """The SeqAct_Interp's Anchor actor, which IMF_AnchorObject Move tracks are keyed on top of:
+    (its UE3 matrix or None, its name, why it is unknown or "")."""
+    a = cs.anchor
+    if a.player:
+        return None, "", "keyed relative to the player"
+    uid = next((u for u in a.actors if u > 0), 0)
+    if not uid:
+        for tag in a.tags:
+            uid = find_tagged_actor(pkg, tag)
+            if uid:
+                break
+    if not uid:
+        return None, "", "keyed relative to an Anchor actor not in this package"
+    loc, rot, _, _ = actor_placement(pkg, uid)
+    return compose_ue3_matrix(loc, rot), _obj_name(pkg.get_export(uid)), ""
+
+
 def _move_base(pkg: ME3Package, cs: Cutscene, group: InterpGroup, track: InterpTrack) -> Tuple[Optional[Tuple[float, ...]], str, str]:
     """What `track`'s keys sit on: (UE3 matrix or None for world space, its actor's name, why it is
     unknown or "")."""
     if track.move_frame == "IMF_RelativeToInitial":
         uid = group_actor(pkg, group)
         if not uid:
-            tag = group.find_actor or (group.binding.tags[0] if group.binding.tags else "")
+            tag = group.tag
             return None, "", (f"keyed relative to actor '{tag}', not in this package" if tag
                               else "keyed relative to an actor the cutscene is given at runtime")
         loc, rot, _, _ = actor_placement(pkg, uid)
         return compose_ue3_matrix(loc, rot), _obj_name(pkg.get_export(uid)), ""
     if track.move_frame == "IMF_AnchorObject":
-        a = cs.anchor
-        if a.player:
-            return None, "", "keyed relative to the player"
-        uid = next((u for u in a.actors if u > 0), 0)
-        if not uid:
-            for tag in a.tags:
-                uid = find_tagged_actor(pkg, tag)
-                if uid:
-                    break
-        if not uid:
-            return None, "", "keyed relative to an Anchor actor not in this package"
-        loc, rot, _, _ = actor_placement(pkg, uid)
-        return compose_ue3_matrix(loc, rot), _obj_name(pkg.get_export(uid)), ""
+        return anchor_matrix(pkg, cs)
     return None, "", ""
 
 

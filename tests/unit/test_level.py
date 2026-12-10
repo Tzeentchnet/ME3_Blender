@@ -47,6 +47,18 @@ def test_display_name_keeps_file_spelling(tmp_path):
     assert res.display_name("unknown_pkg") == "unknown_pkg"
 
 
+def test_map_packages(tmp_path):
+    cooked = tmp_path / "BIOGame" / "CookedPCConsole"
+    cooked.mkdir(parents=True)
+    for n in ("BioP_ProEar", "BioA_ProEar_400", "BioD_ProEar_400", "BioD_ProEar_440Escape", "BioD_ProEar_440Escape_LOC_INT",
+              "BioD_ProEar_500", "BioD_ProEarth_100", "BioD_Nor_100", "BioD_ProEar"):
+        (cooked / f"{n}.pcc").write_bytes(b"")
+    res = AssetResolver(str(tmp_path))
+    # The same map's design levels by how much of the name they share, then its art levels
+    assert res.map_packages("BioD_ProEar_440Escape") == ["BioD_ProEar_400", "BioD_ProEar_500", "BioD_ProEar", "BioA_ProEar_400"]
+    assert res.map_packages("BioP_Nor") == ["BioD_Nor_100"] and res.map_packages("SFXGame") == []
+
+
 def test_cinematic_stages():
     from types import SimpleNamespace
     from me3_io.level import is_cinematic_stage, stage_component_uids

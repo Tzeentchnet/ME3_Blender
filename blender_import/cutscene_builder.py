@@ -10,13 +10,20 @@ edit. Time 0 of the cutscene is `frame_start`; the scene frame rate is never cha
 Characters and skeletal props are built from their bound actors and play their keys on NLA
 strips (build_cutscene_actors). Characters with a lighting track get their own key, fill and
 rim lights, switched per lighting key (build_cutscene_lights).
+
+Actors the cutscene only places are built too: skeletal ones (ships, characters that play
+gestures) with the animated actors, static meshes, emitters and lens flares by
+build_cutscene_effects. Move tracks become object keys, Visibility tracks stepped keys on the
+objects' visibility, Toggle tracks a stepped on / off property on the emitter's empty. Actors
+attached to a moved actor (its engine flames, a ship's doors) are parented to it. The level's
+own copies of the actors the cutscene builds are hidden (hide_level_copies).
 """
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 import bpy
 import mathutils
@@ -24,7 +31,17 @@ import mathutils
 from ..me3_io.animation import AnimSequenceData, parse_anim_set
 from ..me3_io.asset_resolver import AssetResolver
 from ..me3_io.diagnostics import note_issue
-from ..me3_io.level import compose_ue3_matrix, mul_ue3_row_matrices, parse_level
+from ..me3_io.level import (
+    ActorInfo,
+    LevelData,
+    SkeletalMeshInstance,
+    StaticMeshInstance,
+    actor_index,
+    attached_actors,
+    compose_ue3_matrix,
+    mul_ue3_row_matrices,
+    parse_level,
+)
 from ..me3_io.light_rig import KeyLights, LightRig, key_lights, parse_light_rig
 from ..me3_io.matinee import (
     TIME_EPS,
@@ -32,7 +49,11 @@ from ..me3_io.matinee import (
     Cutscene,
     InterpGroup,
     actor_placement,
+    anchor_matrix,
     euler_to_rotator,
+    group_toggle,
+    group_visibility,
+    locate_group_actor,
     resolve_move_camera,
     source_frame,
 )
@@ -198,10 +219,17 @@ def _bake(
     channels: Dict[Tuple[str, int], Sequence[float]],
     interpolation: int = _LINEAR,
 ):
-    """Key `channels` ((data path, index) -> value per frame) on `id_block` in a new layered Action."""
-    action = bpy.data.actions.new(name=name)
-    slot = action.slots.new(id_type, id_block.name)
-    strip = action.layers.new("Base").strips.new(type="KEYFRAME")
+    """Key `channels` ((data path, index) -> value per frame) on `id_block`: in a new layered Action
+    named `name`, or in the Action the block already has (its transform keys, then its visibility)."""
+    anim = id_block.animation_data
+    action = anim.action if anim is not None else None
+    slot = anim.action_slot if action is not None else None
+    if action is None or slot is None or not len(action.layers) or not len(action.layers[0].strips):
+        action = bpy.data.actions.new(name=name)
+        slot = action.slots.new(id_type, id_block.name)
+        strip = action.layers.new("Base").strips.new(type="KEYFRAME")
+    else:
+        strip = action.layers[0].strips[0]
     bag = strip.channelbag(slot, ensure=True)
     n = len(frames)
     for (path, index), values in channels.items():
@@ -344,8 +372,13 @@ class CutsceneActorStats:
     alternates: List[str] = field(default_factory=list)  # groups whose actor another group already drives
     skipped: List[str] = field(default_factory=list)  # left out by the options
     missing: List[str] = field(default_factory=list)  # bound actor not found or not skeletal
+    runtime: List[str] = field(default_factory=list)  # found by a Tag no package of the map has: spawned by the game
+    posed: List[str] = field(default_factory=list)  # of `characters`: placed but not animated (reference pose)
     strips: int = 0
+    level_copies_hidden: int = 0
     armatures: Dict[str, bpy.types.Object] = field(default_factory=dict)  # group name -> armature
+    # (package, actor uindex) -> BuiltActor, for build_cutscene_effects to attach things to
+    built: Dict[Tuple[str, int], "BuiltActor"] = field(default_factory=dict)
 
 
 def _display_name(group: InterpGroup) -> str:
@@ -383,17 +416,22 @@ def _key_actor_transform(
     fps: float,
     frame_start: int,
     action_name: str,
+    anchor: Optional[Sequence[float]] = None,
 ) -> None:
-    """Key the armature object with the actor's transform over the cutscene.
+    """Key the object with its actor's transform over the cutscene.
 
     UE3: component world = component local x actor, and the actor is placed by the group's
     InterpTrackMove (IMF_World: the keys are world space; IMF_RelativeToInitial: on top of
-    where the actor starts) and scaled by DrawScale x DrawScale3D, which DrawScale / DrawScale3D
-    property tracks override. Bones move in component space on top (God carries the placement).
+    where the actor starts; IMF_AnchorObject: on top of `anchor`, the cutscene's Anchor actor)
+    and scaled by DrawScale x DrawScale3D, which DrawScale / DrawScale3D property tracks
+    override. Bones move in component space on top (God carries the placement). An anchored
+    track without its anchor leaves the actor where the level puts it.
     Stepped tracks get CONSTANT keys at their key times; anything smoother is baked per frame.
     """
     loc0, rot0, ds0, ds3_0 = base
     move = group.move_track
+    if move is not None and move.move_frame == "IMF_AnchorObject" and anchor is None:
+        move = None
     sc3 = group.vector_prop("DrawScale3D")
     sc = group.float_prop("DrawScale")
     initial = compose_ue3_matrix(loc0, rot0, 1.0, (1.0, 1.0, 1.0))
@@ -407,6 +445,8 @@ def _key_actor_transform(
             m = compose_ue3_matrix(tuple(pos), euler_to_rotator(tuple(eul)), ds, ds3)
             if move.move_frame == "IMF_RelativeToInitial":
                 m = mul_ue3_row_matrices(m, initial)
+            elif move.move_frame == "IMF_AnchorObject":
+                m = mul_ue3_row_matrices(m, anchor)
         else:
             m = compose_ue3_matrix(loc0, rot0, ds, ds3)
         if component_local is not None:
@@ -551,6 +591,127 @@ def _build_parts(
     return arm
 
 
+@dataclass
+class BuiltActor:
+    """An actor the cutscene built: its root object, where the level saved it (Blender world
+    matrix; what attached actors are relative to) and whether the cutscene moves it."""
+
+    obj: bpy.types.Object
+    saved: mathutils.Matrix
+    moves: bool = False
+    objects: List[bpy.types.Object] = field(default_factory=list)
+
+
+class ActorFinder:
+    """Finds the level actors a cutscene drives, and their meshes.
+
+    A group's actor is bound in the cutscene's own package, or found by its Tag there or in
+    another package of the map (`search_map`: the game looks through every loaded level).
+    Levels are parsed once each, hidden actors and characters included.
+    """
+
+    def __init__(self, pkg: ME3Package, resolver: Optional[AssetResolver], search_map: bool = True) -> None:
+        self.pkg = pkg
+        self.resolver = resolver
+        self.search_map = search_map
+        self._levels: Dict[str, LevelData] = {}
+        self._located: Dict[int, Optional[Tuple[ME3Package, int]]] = {}
+        self._map_names: Optional[List[str]] = None
+        self._scene_actors: Optional[Dict[str, List[bpy.types.Object]]] = None
+
+    def _map_packages(self) -> Iterator[ME3Package]:
+        if not self.search_map or self.resolver is None:
+            return
+        if self._map_names is None:
+            self._map_names = self.resolver.map_packages(self.pkg.name)
+        for name in self._map_names:
+            other = self.resolver.get_package(name)
+            if other is not None:
+                yield other
+
+    def locate(self, group: InterpGroup) -> Optional[Tuple[ME3Package, int]]:
+        """(package, actor export uindex) of the group's actor, or None (the player, or an actor the
+        game spawns at runtime)."""
+        if group.uindex not in self._located:
+            hit = None
+            try:
+                hit = locate_group_actor(self.pkg, group, self._map_packages())
+            except Exception as ex:
+                note_issue(self.resolver, "cutscene actor", f"{self.pkg.name}.{group.name}", ex)
+            self._located[group.uindex] = hit
+        return self._located[group.uindex]
+
+    def level(self, a_pkg: ME3Package) -> LevelData:
+        key = a_pkg.name.lower()
+        if key not in self._levels:
+            self._levels[key] = parse_level(a_pkg, self.resolver, include_hidden=True, ignore_characters=False)
+        return self._levels[key]
+
+    def info(self, a_pkg: ME3Package, uid: int) -> Optional[ActorInfo]:
+        return actor_index(a_pkg).get(uid)
+
+    def skeletal(self, a_pkg: ME3Package, uid: int) -> List[SkeletalMeshInstance]:
+        """The actor's skeletal mesh components, the body before the parts attached to it."""
+        return order_skeletal_instances([i for i in self.level(a_pkg).skeletal_instances if i.actor_uid == uid])
+
+    def static(self, a_pkg: ME3Package, uid: int) -> List[StaticMeshInstance]:
+        return [i for i in self.level(a_pkg).static_instances if i.actor_uid == uid]
+
+    def hide_level_copies(self, scene: bpy.types.Scene, a_pkg: ME3Package, actor_names: Set[str], cutscene: str) -> int:
+        """Hide the objects a level import made for these actors (LevelImport's me3_actor names): the
+        cutscene builds its own, moved and animated, and the level's would stand in the way.
+        Returns how many objects were hidden."""
+        if self._scene_actors is None:
+            self._scene_actors = {}
+            for obj in scene.objects:
+                actor = obj.get("me3_actor")
+                if isinstance(actor, str) and "me3_group" not in obj:
+                    self._scene_actors.setdefault(actor, []).append(obj)
+        low = a_pkg.name.lower()
+        hidden = 0
+        for name in actor_names:
+            for obj in self._scene_actors.get(name, ()):
+                package = obj.get("me3_package")
+                if isinstance(package, str):
+                    if package.lower() != low:
+                        continue
+                # Files from before the level import recorded the package: go by the collection
+                elif not any(c.name.lower().startswith(low) for c in obj.users_collection):
+                    continue
+                for o in (obj, *obj.children_recursive):
+                    if not o.hide_render or not o.hide_viewport:
+                        o.hide_viewport = o.hide_render = True
+                        o["me3_hidden_by_cutscene"] = cutscene
+                        hidden += 1
+        return hidden
+
+
+def _key_shown(
+    objs: Sequence[bpy.types.Object],
+    states: Sequence[Tuple[float, bool]],
+    fps: float,
+    frame_start: int,
+    action_name: str,
+    extra: Optional[Dict[str, Sequence[float]]] = None,
+) -> None:
+    """Key the objects' visibility (viewport and render) from (time, shown) states, stepped, on the
+    frame each state is live on. `extra`: custom properties keyed alongside, one value per state."""
+    by_frame: Dict[int, int] = {}
+    for i, (t, _shown) in enumerate(states):
+        by_frame[max(frame_start, cut_frame(t, fps, frame_start))] = i
+    frames = sorted(by_frame)
+    picks = [by_frame[f] for f in frames]
+    hidden = [0.0 if states[i][1] else 1.0 for i in picks]
+    for obj in objs:
+        obj.hide_viewport = obj.hide_render = bool(hidden[0])
+        channels: Dict[Tuple[str, int], Sequence[float]] = {("hide_viewport", 0): hidden, ("hide_render", 0): hidden}
+        for prop, values in (extra or {}).items():
+            obj[prop] = float(values[picks[0]])
+            channels[(f'["{prop}"]', 0)] = [float(values[i]) for i in picks]
+        if len(frames) > 1:
+            _bake(obj, "OBJECT", action_name, frames, channels, _CONSTANT)
+
+
 def build_cutscene_actors(
     pkg: ME3Package,
     cs: Cutscene,
@@ -563,37 +724,55 @@ def build_cutscene_actors(
     characters: bool = True,
     props: bool = True,
     player: str = "MALE",
+    placed: bool = True,
+    hide_level_copies: bool = True,
+    finder: Optional[ActorFinder] = None,
 ) -> CutsceneActorStats:
-    """Build the actors `cs` animates and play their Matinee keys.
+    """Build the skeletal actors `cs` drives and play their Matinee keys.
 
-    Each group with AnimControl keys and a bound actor gets the actor's skeletal meshes (body first,
+    Each group with AnimControl keys and an actor gets the actor's skeletal meshes (body first,
     head, hair and headgear on its armature) in a `<cutscene>_Actors` collection, its keys as NLA
     strips, and its Move / DrawScale3D tracks as keys on the armature object. `player` ("MALE",
     "FEMALE" or "NONE") picks which player group gets a stand-in (see PLAYER_STAND_INS).
+
+    With `placed`, the skeletal actors the cutscene only moves, shows or hides are built too
+    (Cutscene.placed_groups): ships, and characters that play gestures the game picks at runtime,
+    which stand in their reference pose. A Visibility track keys the visibility of the actor's
+    objects. With `hide_level_copies`, objects a level import already made for the same actors
+    are hidden. Static meshes and emitters are build_cutscene_effects' job.
     """
     scene = scene or bpy.context.scene
     fps = scene.render.fps / scene.render.fps_base
     stats = CutsceneActorStats()
     col = bpy.data.collections.new(f"{cs.name}_Actors")
     collection.children.link(col)
-
-    lvl = parse_level(pkg, resolver, include_hidden=True, ignore_characters=False)
-    by_actor: Dict[int, List] = {}
-    for inst in lvl.skeletal_instances:
-        if inst.actor_uid:
-            by_actor.setdefault(inst.actor_uid, []).append(inst)
+    finder = finder or ActorFinder(pkg, resolver)
+    try:
+        anchor = anchor_matrix(pkg, cs)[0]
+    except Exception as ex:
+        note_issue(resolver, "cutscene anchor", cs.name, ex)
+        anchor = None
 
     want_player = player.upper()
-    driven: Dict[int, str] = {}
+    driven: Dict[Tuple[str, int], str] = {}
     action_cache: Dict[Tuple[str, str, str], bpy.types.Action] = {}
     mat_builder = mesh_builder.mat_builder
-    for group in cs.actor_groups():
+    groups = [(g, True) for g in cs.actor_groups()]
+    if placed:
+        groups += [(g, False) for g in cs.placed_groups()]
+    for group, animated in groups:
         name = _display_name(group)
         comp_local = None
         base = ((0.0, 0.0, 0.0), (0, 0, 0), 1.0, (1.0, 1.0, 1.0))
         stand_in = False
-        if group.binding.player and not group.binding.actors:
-            kind = "HMF" if group.name.upper().startswith("HMF") else "HMM"
+        key: Optional[Tuple[str, int]] = None
+        saved = mathutils.Matrix.Identity(4)
+        level_names: Set[str] = set()
+        a_pkg = pkg
+        hidden_in_level = False
+        if (group.binding.player or group.find_actor.lower() == "player") and not group.binding.actors:
+            upper = group.name.upper()
+            kind = "HMF" if upper.startswith("HMF") else "HMM" if upper.startswith("HMM") else ("HMF" if want_player == "FEMALE" else "HMM")
             if not characters or want_player == "NONE" or (want_player == "FEMALE") != (kind == "HMF"):
                 stats.skipped.append(group.name)
                 continue
@@ -611,26 +790,43 @@ def build_cutscene_actors(
             is_char = True
             stand_in = True
         else:
-            uid = next((a for a in group.binding.actors if a in by_actor), 0)
-            if not uid:
-                stats.missing.append(group.name)
+            located = finder.locate(group)
+            if located is None:
+                if animated:
+                    (stats.missing if group.binding.actors else stats.runtime).append(group.name)
                 continue
-            if uid in driven:
-                stats.alternates.append(f"{group.name} (same actor as {driven[uid]})")
+            a_pkg, uid = located
+            try:
+                insts = finder.skeletal(a_pkg, uid)
+            except Exception as ex:
+                note_issue(resolver, "cutscene actor", f"{cs.name}.{group.name}", ex)
+                insts = []
+            if not insts:
+                if animated:
+                    stats.missing.append(group.name)
+                continue  # a static mesh or an emitter: build_cutscene_effects
+            key = (a_pkg.name.lower(), uid)
+            if key in driven:
+                stats.alternates.append(f"{group.name} (same actor as {driven[key]})")
                 continue
-            insts = order_skeletal_instances(by_actor[uid])
             is_char = any(_is_character_class(i.actor_class) for i in insts)
             if (is_char and not characters) or (not is_char and not props):
                 stats.skipped.append(group.name)
                 continue
-            driven[uid] = group.name
+            driven[key] = group.name
             parts = [(i.mesh_pkg, i.mesh_export, i) for i in insts]
             # A character's body hangs half its collision cylinder (88 units) below the actor, and
             # Matinee places a character by its feet: the two cancel, so the God bone's placement
-            # stands as it is (feet on the trial-room floors to within 2 cm). Props keep their offset.
-            comp_local = None if is_char else insts[0].component_local
+            # (or the Move track's) stands as it is (feet on the trial-room floors to within 2 cm).
+            # Props, and characters left where the level puts them, keep their offset.
+            moved = group.keyed_move_track is not None
+            comp_local = None if is_char and (animated or moved) else insts[0].component_local
+            saved = ue3_matrix_to_blender(insts[0].local_to_world)
+            level_names = {i.name for i in insts}
+            info = finder.info(a_pkg, uid)
+            hidden_in_level = bool(info.hidden) if info is not None else False
             try:
-                base = actor_placement(pkg, uid)
+                base = actor_placement(a_pkg, uid)
             except Exception as ex:
                 note_issue(resolver, "cutscene actor", f"{cs.name}.{group.name}", ex)
 
@@ -646,20 +842,301 @@ def build_cutscene_actors(
         arm["me3_group"] = group.name
         if stand_in:
             arm["me3_stand_in"] = True
+        if key is not None:
+            arm["me3_level_actor"] = f"{a_pkg.name}.{finder.info(a_pkg, key[1]).name}" if finder.info(a_pkg, key[1]) else a_pkg.name
 
         try:
-            names = list(dict.fromkeys(k.seq_name for k in group.anim_track.anim_keys))
-            seqs = _load_sequences(pkg, resolver, group, names)
-            made, missing = _play_keys_on_nla(arm, group, seqs, cs.name, fps, frame_start, action_cache)
-            stats.strips += made
-            for m in missing:
-                note_issue(resolver, "cutscene animation", f"{cs.name}.{group.name}", KeyError(f"sequence {m} not found"))
-            _key_actor_transform(arm, group, base, comp_local, cs.length, fps, frame_start, f"{cs.name}.{name}.Transform")
+            if animated:
+                names = list(dict.fromkeys(k.seq_name for k in group.anim_track.anim_keys))
+                seqs = _load_sequences(pkg, resolver, group, names)
+                made, missing = _play_keys_on_nla(arm, group, seqs, cs.name, fps, frame_start, action_cache)
+                stats.strips += made
+                for m in missing:
+                    note_issue(resolver, "cutscene animation", f"{cs.name}.{group.name}", KeyError(f"sequence {m} not found"))
+            elif is_char:
+                arm["me3_reference_pose"] = True
+            _key_actor_transform(arm, group, base, comp_local, cs.length, fps, frame_start, f"{cs.name}.{name}.Transform", anchor)
+            shown = group_visibility(group, hidden_in_level)
+            if shown is not None:
+                _key_shown([arm, *_mesh_children(arm)], shown, fps, frame_start, f"{cs.name}.{name}.Transform")
         except Exception as ex:
             note_issue(resolver, "cutscene animation", f"{cs.name}.{group.name}", ex)
 
+        if key is not None:
+            stats.built[key] = BuiltActor(arm, saved, animated or group.keyed_move_track is not None, [arm, *_mesh_children(arm)])
+            if hide_level_copies:
+                stats.level_copies_hidden += finder.hide_level_copies(scene, a_pkg, level_names, cs.name)
         stats.armatures[group.name] = arm
         (stats.stand_ins if stand_in else stats.characters if is_char else stats.props).append(group.name)
+        if is_char and not animated:
+            stats.posed.append(group.name)
+    return stats
+
+
+# ---------------------------------------------------------------------------
+# Effects: static meshes, emitters and lens flares the cutscene places, shows and switches
+# ---------------------------------------------------------------------------
+
+# A Toggle track's "trigger" fires a one-shot burst whose length is the particle system's own,
+# which isn't read: the empty shows as on for this long.
+TRIGGER_PULSE = 0.5  # s
+EMITTER_ON_PROP = "me3_emitter_on"
+
+
+@dataclass
+class CutsceneEffectStats:
+    meshes: List[str] = field(default_factory=list)  # groups that got their actor's static meshes
+    emitters: List[str] = field(default_factory=list)  # groups that got an empty for a particle system
+    flares: List[str] = field(default_factory=list)  # ... for a lens flare
+    attached: int = 0  # actors attached to a moved actor, built and parented to it
+    toggled: int = 0  # groups whose Toggle track was keyed
+    shown: int = 0  # groups whose Visibility track was keyed
+    runtime: List[str] = field(default_factory=list)  # "<group> (<tag>)": no package of the map has the actor
+    unbound: List[str] = field(default_factory=list)  # the cutscene is given the actor at runtime
+    other: Dict[str, int] = field(default_factory=dict)  # actor class -> groups with nothing to build
+    level_copies_hidden: int = 0
+    collection: Optional[bpy.types.Collection] = None
+    objects: Dict[str, bpy.types.Object] = field(default_factory=dict)  # group name -> its (first) object
+
+
+def _effect_kind(info: Optional[ActorInfo]) -> str:
+    """"emitter", "flare" or "" for an actor that isn't an effect."""
+    if info is None:
+        return ""
+    low = info.class_name.lower()
+    if "lensflare" in low:
+        return "flare"
+    if "emitter" in low:
+        return "emitter"
+    return ""
+
+
+def _new_effect_empty(info: ActorInfo, kind: str, name: str, col: bpy.types.Collection) -> bpy.types.Object:
+    obj = bpy.data.objects.new(name, None)
+    obj.empty_display_type = "CIRCLE" if kind == "flare" else "SPHERE"
+    obj.empty_display_size = 0.25
+    obj["me3_effect"] = info.effect
+    obj["me3_effect_class"] = info.class_name
+    obj[EMITTER_ON_PROP] = 1.0 if info.auto_activate else 0.0
+    col.objects.link(obj)
+    return obj
+
+
+def _new_static_objects(
+    mesh_builder: MeshBuilder, statics: Sequence[StaticMeshInstance], name: str, col: bpy.types.Collection
+) -> List[Tuple[bpy.types.Object, StaticMeshInstance]]:
+    out = []
+    for i, inst in enumerate(statics):
+        mesh = mesh_builder.get_or_create_static_mesh(inst.mesh_pkg, inst.mesh_export)
+        obj = bpy.data.objects.new(name if i == 0 else f"{name}.{inst.mesh_export.object_name}", mesh)
+        col.objects.link(obj)
+        _apply_material_overrides(obj, inst.material_overrides, mesh_builder.mat_builder)
+        out.append((obj, inst))
+    return out
+
+
+def _attach(child: bpy.types.Object, base: bpy.types.Object, base_saved: mathutils.Matrix, bone: str = "") -> None:
+    """Parent `child` to `base` (to `bone` on an armature) so it keeps the place the level saved
+    relative to it: the child's own transform stays its saved world transform."""
+    child.parent = base
+    parent_space = base_saved
+    if bone and base.type == "ARMATURE" and bone in base.data.bones:
+        b = base.data.bones[bone]
+        child.parent_type = "BONE"
+        child.parent_bone = bone
+        # A bone's children hang off its tail
+        parent_space = base_saved @ b.matrix_local @ mathutils.Matrix.Translation((0.0, b.length, 0.0))
+    child.matrix_parent_inverse = parent_space.inverted_safe()
+
+
+def build_cutscene_effects(
+    pkg: ME3Package,
+    cs: Cutscene,
+    resolver: Optional[AssetResolver],
+    mesh_builder: MeshBuilder,
+    *,
+    collection: bpy.types.Collection,
+    scene: Optional[bpy.types.Scene] = None,
+    frame_start: int = 0,
+    meshes: bool = True,
+    emitters: bool = True,
+    hide_level_copies: bool = True,
+    finder: Optional[ActorFinder] = None,
+    built: Optional[Dict[Tuple[str, int], BuiltActor]] = None,
+) -> CutsceneEffectStats:
+    """Build what `cs` places, shows and switches besides its skeletal actors (Cutscene.placed_groups).
+
+    `meshes`: an actor with static mesh components (InterpActor: rockets, doors, vehicles) gets its
+    meshes as objects. `emitters`: an Emitter or LensFlareSource becomes an empty named after the
+    group, with the ParticleSystem / LensFlare it plays in `me3_effect`. All go into a
+    `<cutscene>_Effects` collection and get:
+
+    * the Move track (and DrawScale tracks) as object keys;
+    * the Visibility track as stepped keys on the objects' viewport and render visibility;
+    * for empties, the Toggle track as stepped keys on the `me3_emitter_on` property (1 on, 0
+      off; a one-shot "trigger" shows as on for TRIGGER_PULSE seconds), which also drives the
+      empty's own visibility.
+
+    Then every static mesh, emitter and lens flare attached to an actor the cutscene moves or
+    animates (`built`: build_cutscene_actors' result, plus the ones made here) is built and
+    parented to it, on its bone if it names one: the Normandy's engine flames, a ship's doors.
+    """
+    scene = scene or bpy.context.scene
+    fps = scene.render.fps / scene.render.fps_base
+    stats = CutsceneEffectStats()
+    col = bpy.data.collections.new(f"{cs.name}_Effects")
+    collection.children.link(col)
+    stats.collection = col
+    finder = finder or ActorFinder(pkg, resolver)
+    built = dict(built or {})
+    try:
+        anchor = anchor_matrix(pkg, cs)[0]
+    except Exception as ex:
+        note_issue(resolver, "cutscene anchor", cs.name, ex)
+        anchor = None
+
+    def hide_copies(a_pkg: ME3Package, names: Set[str]) -> None:
+        if hide_level_copies and names:
+            stats.level_copies_hidden += finder.hide_level_copies(scene, a_pkg, names, cs.name)
+
+    for group in cs.placed_groups():
+        located = finder.locate(group)
+        if located is None:
+            (stats.runtime if group.tag else stats.unbound).append(f"{group.name} ({group.tag})" if group.tag else group.name)
+            continue
+        a_pkg, uid = located
+        key = (a_pkg.name.lower(), uid)
+        if key in built:
+            continue  # a skeletal actor (build_cutscene_actors), or driven by an earlier group
+        info = finder.info(a_pkg, uid)
+        if info is None:
+            # Not an actor of a level: a prefab's own cutscene binds the prefab's archetype actors,
+            # and the game swaps in each instance's
+            stats.unbound.append(group.name)
+            continue
+        name = _display_name(group)
+        action_name = f"{cs.name}.{name}.Transform"
+        try:
+            if finder.skeletal(a_pkg, uid):
+                continue  # left out by build_cutscene_actors' options
+            statics = finder.static(a_pkg, uid)
+            base = actor_placement(a_pkg, uid)
+        except Exception as ex:
+            note_issue(resolver, "cutscene effect", f"{cs.name}.{group.name}", ex)
+            continue
+        kind = _effect_kind(info)
+        moves = group.keyed_move_track is not None
+        objs: List[bpy.types.Object] = []
+        try:
+            if statics:
+                if not meshes:
+                    continue
+                pairs = _new_static_objects(mesh_builder, statics, name, col)
+                for obj, inst in pairs:
+                    _key_actor_transform(obj, group, base, inst.component_local, cs.length, fps, frame_start, action_name, anchor)
+                    objs.append(obj)
+                saved = ue3_matrix_to_blender(statics[0].local_to_world)
+                hide_copies(a_pkg, {i.name for i in statics})
+                stats.meshes.append(group.name)
+            elif kind:
+                if not emitters:
+                    continue
+                obj = _new_effect_empty(info, kind, name, col)
+                _key_actor_transform(obj, group, base, None, cs.length, fps, frame_start, action_name, anchor)
+                objs.append(obj)
+                saved = ue3_matrix_to_blender(info.matrix)
+                (stats.flares if kind == "flare" else stats.emitters).append(group.name)
+            else:
+                stats.other[info.class_name] = stats.other.get(info.class_name, 0) + 1
+                continue
+
+            for obj in objs:
+                obj["me3_group"] = group.name
+                obj["me3_level_actor"] = f"{a_pkg.name}.{info.name}"
+            shown = group_visibility(group, info.hidden)
+            on = group_toggle(group, info.auto_activate, TRIGGER_PULSE) if kind else None
+            if on is not None:
+                # One list of states for both: the empty shows while its actor is shown and switched on
+                times = sorted({t for t, _ in on} | {t for t, _ in (shown or [])})
+
+                def at(states, t: float, default: bool) -> bool:
+                    value = default
+                    for st, sv in states:
+                        if st <= t + TIME_EPS:
+                            value = sv
+                    return value
+
+                on_at = [at(on, t, on[0][1]) for t in times]
+                both = [(t, o and at(shown, t, True)) if shown else (t, o) for t, o in zip(times, on_at)]
+                _key_shown(objs, both, fps, frame_start, action_name, {EMITTER_ON_PROP: [1.0 if o else 0.0 for o in on_at]})
+                stats.toggled += 1
+            elif shown is not None:
+                _key_shown(objs, shown, fps, frame_start, action_name)
+            elif kind and not info.auto_activate:
+                for obj in objs:
+                    obj.hide_viewport = True  # an emitter that nothing switches on
+            if shown is not None:
+                stats.shown += 1
+        except Exception as ex:
+            note_issue(resolver, "cutscene effect", f"{cs.name}.{group.name}", ex)
+            continue
+        built[key] = BuiltActor(objs[0], saved, moves, objs)
+        stats.objects[group.name] = objs[0]
+
+    # Actors attached to the ones the cutscene moves follow them
+    for (pkg_key, uid), root in list(built.items()):
+        if not root.moves:
+            continue
+        a_pkg = resolver.get_package(pkg_key) if resolver is not None else None
+        a_pkg = a_pkg if a_pkg is not None else (pkg if pkg.name.lower() == pkg_key else None)
+        if a_pkg is None:
+            continue
+        try:
+            children = attached_actors(a_pkg, uid)
+        except Exception as ex:
+            note_issue(resolver, "cutscene attachments", f"{a_pkg.name} actor {uid}", ex)
+            continue
+        for child in children:
+            ckey = (pkg_key, child.uindex)
+            parent = built.get((pkg_key, child.base))
+            if parent is None:
+                continue  # its base wasn't built (a skeletal actor attached to another)
+            have = built.get(ckey)
+            if have is not None:
+                if not have.moves and have.obj.parent is None:
+                    for obj in have.objects:
+                        _attach(obj, parent.obj, parent.saved, child.base_bone)
+                    stats.attached += 1
+                continue
+            kind = _effect_kind(child)
+            try:
+                statics = finder.static(a_pkg, child.uindex)
+                if statics and meshes:
+                    objs = []
+                    for obj, inst in _new_static_objects(mesh_builder, statics, child.name, col):
+                        obj.matrix_world = ue3_matrix_to_blender(inst.local_to_world)
+                        objs.append(obj)
+                    saved = ue3_matrix_to_blender(statics[0].local_to_world)
+                    hide_copies(a_pkg, {i.name for i in statics})
+                elif kind and emitters and not statics:
+                    obj = _new_effect_empty(child, kind, child.name, col)
+                    saved = ue3_matrix_to_blender(child.matrix)
+                    obj.matrix_world = saved
+                    obj.hide_viewport = not child.auto_activate
+                    objs = [obj]
+                else:
+                    continue
+            except Exception as ex:
+                note_issue(resolver, "cutscene attachments", f"{a_pkg.name}.{child.name}", ex)
+                continue
+            for obj in objs:
+                obj["me3_level_actor"] = f"{a_pkg.name}.{child.name}"
+                obj["me3_attached_to"] = parent.obj.name
+                if child.hidden:
+                    obj.hide_viewport = obj.hide_render = True  # hidden in the level: something shows it at runtime
+                _attach(obj, parent.obj, parent.saved, child.base_bone)
+            built[ckey] = BuiltActor(objs[0], saved, False, objs)
+            stats.attached += 1
     return stats
 
 
@@ -923,4 +1400,7 @@ def build_cutscene_lights(
     if exclude_level_lights and rig_lit:
         own = {o.as_pointer() for o in stats.light_objects}
         stats.level_lights_excluded = _exclude_from_level_lights(scene, rig_lit, cs.name, own)
+    if not col.objects:  # no group with a lighting track was built (a ship, a prop)
+        bpy.data.collections.remove(col)
+        stats.collection = None
     return stats

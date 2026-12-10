@@ -12,7 +12,13 @@ from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
 
 from ..blender_import.anim_builder import build_action_on_armature, push_action_to_nla
-from ..blender_import.cutscene_builder import build_cutscene_actors, build_cutscene_cameras, build_cutscene_lights
+from ..blender_import.cutscene_builder import (
+    ActorFinder,
+    build_cutscene_actors,
+    build_cutscene_cameras,
+    build_cutscene_effects,
+    build_cutscene_lights,
+)
 from ..blender_import.level_builder import LevelImportOptions, exclude_from_view_layer, import_level_package
 from ..blender_import.material_builder import MaterialBuilder
 from ..blender_import.mesh_builder import EmptyMeshError, MeshBuilder
@@ -641,7 +647,8 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
     bl_label = "Import Mass Effect 3 Cutscene (.pcc)"
     bl_description = (
         "Import a Matinee cutscene from an ME3 .pcc: animated cameras with their field of view, the director's "
-        "cuts as camera markers on the timeline, the animated characters and props, and the characters' light rigs"
+        "cuts as camera markers on the timeline, the animated characters and props, the characters' light rigs, "
+        "and the ships, props and emitters the cutscene moves, shows and switches"
     )
     bl_options = {"REGISTER", "UNDO"}
 
@@ -690,6 +697,32 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
         ),
         default="MALE",
     )
+    moved_actors: BoolProperty(
+        name="Moved Actors",
+        description=(
+            "Import the actors the cutscene only moves, shows or hides: ships, rockets, doors, and the characters "
+            "that play gestures (they stand in their reference pose). Actors attached to them come along. "
+            "Characters and Props above still decide which skeletal actors are imported"
+        ),
+        default=True,
+    )
+    effects: BoolProperty(
+        name="Emitters",
+        description=(
+            "Add an empty for each emitter and lens flare the cutscene moves or switches, named after its group, "
+            "with the particle system's name. Its me3_emitter_on property and its visibility follow the cutscene's "
+            "toggle keys"
+        ),
+        default=True,
+    )
+    hide_level_copies: BoolProperty(
+        name="Hide the Level's Copies",
+        description=(
+            "Hide the objects a level import already made for the actors the cutscene builds, so the animated "
+            "actor isn't doubled by the one standing in the level"
+        ),
+        default=True,
+    )
     light_rigs: BoolProperty(
         name="Light Rigs",
         description=(
@@ -725,24 +758,38 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
                 shown = ", ".join(c.name for c in cands[:5]) + (", ..." if len(cands) > 5 else "")
                 self.report({"ERROR"}, f"{len(cands)} cutscenes match; type one in Cutscene: {shown}")
             return {"CANCELLED"}
-        with resolver.collect_issues() as issues:
+        with resolver.collect_issues() as issues, resolver.large_cache():
             cs = parse_cutscene(pkg, pick.interp_uindex)
             stats = build_cutscene_cameras(
                 pkg, cs, resolver, scene=context.scene,
                 fit_scene_range=self.fit_scene_range, add_markers=self.camera_markers,
             )
             actors = None
-            if self.characters or self.props:
+            effects = None
+            want_actors = self.characters or self.props
+            if want_actors or self.moved_actors or self.effects:
                 mat_builder = (
                     MaterialBuilder(resolver=resolver, max_texture_size=int(self.max_texture_size), import_textures=True)
                     if self.import_materials
                     else None
                 )
-                actors = build_cutscene_actors(
-                    pkg, cs, resolver, MeshBuilder(resolver=resolver, mat_builder=mat_builder),
-                    collection=stats.collection, scene=context.scene,
-                    characters=self.characters, props=self.props, player=self.player,
-                )
+                mesh_builder = MeshBuilder(resolver=resolver, mat_builder=mat_builder)
+                finder = ActorFinder(pkg, resolver)
+                if want_actors:
+                    actors = build_cutscene_actors(
+                        pkg, cs, resolver, mesh_builder,
+                        collection=stats.collection, scene=context.scene,
+                        characters=self.characters, props=self.props, player=self.player,
+                        placed=self.moved_actors, hide_level_copies=self.hide_level_copies, finder=finder,
+                    )
+                if self.moved_actors or self.effects:
+                    effects = build_cutscene_effects(
+                        pkg, cs, resolver, mesh_builder,
+                        collection=stats.collection, scene=context.scene,
+                        meshes=self.moved_actors, emitters=self.effects,
+                        hide_level_copies=self.hide_level_copies, finder=finder,
+                        built=actors.built if actors is not None else None,
+                    )
             lights = None
             if self.light_rigs and actors is not None and actors.armatures:
                 lights = build_cutscene_lights(
@@ -752,9 +799,38 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
         msg = f"Imported {cs.name}: {stats.cameras} cameras, {stats.markers} cuts, {stats.frames} frames"
         if actors is not None:
             msg += f", {len(actors.characters) + len(actors.stand_ins)} characters, {len(actors.props)} props"
-            for label, names in (("stand-in", actors.stand_ins), ("plot variants left out", actors.alternates), ("not found", actors.missing)):
+            for label, names in (
+                ("stand-in", actors.stand_ins),
+                ("in their reference pose (the game picks their gestures at runtime)", actors.posed),
+                ("plot variants left out", actors.alternates),
+                ("not found", actors.missing),
+                ("spawned by the game at runtime (not in the map's packages)", actors.runtime),
+            ):
                 if names:
                     print(f"    {label}: {', '.join(names)}")
+        if effects is not None:
+            if effects.meshes:
+                msg += f", {len(effects.meshes)} moved meshes"
+                print(f"    moved meshes: {', '.join(effects.meshes)}")
+            n_empties = len(effects.emitters) + len(effects.flares)
+            if n_empties:
+                msg += f", {n_empties} emitters"
+                print(f"    emitters and lens flares as empties: {', '.join(effects.emitters + effects.flares)}")
+            if effects.attached:
+                print(f"    {effects.attached} attached actors follow the ones the cutscene moves")
+            if effects.toggled or effects.shown:
+                print(f"    keyed: {effects.toggled} toggle tracks, {effects.shown} visibility tracks")
+            for label, names in (
+                ("spawned by the game at runtime (not in the map's packages)", effects.runtime),
+                ("given to the cutscene at runtime", effects.unbound),
+            ):
+                if names:
+                    print(f"    {label}: {', '.join(names)}")
+            if effects.other:
+                print("    nothing to build for: " + ", ".join(f"{n} {c}" for c, n in sorted(effects.other.items())))
+        hidden = (actors.level_copies_hidden if actors is not None else 0) + (effects.level_copies_hidden if effects is not None else 0)
+        if hidden:
+            print(f"    {hidden} level objects hidden: the cutscene has its own copies of those actors")
         if lights is not None and lights.rigs:
             msg += f", {len(lights.rigs)} light rigs"
             print(f"    light rigs: {lights.lights} lights on {', '.join(n.rstrip('_') for n in lights.rigs)}; {lights.keys} lighting keys")

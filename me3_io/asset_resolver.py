@@ -374,6 +374,35 @@ class AssetResolver:
                 return cand_pkg, exp
         return None
 
+    def map_packages(self, package_name: str) -> List[str]:
+        """The BioA_* / BioD_* packages of the same map as `package_name` (BioD_ProEar_440Escape ->
+        every BioA_ProEar* and BioD_ProEar*), itself left out, the nearest names first: design
+        levels before art levels, then by how much of the name they share.
+
+        Cutscenes find actors by Tag across the map's loaded levels, and a BioP_*'s streaming
+        list does not always name them (BioP_ProEar streams BioD_ProEar, which streams the rest)."""
+        low = package_name.lower()
+        parts = low.split("_")
+        if len(parts) < 2 or parts[0] not in ("bioa", "biod", "biop"):
+            return []
+        game_map = parts[1]
+
+        def shared(stem: str) -> int:
+            n = 0
+            for a, b in zip(stem, low):
+                if a != b:
+                    break
+                n += 1
+            return n
+
+        found = [
+            stem for stem in self.pcc_index
+            if stem != low and "_loc_" not in stem and stem.startswith(("bioa_", "biod_"))
+            and (stem.split("_") + [""])[1] == game_map
+        ]
+        found.sort(key=lambda stem: (not stem.startswith("biod_"), -shared(stem), stem))
+        return [self.display_name(stem) for stem in found]
+
     def list_level_packages(self) -> Tuple[List[str], List[str]]:
         """Return (persistent_biop_names, sublevel_bioa_biod_names)."""
         biop: List[str] = []

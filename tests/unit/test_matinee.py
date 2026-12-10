@@ -4,21 +4,28 @@ import struct
 
 import pytest
 
+from me3_io.level import actor_index, attached_actors
 from me3_io.matinee import (
     AnimKey,
     CurvePoint,
     CutKey,
     InterpCurve,
     InterpTrack,
+    SwitchKey,
+    anchor_matrix,
     euler_to_rotator,
     find_cutscene,
     find_tagged_actor,
+    group_toggle,
+    group_visibility,
     list_cutscenes,
+    locate_group_actor,
     look_at_rotator,
     parse_cutscene,
     parse_cutscenes,
     resolve_move_camera,
     source_frame,
+    switch_states,
 )
 from me3_io.package import ME3Package
 from synth import PccBuilder, Props
@@ -429,3 +436,154 @@ def test_euler_to_rotator():
     # EulerTrack is (X roll, Y pitch, Z yaw) in degrees; FRotator is (pitch, yaw, roll) in UE3 units
     assert euler_to_rotator((10.0, 20.0, 90.0)) == pytest.approx((20.0 * k, 16384.0, 10.0 * k))
     assert euler_to_rotator((0.0, 0.0, 0.5))[1] == pytest.approx(0.5 * k)  # fractional, not rounded
+
+
+def test_switch_states():
+    keys = [SwitchKey(1.0, "on"), SwitchKey(2.0, "off"), SwitchKey(3.0, "toggle"), SwitchKey(4.0, "hide"), SwitchKey(4.0, "show")]
+    # A change is listed once; two keys on one time leave the later one's state
+    assert switch_states(keys, False) == [(0.0, False), (1.0, True), (2.0, False), (3.0, True)]
+    assert switch_states(keys, True) == [(0.0, True), (2.0, False), (3.0, True)]
+    assert switch_states([SwitchKey(0.0, "off")], True) == [(0.0, False)]  # a key at 0 is the start state
+    assert switch_states([], True) == [(0.0, True)]
+    # A trigger is a one-shot burst: a pulse while off, nothing while on or without a pulse length
+    burst = [SwitchKey(1.0, "trigger"), SwitchKey(1.2, "trigger"), SwitchKey(3.0, "trigger")]
+    assert switch_states(burst, False, 0.5) == [(0.0, False), (1.0, True), (1.7, False), (3.0, True), (3.5, False)]
+    assert switch_states(burst, True, 0.5) == [(0.0, True)] and switch_states(burst, False) == [(0.0, False)]
+
+
+@pytest.fixture(scope="module")
+def effects_pkgs():
+    """A cutscene that places a ship (found by tag), switches an emitter attached to it (bound),
+    fires a one-shot emitter that lives in another package of the map, hides and shows a door, and
+    names a pawn the game spawns at runtime. Returns (cutscene package, sibling package)."""
+    b = PccBuilder()
+    cls = {n: b.add_import("Engine", "Class", n) for n in (
+        "Sequence", "InterpData", "InterpGroup", "InterpGroupDirector", "InterpTrackDirector", "InterpTrackMove",
+        "InterpTrackToggle", "InterpTrackVisibility", "InterpTrackAnimControl", "SeqAct_Interp", "SeqVar_Object",
+        "Level", "SkeletalMeshActor", "Emitter", "ParticleSystemComponent", "ParticleSystem", "InterpActor", "CameraActor",
+    )}
+    net = struct.pack("<i", 0)
+
+    def export(cls_name, name, props, outer=0, number=0):
+        return b.add_export(cls[cls_name], name, data=net + props, outer=outer, number=number)
+
+    def move(*pos):
+        return Props(b).struct("PosTrack", "InterpCurveVector", _curve(b, *(_point(b, t, v) for t, v in pos))).end()
+
+    def keys(prop, enum, *pairs):
+        out = []
+        for t, action in pairs:
+            k = Props(b)
+            if t:
+                k.float("Time", t)
+            if action:  # left out: the enum's first value (ETTA_Off, EVTA_Hide)
+                k.enum(prop, enum, action)
+            out.append(k.end())
+        return len(out), b"".join(out)
+
+    SEQ, DATA, DIRG = 1, 2, 3
+    names = ["Cam", "Ship", "Smoke", "Boom", "Door", "Husk", "Player", "Hero"]
+    G0 = 4
+    T_CUT, T_CAM, T_SHIP, T_SMOKE, T_BOOM, T_DOOR, T_HUSK, T_PLAYER, T_HERO = range(12, 21)
+    ACT, VAR_SMOKE, VAR_DOOR, LEVEL, SHIP, EMITTER, PSC, PSYS, DOOR, CAMERA = range(21, 31)
+
+    assert export("Sequence", "Main_Sequence", Props(b).end()) == SEQ
+    groups = [DIRG] + [G0 + i for i in range(len(names))]
+    export("InterpData", "InterpData", Props(b).array("InterpGroups", len(groups), _objs(*groups)).float("InterpLength", 6.0).end(), outer=SEQ)
+    export("InterpGroupDirector", "InterpGroupDirector", Props(b).array("InterpTracks", 1, _objs(T_CUT)).end(), outer=DATA)
+    tags = {"Cam": "cine_cam", "Ship": "cine_ship", "Boom": "boom_fx", "Husk": "spawned_husk", "Player": "Player", "Hero": "spawned_hero"}
+    for i, n in enumerate(names):
+        p = Props(b).array("InterpTracks", 1, _objs(T_CAM + i)).name("GroupName", n)
+        if n in tags:
+            p.name("m_nmSFXFindActor", tags[n])
+        export("InterpGroup", "InterpGroup", p.end(), outer=DATA, number=i + 1)
+    assert export("InterpTrackDirector", "Director", Props(b).array("CutTrack", 1, Props(b).name("TargetCamGroup", "Cam").end()).end(), outer=DIRG) == T_CUT
+    export("InterpTrackMove", "InterpTrackMove", move((0.0, (0.0, 0.0, 0.0))), outer=G0)
+    export("InterpTrackMove", "InterpTrackMove", move((0.0, (0.0, 0.0, 1000.0)), (6.0, (600.0, 0.0, 1000.0))), outer=G0 + 1, number=2)
+    export("InterpTrackToggle", "InterpTrackToggle", Props(b).array("ToggleTrack", *keys("ToggleAction", "ETrackToggleAction", (1.0, "ETTA_On"), (2.0, ""))).end(), outer=G0 + 2)
+    export("InterpTrackToggle", "InterpTrackToggle", Props(b).array("ToggleTrack", *keys("ToggleAction", "ETrackToggleAction", (3.0, "ETTA_Trigger"))).end(), outer=G0 + 3, number=2)
+    export("InterpTrackVisibility", "InterpTrackVisibility", Props(b).array("VisibilityTrack", *keys("Action", "EVisibilityTrackAction", (2.0, ""), (3.0, "EVTA_Show"))).end(), outer=G0 + 4)
+    export("InterpTrackMove", "InterpTrackMove", move((0.0, (0.0, 0.0, 0.0))), outer=G0 + 5, number=3)
+    export("InterpTrackMove", "InterpTrackMove", move((0.0, (0.0, 0.0, 0.0))), outer=G0 + 6, number=4)
+    assert export("InterpTrackAnimControl", "InterpTrackAnimControl", Props(b).array("AnimSeqs", 1, Props(b).name("AnimSeqName", "run").end()).end(), outer=G0 + 7) == T_HERO
+
+    def link(desc, *uids):
+        return Props(b).str("LinkDesc", desc).array("LinkedVariables", len(uids), _objs(*uids)).end()
+
+    links = [link("Data", DATA), link("Smoke", VAR_SMOKE), link("Door", VAR_DOOR)]
+    assert export("SeqAct_Interp", "SeqAct_Interp", Props(b).array("VariableLinks", len(links), b"".join(links)).end(), outer=SEQ) == ACT
+    export("SeqVar_Object", "SeqVar_Object", Props(b).object("ObjValue", EMITTER).end(), outer=SEQ)
+    export("SeqVar_Object", "SeqVar_Object", Props(b).object("ObjValue", DOOR).end(), outer=SEQ, number=2)
+    assert export("Level", "PersistentLevel", Props(b).end()) == LEVEL
+    export("SkeletalMeshActor", "SkeletalMeshActor", Props(b).name("Tag", "cine_ship").bool("bHidden", True)
+           .struct("Location", "Vector", struct.pack("<3f", 0.0, 0.0, 500.0)).end(), outer=LEVEL)
+    export("Emitter", "Emitter", Props(b).object("ParticleSystemComponent", PSC).object("Base", SHIP).name("BaseBoneName", "Hull")
+           .struct("Location", "Vector", struct.pack("<3f", -100.0, 0.0, 500.0)).float("DrawScale", 2.0).end(), outer=LEVEL, number=5)
+    # Components carry a TemplateOwnerClass int before the NetIndex
+    b.add_export(cls["ParticleSystemComponent"], "ParticleSystemComponent", outer=EMITTER,
+                 data=struct.pack("<ii", 0, 0) + Props(b).object("Template", PSYS).bool("bAutoActivate", False).end())
+    export("ParticleSystem", "Engine_Smoke", Props(b).end())
+    assert export("InterpActor", "InterpActor", Props(b).object("Base", EMITTER).end(), outer=LEVEL) == DOOR
+    export("CameraActor", "CameraActor", Props(b).name("Tag", "cine_cam").end(), outer=LEVEL)
+    cine = ME3Package("BioD_Map_100Cine.pcc", raw_bytes=b.build())
+
+    b = PccBuilder()
+    cls = {n: b.add_import("Engine", "Class", n) for n in ("Level", "Emitter", "InterpActor")}
+    lvl = b.add_export(cls["Level"], "PersistentLevel", data=net + Props(b).end())
+    b.add_export(cls["InterpActor"], "InterpActor", data=net + Props(b).name("Tag", "Boom_FX").end())  # not in the level
+    b.add_export(cls["Emitter"], "Emitter", data=net + Props(b).name("Tag", "Boom_FX").end(), outer=lvl, number=3)
+    return cine, ME3Package("BioD_Map_200.pcc", raw_bytes=b.build())
+
+
+def test_toggle_and_visibility_tracks(effects_pkgs):
+    cine, _ = effects_pkgs
+    cs = parse_cutscenes(cine)[0]
+    smoke, boom, door = cs.group("Smoke"), cs.group("Boom"), cs.group("Door")
+    assert [(k.time, k.action) for k in smoke.toggle_track.toggle_keys] == [(1.0, "on"), (2.0, "off")]
+    assert [(k.time, k.action) for k in boom.toggle_track.toggle_keys] == [(3.0, "trigger")]
+    assert [(k.time, k.action) for k in door.visibility_track.visibility_keys] == [(2.0, "hide"), (3.0, "show")]
+    assert smoke.visibility_track is None and door.toggle_track is None and cs.group("Ship").keyed_move_track is not None
+
+    # The emitter starts as its bAutoActivate says; a track of triggers alone is a one-shot effect
+    assert group_toggle(smoke, auto_activate=False) == [(0.0, False), (1.0, True), (2.0, False)]
+    assert group_toggle(smoke, auto_activate=True) == [(0.0, True), (2.0, False)]
+    assert group_toggle(boom, auto_activate=True, pulse=0.5) == [(0.0, False), (3.0, True), (3.5, False)]
+    assert group_toggle(door) is None
+    # An actor about to be hidden is on show, whatever the level says; one about to be shown is hidden
+    assert group_visibility(door, hidden_in_level=True) == [(0.0, True), (2.0, False), (3.0, True)]
+    door.visibility_track.visibility_keys.pop(0)
+    assert group_visibility(door) == [(0.0, False), (3.0, True)]
+    assert group_visibility(smoke) is None
+
+
+def test_placed_groups_and_their_actors(effects_pkgs):
+    cine, other = effects_pkgs
+    cs = parse_cutscenes(cine)[0]
+    # No camera, no player, nothing with AnimControl keys
+    assert [g.name for g in cs.placed_groups()] == ["Ship", "Smoke", "Boom", "Door", "Husk"]
+    assert [g.name for g in cs.actor_groups()] == ["Hero"] and cs.group("Hero").tag == "spawned_hero"
+    assert anchor_matrix(cine, cs)[0] is None
+
+    index = actor_index(cine)
+    assert actor_index(cine) is index and sorted(index) == [25, 26, 29, 30]  # the level's actors, read once
+    ship, emitter = index[25], index[26]
+    assert (ship.name, ship.class_name, ship.tag, ship.hidden, ship.location) == ("SkeletalMeshActor", "SkeletalMeshActor", "cine_ship", True, (0.0, 0.0, 500.0))
+    assert (emitter.name, emitter.base, emitter.base_bone, emitter.effect, emitter.auto_activate) == ("Emitter_4", 25, "Hull", "Engine_Smoke", False)
+    assert emitter.matrix[0] == 2.0 and emitter.matrix[12:15] == (-100.0, 0.0, 500.0)
+    assert index[29].auto_activate and not index[29].effect
+    # Attached actors, parents first: the emitter on the ship, the door on the emitter
+    assert [a.uindex for a in attached_actors(cine, 25)] == [26, 29] and attached_actors(cine, 29) == []
+
+    def siblings():
+        siblings.walked += 1
+        yield other
+    siblings.walked = 0
+
+    assert locate_group_actor(cine, cs.group("Ship"), siblings()) == (cine, 25)  # by tag, here
+    assert locate_group_actor(cine, cs.group("Smoke"), siblings()) == (cine, 26)  # bound
+    assert siblings.walked == 0  # other packages are only opened when the actor isn't here
+    assert locate_group_actor(cine, cs.group("Boom"), siblings()) == (other, 3)  # by tag, in the level of another package
+    assert locate_group_actor(cine, cs.group("Boom")) is None
+    assert locate_group_actor(cine, cs.group("Husk"), siblings()) is None  # spawned at runtime
+    assert locate_group_actor(cine, cs.group("Player"), siblings()) is None
+    assert find_tagged_actor(other, "boom_fx") == 3

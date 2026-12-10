@@ -1,5 +1,6 @@
 """Headless Blender 5.2 test for cutscene import (BioD_ProEar_140Invasion, the Earth trial): cameras,
-characters, props and light rigs.
+characters, props, light rigs, and the meshes and emitters the cutscene moves, shows and switches.
+Move-track cameras and the actors a cutscene only places are checked on other Earth cutscenes.
 
 Needs a Mass Effect 3 install: set ME3_ROOT to the folder containing BIOGame (skipped when unset).
 Saves and reloads a .blend in ME3_TEST_OUT (default: the system temp folder).
@@ -82,8 +83,26 @@ def run_tests() -> None:
     old_link.collection_objects[0].light_linking.link_state = "EXCLUDE"
     level_lights[1].light_linking.receiver_collection = old_link
 
-    # 1. Operator: the package has one cutscene with cameras, so no name is needed
+    # Stand-ins for what a level import leaves in the scene for the in-game desk, which the cutscene
+    # finds by tag in the art level and hides: one tagged with its package, one from a file saved
+    # before the tag existed (known by its collection), and the same actor name from another level.
     path = os.path.join(COOKED, PACKAGE + ".pcc")
+    art = ME3Package(os.path.join(COOKED, "BioA_ProEar_200.pcc"))
+    desk_uid = matinee.find_tagged_actor(art, matinee.parse_cutscenes(ME3Package(path))[0].group("IngameDesk").tag)
+    desk_actor = f"{art.get_export(desk_uid).object_name}_{desk_uid}"
+    level_col = bpy.data.collections.new("BioA_ProEar_200")
+    scene.collection.children.link(level_col)
+    copies = {}
+    for label, package, parent_col in (("tagged", "BioA_ProEar_200", scene.collection), ("untagged", None, level_col),
+                                       ("other", "BioA_ProEar_300", scene.collection)):
+        obj = bpy.data.objects.new(f"LevelDesk_{label}", bpy.data.meshes.new(f"LevelDesk_{label}"))
+        obj["me3_actor"] = desk_actor
+        if package:
+            obj["me3_package"] = package
+        parent_col.objects.link(obj)
+        copies[label] = obj
+
+    # 1. Operator: the package has one cutscene with cameras, so no name is needed
     assert bpy.ops.import_scene.me3_cutscene(filepath=path) == {"FINISHED"}
     col = bpy.data.collections[CUTSCENE]
     cams = sorted((o for o in col.objects if o.type == "CAMERA"), key=lambda o: o.name)
@@ -348,6 +367,70 @@ def run_tests() -> None:
     assert not any(o.parent == arms["HMM_Guard_"] for o in level_lights[0].light_linking.receiver_collection.objects)
     print(f"[PASS] {len(level_lights)} level lights leave out the {len(lit_meshes)} rig-lit meshes")
 
+    # 13b. Effects: every group that only places, shows or switches an actor gets an object in
+    #      <cutscene>_Effects. Emitters are empties named after their particle system; their
+    #      me3_emitter_on and visibility step with the Toggle keys (a trigger is a short pulse).
+    level = _sub("me3_io.level")
+    effects = bpy.data.collections[f"{CUTSCENE}_Effects"]
+    fx = {o["me3_group"]: o for o in effects.objects}
+    placed = {g.name: g for g in cs.placed_groups()}
+    assert set(fx) == set(placed) and len(fx) == len(effects.objects), sorted(set(fx) ^ set(placed))
+    index = level.actor_index(pkg)
+    toggled = checked = 0
+    for name, g in placed.items():
+        if g.toggle_track is None:
+            continue
+        obj = fx[name]
+        info = index[matinee.group_actor(pkg, g)]
+        assert obj.type == "EMPTY" and obj["me3_effect"] == info.effect and obj["me3_level_actor"] == f"{PACKAGE}.{info.name}", name
+        states = matinee.group_toggle(g, info.auto_activate, builder.TRIGGER_PULSE)
+        for i, (t, on) in enumerate(states):
+            f = builder.cut_frame(t, 30.0)
+            if i + 1 < len(states) and builder.cut_frame(states[i + 1][0], 30.0) <= f:
+                continue  # replaced within the same frame
+            scene.frame_set(f)
+            assert bool(obj[builder.EMITTER_ON_PROP]) == on and obj.hide_viewport == (not on), (name, f, on)
+            if f > 0:
+                scene.frame_set(f - 1)
+                assert bool(obj[builder.EMITTER_ON_PROP]) != on, (name, f - 1)
+            checked += 1
+        toggled += 1
+    assert toggled >= 25 and fx["Splosion"]["me3_effect"], toggled
+    # A one-shot explosion is off until its trigger, on for the pulse, then off again
+    boom = placed["Splosion"].toggle_track.toggle_keys[0].time
+    for t, want in ((0.0, False), (boom + 0.1, True), (boom + builder.TRIGGER_PULSE + 0.2, False)):
+        scene.frame_set(int(t * 30))
+        assert bool(fx["Splosion"][builder.EMITTER_ON_PROP]) == want, t
+    print(f"[PASS] {toggled} emitters as empties, switched by their Toggle keys ({checked} states checked)")
+
+    # 13c. Moved and shown meshes. The fighter (an InterpActor, hidden in the level) flies along its
+    #      world-space Move keys; the ledge shows only for the last shots; the in-game desk, found
+    #      by tag in the art level BioA_ProEar_200, goes when the cinematic one takes over.
+    fighter, track = fx["fighterflyby"], placed["fighterflyby"].keyed_move_track
+    assert fighter.type == "MESH" and len(fighter.data.vertices) > 100 and track.move_frame == "IMF_World"
+    for t in (track.pos_curve.points[0].time, track.pos_curve.points[-1].time):
+        scene.frame_set(int(round(t * 30)))
+        k = track.pos_curve.eval(int(round(t * 30)) / 30.0)
+        assert (fighter.matrix_world.translation - mathutils.Vector((k[0], -k[1], k[2])) * 0.01).length < 0.02, (t, fighter.matrix_world.translation, k)
+    assert not fighter.hide_render
+    ledge, desk = fx["Ledge"], fx["IngameDesk"]
+    show_t, hide_t = (k.time for k in placed["Ledge"].visibility_track.visibility_keys)
+    for f, hidden in ((0, True), (builder.cut_frame(show_t, 30.0) - 1, True), (builder.cut_frame(show_t, 30.0), False),
+                      (builder.cut_frame(hide_t, 30.0) - 1, False), (builder.cut_frame(hide_t, 30.0), True)):
+        scene.frame_set(f)
+        assert ledge.hide_render == hidden and ledge.hide_viewport == hidden, (f, hidden)
+    assert desk.type == "MESH" and desk["me3_level_actor"].startswith("BioA_ProEar_200."), desk["me3_level_actor"]
+    desk_gone = builder.cut_frame(placed["IngameDesk"].visibility_track.visibility_keys[0].time, 30.0)
+    for f, hidden in ((0, False), (desk_gone - 1, False), (desk_gone, True), (scene.frame_end, True)):
+        scene.frame_set(f)
+        assert desk.hide_render == hidden, (f, hidden)
+    # The level's own desk is hidden for good (the cutscene has its copy); another level's actor of
+    # the same name is left alone
+    for label, hidden in (("tagged", True), ("untagged", True), ("other", False)):
+        assert copies[label].hide_render == hidden and copies[label].hide_viewport == hidden, label
+        assert (copies[label].get("me3_hidden_by_cutscene") == CUTSCENE) == hidden, label
+    print(f"[PASS] Fighter on its Move keys; ledge shown {show_t:.1f}-{hide_t:.1f} s; in-game desk (BioA_ProEar_200) hidden at frame {desk_gone}, level copies hidden")
+
     # 14. Save and reload
     os.makedirs(OUT_DIR, exist_ok=True)
     out_blend = os.path.join(OUT_DIR, "me3_cutscene_test.blend")
@@ -365,6 +448,11 @@ def run_tests() -> None:
     # The judges have one lighting key each (lamps left unkeyed); Shepard and both Andersons are keyed
     keyed = [o for o in suns if o.animation_data and o.animation_data.action and o.data.animation_data and o.data.animation_data.action]
     assert len(keyed) == 9, [o.name for o in keyed]
+    fx = {o["me3_group"]: o for o in bpy.data.collections[f"{CUTSCENE}_Effects"].objects}
+    scene.frame_set(int((boom + 0.1) * 30))
+    assert bool(fx["Splosion"][builder.EMITTER_ON_PROP]) and not fx["Splosion"].hide_viewport and not fx["IngameDesk"].hide_render
+    scene.frame_set(scene.frame_end)
+    assert not bool(fx["Splosion"][builder.EMITTER_ON_PROP]) and fx["IngameDesk"].hide_render
     print(f"[PASS] Saved and reloaded: {out_blend}")
 
 
@@ -507,9 +595,118 @@ def run_move_camera_tests() -> None:
           + ", ".join(f"{f[1]}->{f[2]}" for f in framed if f[0]))
 
 
+def run_placed_actor_tests() -> None:
+    """Actors a cutscene only places: the Normandy's arrival over Earth (BioD_ProEar_440Escape)."""
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    scene.render.fps, scene.render.fps_base = 30, 1.0
+    scene.me3_props.me3_root = ME3_ROOT
+    builder = _sub("blender_import.cutscene_builder")
+    coords = _sub("blender_import.coords")
+    matinee = _sub("me3_io.matinee")
+    level = _sub("me3_io.level")
+    MeshBuilder = _sub("blender_import.mesh_builder").MeshBuilder
+    resolver = _sub("me3_io.asset_resolver").AssetResolver(ME3_ROOT)
+    pkg = resolver.get_package("BioD_ProEar_440Escape")
+    index = level.actor_index(pkg)
+
+    def build(name, **options):
+        cs = next(c for c in matinee.parse_cutscenes(pkg) if c.name == name)
+        cams = builder.build_cutscene_cameras(pkg, cs, resolver, scene=scene)
+        finder = builder.ActorFinder(pkg, resolver)
+        mesh_builder = MeshBuilder(resolver=resolver, mat_builder=None)
+        actors = builder.build_cutscene_actors(pkg, cs, resolver, mesh_builder, collection=cams.collection, scene=scene, finder=finder, **options)
+        fx = builder.build_cutscene_effects(pkg, cs, resolver, mesh_builder, collection=cams.collection, scene=scene, finder=finder, built=actors.built)
+        return cs, actors, fx
+
+    def on_keys(obj, track, frames, label, tol=0.02):
+        for f in frames:
+            scene.frame_set(f)
+            k = track.pos_curve.eval(f / 30.0)
+            got = obj.matrix_world.translation
+            assert (got - mathutils.Vector((k[0], -k[1], k[2])) * 0.01).length < tol, (label, f, got, k)
+
+    # 19. The arrival: the Normandy (a SkeletalMeshActor found by tag, hidden in the level) and
+    #     Anderson (a stunt actor that only plays gestures) are placed by their Move tracks. Anderson
+    #     stands in his reference pose, feet on the keys. The husks, shuttles and soldiers are
+    #     spawned by the game, so no package has them.
+    cs, actors, fx = build("Seq_Last_StandNormandyArrival.InterpData_2")
+    assert actors.props == ["Normandy"] and actors.characters == ["Anderson"] and actors.posed == ["Anderson"], (actors.props, actors.characters)
+    ship, anderson = actors.armatures["Normandy"], actors.armatures["Anderson"]
+    assert ship["me3_level_actor"] == "BioD_ProEar_440Escape.SkeletalMeshActor_0" and index[matinee.find_tagged_actor(pkg, "cine_normandy")].hidden
+    assert anderson.get("me3_reference_pose") and not ship.get("me3_reference_pose")
+    assert not anderson.animation_data.nla_tracks and not any(o.hide_render for o in (ship, *ship.children))
+    last = int(cs.length * 30)
+    on_keys(ship, cs.group("Normandy").keyed_move_track, (0, last // 2, last), "Normandy")
+    on_keys(anderson, cs.group("Anderson").keyed_move_track, (0, last), "Anderson")
+    scene.frame_set(0)
+    fwd = _ue3_forward(cs.group("Normandy").keyed_move_track.euler_curve.eval(0.0))
+    assert (ship.matrix_world.col[0].xyz.normalized() - fwd).length < 1e-3, (ship.matrix_world.col[0], fwd)
+    runtime = {s.split(" ")[0] for s in fx.runtime}
+    assert runtime == {"Shuttle1", "Shuttle2", "Husk1", "Husk2", "Husk3", "soldier5", "soldier6"}, fx.runtime
+    print(f"[PASS] Normandy and Anderson (reference pose) on their Move keys; {len(runtime)} runtime-spawned actors reported")
+
+    # 20. Emitters the cutscene finds by tag in another package of the map (BioD_ProEar_400), and
+    #     the Normandy's engine flames and flares, attached to a bone of the ship: they keep the
+    #     place the level saved relative to it wherever the ship flies.
+    assert sorted(fx.emitters) == ["Rifle_flash", "Rifle_smoke", "Tracers", "huskhit"], fx.emitters
+    assert all(fx.objects[n]["me3_level_actor"].startswith("BioD_ProEar_400.Emitter_") for n in fx.emitters)
+    assert fx.toggled == 4 and "shuttletracer" not in fx.objects  # its tracks are disabled
+    ship_uid = matinee.find_tagged_actor(pkg, "cine_normandy")
+    ship_saved = coords.ue3_matrix_to_blender(index[ship_uid].matrix)
+    attached = [o for o in fx.collection.objects if o.parent == ship]
+    assert fx.attached == len(attached) == len(level.attached_actors(pkg, ship_uid)) == 11, (fx.attached, len(attached))
+    on_bone = [o for o in attached if o.parent_type == "BONE"]
+    assert len(on_bone) == 8 and {o.parent_bone for o in on_bone} == {"RENDERMESH_Normandy2"}
+    assert sorted({o["me3_effect"] for o in on_bone}) == ["ME_Flare_Nor_Engines", "Nor_Engines"]
+    by_name = {f"BioD_ProEar_440Escape.{a.name}": a for a in level.attached_actors(pkg, ship_uid)}
+    off = [o for o in attached if o.hide_viewport]  # emitters nothing switches on: hidden, so not evaluated
+    assert len(off) == 3 and all(not by_name[o["me3_level_actor"]].auto_activate for o in off), [o.name for o in off]
+    for o in off:
+        o.hide_viewport = False
+    for f in (0, last):
+        scene.frame_set(f)
+        bpy.context.view_layer.update()
+        for o in attached:
+            want = ship.matrix_world @ ship_saved.inverted() @ coords.ue3_matrix_to_blender(by_name[o["me3_level_actor"]].matrix)
+            assert (o.matrix_world.translation - want.translation).length < 0.02, (o.name, f, o.matrix_world.translation, want.translation)
+    print(f"[PASS] 4 emitters found by tag in BioD_ProEar_400; {len(attached)} engine flames and flares ride the Normandy ({len(on_bone)} on a bone)")
+
+    # 21. The Normandy fires: two rockets (InterpActors with a static mesh) fly their Move keys with
+    #     their smoke emitters attached; without `placed`, the skeletal actors that are only moved
+    #     are left out.
+    cs4, actors4, fx4 = build("Seq_Last_StandNormandyArrival.InterpData_4")
+    assert actors4.props == ["Normandy_Hero"] and fx4.meshes == ["Rocket_1", "Rocket_2"], (actors4.props, fx4.meshes)
+    assert len(fx4.emitters) == 9 and fx4.toggled == 9 and not fx4.runtime and not fx4.other, (fx4.emitters, fx4.runtime, fx4.other)
+    for n in fx4.meshes:
+        rocket, track = fx4.objects[n], cs4.group(n).keyed_move_track
+        assert rocket.type == "MESH" and len(rocket.data.vertices) > 20
+        on_keys(rocket, track, [int(p.time * 30) + 1 for p in track.pos_curve.points[:-1]], n, tol=0.05)
+    smoke = fx4.objects["rocket1_smoke"]
+    assert smoke.parent == fx4.objects["Rocket_1"] and smoke["me3_effect"] == "Nor_Projectile"
+    # While the smoke is on (off, the empty is hidden and Blender leaves it unevaluated) it keeps its
+    # distance to the rocket, which flies on
+    states = matinee.group_toggle(cs4.group("rocket1_smoke"), index[matinee.group_actor(pkg, cs4.group("rocket1_smoke"))].auto_activate, builder.TRIGGER_PULSE)
+    t_on = next(t for t, on in states if on)
+    t_off = next((t for t, on in states if not on and t > t_on), cs4.length)
+    f0, f1 = builder.cut_frame(t_on, 30.0) + 1, min(builder.cut_frame(t_off, 30.0), int(cs4.length * 30)) - 1
+    assert f1 > f0, states
+    seen = []
+    for f in (f0, f1):
+        scene.frame_set(f)
+        bpy.context.view_layer.update()
+        assert not smoke.hide_viewport and bool(smoke[builder.EMITTER_ON_PROP])
+        seen.append((smoke.matrix_world.translation.copy(), smoke.parent.matrix_world.translation.copy()))
+    assert (seen[1][1] - seen[0][1]).length > 1.0 and abs((seen[0][0] - seen[0][1]).length - (seen[1][0] - seen[1][1]).length) < 1e-3, seen
+    _, moved_only, _ = build("Seq_Last_StandNormandyArrival.InterpData_2", placed=False)
+    assert not moved_only.armatures and not moved_only.posed
+    print(f"[PASS] {len(fx4.meshes)} rockets on their Move keys with their smoke attached; {len(fx4.emitters)} emitters toggled")
+
+
 if __name__ == "__main__":
     if not ME3_ROOT or not os.path.isdir(COOKED):
         print("[SKIP] Set ME3_ROOT to a Mass Effect 3 install (the folder containing BIOGame) to run these tests.")
     else:
         run_tests()
         run_move_camera_tests()
+        run_placed_actor_tests()
