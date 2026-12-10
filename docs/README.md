@@ -6,7 +6,8 @@
 
 - [File Formats](file-formats.md) — What differs between the games (section 0), and binary layouts and serialization rules for `.pcc` packages, `.sfar` DLC archives, `.tfc` texture caches, UE3 primitives/tagged properties, `StaticMesh`, `SkeletalMesh`, `Texture2D`, `Material`/`MaterialInstanceConstant`, `AnimSet`/`AnimSequence`, `Level`/Actor structures, and Matinee (`InterpData`) cutscenes.
 - [Audit & Review](AUDIT.md) — Findings from the 1.0.0 review, with evidence.
-- [Roadmap](ROADMAP.md) — Status of the audit findings, new gaps, and planned releases.
+- [Roadmap](ROADMAP.md) — The work that is still open: findings, planned releases, the gaps in Mass Effect 1 and 2, and longer-term directions.
+- [Work Done](workdone.md) — The record of finished work, moved out of the roadmap: audit and review findings, releases, cutscenes, and Legendary Edition support.
 - [Remaining Cutscene Work](cutscene-plan.md) — What is still planned for the cutscene import: the next steps, and the limits left open in the finished ones.
 - [Importer Architecture & Structures](importer-architecture.md) — Extension registration, `me3_io` parser dataclasses and cross-package resolution (`AssetResolver`), `blender_import` coordinate conversions and scene builders, `ui` operators/panel, and test suite.
 

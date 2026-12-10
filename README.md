@@ -80,10 +80,11 @@ The games differ in how levels are named, and the level list follows the game:
 
 What to expect per game:
 
-- **Mass Effect 1:** most lights are in the design sub-levels, so keep **Design Levels** on to get them. The terrain of the uncharted worlds (`Terrain` actors) is not imported.
-- **Mass Effect 2:** most levels are lit by lights, with few light-maps; **Light-Maps** adds little there.
+- **Mass Effect 1:** most lights are in the design sub-levels, so keep **Design Levels** on to get them. Terrain (`Terrain` actors) is not imported, so the uncharted worlds and five other maps are missing that ground.
+- **Mass Effect 2:** most levels are lit by lights with baked shadows, with few light-maps; **Light-Maps** adds little there.
 - **Mass Effect 3 (Legendary Edition):** imports like the 2012 release, with the remastered textures.
-- The hand-built material graphs were written for Mass Effect 3's master materials. The first two games use other masters, so more of their materials fall back to the generic diffuse / normal / specular graph.
+- The hand-built material graphs were written for Mass Effect 3's master materials. The first two games use other masters, so more of their materials fall back to the generic diffuse / normal / specular graph. Mass Effect 1 and 2 materials without a name of their own come in as `BioMaterialInstanceConstant.NNN`.
+- What the first two games still lack is listed in the [roadmap](docs/ROADMAP.md), section 3.
 - Legendary Edition normal maps stored as BC7 have their green channel flipped without decoding. In most blocks the flip is exact; in the rest it is off by up to 8/255, which is not visible in shading.
 
 ## Usage
@@ -113,7 +114,7 @@ Selecting a persistent level lists its streaming sub-levels under the level list
 
 Each level becomes a collection, with one child collection per sub-level and a `<level>_Lights` collection. Lights keep the game's **lighting channels**: a UE3 light only lights meshes that share a channel with it, and most lights in a level are character lights (channel `CompositeDynamic` only) that never touch the walls. Each light is light-linked away from the level meshes it doesn't light in the game, through `<level>_LightLink` collections (not linked to the scene; lights with the same channels share one). A light's channels are in its `me3_lighting_channels` custom property. Identical meshes share one mesh datablock across instances (skeletal props share their armature too).
 
-Some instances have their own per-vertex data: painted vertex colours, and vertex light-maps. Those instances still use the shared mesh. Each import keeps the per-instance values in hidden point-only `<level>_VertexData_*` objects, and an **ME3 Color** or **ME3 me3_lightmap** Geometry Nodes modifier on the instance adds them to its mesh as a colour attribute. Applying the modifier gives the object its own mesh with the colours baked in. Painted colours whose vertex count doesn't match the mesh are ignored, as in the game.
+Some instances have their own per-vertex data: painted vertex colours, and vertex light-maps. Those instances still use the shared mesh. Each import keeps the per-instance values in hidden point-only `<level>_VertexData_*` objects, and an **ME3 Color**, **ME3 me3_lightmap** or **ME3 me3_lightmap_dir** Geometry Nodes modifier on the instance adds them to its mesh as a colour attribute. Applying the modifier gives the object its own mesh with the colours baked in. Painted colours whose vertex count doesn't match the mesh are ignored, as in the game.
 
 Later imports into the same `.blend`, including after saving and reopening it, reuse the textures, materials and static meshes earlier imports built, so importing more sub-levels or a second character doesn't add `.001` copies. Each one carries an `me3_key` custom property that records the asset and the texture settings it was built with; importing with a different **Max Tex Size**, or with materials off, builds separate copies. The key also records the version of the material graphs, so after an importer update that improves materials, a new import builds new materials and meshes instead of reusing the old ones.
 
@@ -125,9 +126,9 @@ Most of a level's in-game lighting is baked into light-maps; the lights themselv
 - Lights baked into those light-maps are also light-linked away from the light-mapped meshes (marked `me3_baked`), so they still light characters and other unbaked objects without lighting the level twice.
 - One shared node group, **ME3 Baked Light**, holds a *Strength* value that scales every light-map in the file at once. Its emission is left out of diffuse bounces (*No Diffuse Bounce*), because the light-maps already hold the bounced light; in Cycles it would otherwise light the level a second time.
 
-ME3 has seven light-map types. Texture light-maps are read from atlases in the shader; each instance's place in the atlas is stored in object custom properties (`me3_lm_uv_scale`, `me3_lm_uv_bias`, `me3_lm_scale0`...). Vertex light-maps reach each instance as the `me3_lightmap` colour attribute (see below), so the instances still share their mesh.
+ME3 has seven light-map types. Texture light-maps are read from atlases in the shader; each instance's place in the atlas is stored in object custom properties (`me3_lm_uv_scale`, `me3_lm_uv_bias`, `me3_lm_scale0`...). Vertex light-maps reach each instance as the `me3_lightmap` and `me3_lightmap_dir` attributes (see above), so the instances still share their mesh.
 
-Normal maps don't yet change the baked light: every surface is shaded as if flat.
+The light-maps are shaded the way the game's shaders do it, so the material's normal map shapes the baked light, and light-maps that store a light direction light only the surfaces that face it. The game also adds a specular highlight from the light-map; the import leaves that out.
 
 #### Getting the in-game look
 
@@ -216,7 +217,7 @@ To choose individual sequences instead of importing a whole package:
 - The original 2007 and 2010 PC releases of Mass Effect 1 and 2 are not read, only their Legendary Edition versions. Legendary Edition needs Windows, for the game's Oodle DLL.
 - Cutscenes were built and checked against Mass Effect 3. In the first two games they import their cameras and the actors placed in the level, but more of their characters are handed to the cutscene while the game runs, and those are missing.
 - Light intensities are rough conversions; expect to re-balance lighting. Each light keeps its UE3 `me3_brightness`, `me3_radius` and `me3_falloff_exponent` as custom properties. Lights end at their UE3 radius in EEVEE (*Custom Distance*). Cycles ignores that setting. For the in-game look, use **Light-Maps** instead of re-balancing (see [Getting the in-game look](#getting-the-in-game-look)).
-- Light-maps don't respond to normal maps yet, and type 4 light-maps use their colour atlas only (see [ROADMAP.md](docs/ROADMAP.md), N7).
+- Light-maps add no specular highlight, and their overall brightness hasn't been checked against the game (see [ROADMAP.md](docs/ROADMAP.md), N7).
 - **Large levels are big scenes.** A whole hub with all sub-levels (for example `BioP_Nor`: 111 sub-levels, 12k instances, ~600 materials) imports in about 8 seconds and 1.6 GB of RAM with default options, or 15 seconds and 2.3 GB with characters (Blender 5.2, 1024 px textures). Progress is shown in the status bar and the console. Textures are decoded only when first displayed, so switching to Material Preview or Rendered shading is where the remaining cost lands: Blender then compiles every material and uploads every texture. For big maps, inspect in Solid shading first, or import individual `BioA_*` sub-levels.
 - Items that fail to import (a mesh, texture, material, actor or animation) are skipped so the rest of the import can finish. The import then shows a warning with the number of failures, and lists each one in the console (**Window → Toggle System Console**). Level imports also print one progress line per sub-level there.
 

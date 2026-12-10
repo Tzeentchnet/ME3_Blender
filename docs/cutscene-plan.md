@@ -1,6 +1,6 @@
 # Remaining Cutscene Work
 
-This page collects what is still planned for the cutscene import (*File → Import → Mass Effect 3 Cutscene*). It gathers the open items from the [roadmap](ROADMAP.md) (§4.2, Cinematics) into one place; the roadmap stays the record of what is done. Effort uses the roadmap's scale: **S** = under a day, **M** = a few days, **L** = a week or more. Counts are for the non-LOC `BioD_*` packages unless stated.
+This page collects what is still planned for the cutscene import (*File → Import → Mass Effect Cutscene*). It gathers the open items from the [roadmap](ROADMAP.md) (§4.1, Cinematics) into one place; [workdone.md](workdone.md) (§4) is the record of what is done. Effort uses the roadmap's scale: **S** = under a day, **M** = a few days, **L** = a week or more. Counts are for the non-LOC `BioD_*` packages unless stated.
 
 ## Where the import stands
 
@@ -56,7 +56,7 @@ Pick a cutscene from a list in the sidebar, showing its length, cameras and cuts
 
 ## Open items in the finished steps
 
-These steps are marked done on the roadmap, with the limits below left open.
+These steps are finished (see [workdone.md](workdone.md) §4), with the limits below left open.
 
 ### Runtime actors
 
@@ -89,4 +89,4 @@ Besides the tracks named in the steps above, the parser skips:
 - `InterpTrackEvent`;
 - FaceFX and sound tracks.
 
-No step is planned for these. Facial animation (FaceFX driving morph targets and face bones) is a separate long-term item on the roadmap (§4.3) and depends on morph-target import.
+No step is planned for these. Facial animation (FaceFX driving morph targets and face bones) is a separate long-term item on the roadmap (§4.2) and depends on morph-target import.

@@ -1,0 +1,250 @@
+# Work done: `io_scene_me3`
+
+**Updated:** 2026-12-10 · **Open work:** [ROADMAP.md](ROADMAP.md) · **Builds on:** [AUDIT.md](AUDIT.md)
+
+This page is the record of finished work. It was split out of the [roadmap](ROADMAP.md), which now lists only what is open. Sections 1 to 4 come from the review of commit `6a65f01` (branch `audit-fixes`, 2026-12-09) and keep its item names: 3.x for [audit](AUDIT.md) items, N1 to N7 for the findings of that review, and the release numbers. Section 5 is the Legendary Edition work. Effort: **S** = under a day, **M** = a few days, **L** = a week or more.
+
+Where a finished item left something open, the roadmap carries it.
+
+---
+
+## 1. Audit findings
+
+Every finding of the [audit](AUDIT.md) is closed.
+
+| Audit item | Status | Notes |
+| --- | --- | --- |
+| 3.1 Virtual `BioT_*` texture imports | ✅ Fixed | Lazy object-path index over the level's hint packages; hints are part of the cache key |
+| 3.2 Generic tint picks emissive/specular | ✅ Fixed | Non-diffuse names are skipped, and so are near-black tints over a texture |
+| 3.3 Models import buries characters | ✅ Fixed | Static meshes go into an excluded `_EffectMeshes` collection |
+| 3.4 SFAR uncompressed tail block | ✅ Fixed | |
+| 3.5 Hard-coded install path | ✅ Fixed | Lookup order: scene → preference → auto-detect |
+| 3.6 "Norm" in diffuse names | ✅ Fixed | Whole-word token matching |
+| 3.7 DLC TFC reads decompress the whole TFC | ✅ Fixed | `SfarArchive.read_file_range` decodes only the blocks a read spans, with a 64-block LRU. Largest DLC TFC (`Textures_DLC_HEN_PR`, 69 MiB): 2.6 ms per texture read, was 1.37 s |
+| 3.8 Silent errors | ✅ Fixed | The last three silent blocks (Level actor list, `FMaterialResource` tail, override vertex colours) now go to the issue log. None fire on `BioP_Nor`'s 112 levels or 633 sampled materials. The remaining `except` blocks are format probes that fall back to another layout |
+| 3.9 Animation timing | ✅ Fixed in 1.0.1 | Keys are resampled onto whole scene frames from the 30 fps source and sped up by `RateScale`. Each Action has its own frame range, and the scene frame rate is left alone |
+| 3.10 Duplicate assets, memory | ✅ Fixed | `BioP_Nor`: ~8 s / 1.6 GB (was 494 s / 6 GB). Sub-item 4 (clear `_RESOLVER_CACHE` on unregister) fixed in 1.0.1 |
+| 3.11 d | ✅ Fixed | LZO decoder removed: all 3,580 ME3 PC packages use zlib. LZO packages and LZO texture data raise `NotImplementedError` |
+| 3.11 h | ✅ Fixed | *Hidden Actors* option (sidebar and File → Import). Hidden instances go into an excluded `<level>_Hidden` collection. An actor's `bHidden` now also marks its components, which only carried `HiddenGame` before. Hidden meshes are common on the Normandy (most `BioA_Nor_*` rooms have some) |
+| 3.11 j | ✅ No change needed | Checked 87 skeletal meshes (355,145 vertices): every vertex's byte weights sum to exactly 255, and no vertex lists a bone twice. Blender's Armature modifier also normalises at deform time |
+| 3.11 k | ✅ Fixed | Instances keep the shared mesh; per-instance colours (override vertex colours and vertex light-maps) come from one point-only data mesh per import through a Geometry Nodes modifier. `BioP_Nor` with Baked Lighting: 843 meshes (was 7,765), saved file 91 MB (was 104 MB), reopening uses 1.83 GB (was 2.13 GB). Evaluated colours match the old copies on all 6,924 affected objects |
+| 3.11 a, b, c, f, g | ✅ Fixed in 1.0.1 | Dead code and comments removed, `level.py` helpers merged, empty skeletal meshes skipped, the 4096 px option is labelled as a cap |
+| 3.11 e, i | ✅ Fixed | |
+| 3.12 Portable tests | ✅ Fixed | Tests read `ME3_ROOT` / `ME3_TEST_OUT` and skip without game data, and `tests/unit` runs without game data or Blender |
+
+---
+
+## 2. Review findings
+
+### N1 [High] Imported animations are lost when the file is saved (verified) ✅ Fixed in 1.0.1
+
+`blender_import/anim_builder.py` assigns each new Action to the armature, which unassigns the previous one. Nothing gives the earlier Actions a user, so Blender drops them on save.
+
+**Evidence** (Blender 5.2.2, real operators): imported `BioH_Liara_00` models, then **Import Animations** with *Max Sequences = 3*:
+
+```
+actions (users, fake_user): {'CB_CoverNeutral': (0, False), 'CB_CoverNeutral.001': (1, False), 'CB_CoverNeutral_Nav': (0, False)}
+after save + reload: ['CB_CoverNeutral.001']
+```
+
+Only 1 of 3 Actions survives. A user who imports a full AnimSet and saves keeps only the last sequence.
+
+**Fix (S):** set `action.use_fake_user = True` on every imported Action. Optionally also push each Action to an NLA track (muted) so they can be browsed and blended.
+
+### N2 [Medium] Action names collide and lose their AnimSet ✅ Fixed in 1.0.1
+
+Actions are named after `SequenceName` only. The run above produced `CB_CoverNeutral` and `CB_CoverNeutral.001` from different AnimSets, and the user can't tell which is which.
+
+**Fix (S):** name Actions `<AnimSet>.<SequenceName>` (or store the AnimSet in a custom property and in the action's slot name).
+
+### N3 [Medium] Materials and textures are rebuilt on every import in the same session ✅ Fixed
+
+`MaterialBuilder` and `MeshBuilder` are created per operator call, so their caches start empty every time. Importing two characters, or a level and then a sub-level, decodes and packs every shared texture again (`Image.001`, `Material.001`, …).
+
+**Fix (M):** store the canonical object key (`ME3Package.canonical_object_key`) as a custom property on every Image, Material and Mesh, and look it up in `bpy.data` before building. That also makes re-imports into an existing `.blend` reuse assets.
+
+**Outcome:** Done for Images, Materials (including placeholders) and static Meshes (`blender_import/reuse.py`). The `me3_key` property adds the settings that change the result: the texture cap for images, and textures on/off plus the cap for materials and meshes. Per-instance vertex colours no longer copy meshes (3.11 k). Re-importing `BioP_Cat002` with 5 sub-levels (948 instances) into the saved and reopened test file adds no meshes, materials or images. Skeletal meshes are still built per import: their armature sharing has its own rules, and a character is rarely imported twice.
+
+### N4 [Medium] Light colours are not linearised, and attenuation is ignored ✅ Fixed (light colour, archetypes, cutoff distance)
+
+- `level.py: _extract_light_from_component` divides `LightColor` (an 8-bit sRGB `FColor`) by 255 and uses it as linear RGB. UE3 converts it with the sRGB curve. Saturated light colours come out washed out.
+- `Radius` only drives `shadow_soft_size`. It should set the light's cutoff distance (`use_custom_distance` / `cutoff_distance`) so lights stop where they stop in game. `FalloffExponent` is ignored.
+- `SkyLightComponent` returns `None` and is dropped, so levels have no ambient term. That's one reason interiors look darker than in game.
+
+**Fix (S-M):** sRGB→linear on `LightColor`; map `Radius` to the cutoff distance; turn `SkyLight` (`LightColor`, `Brightness`, `LowerColor`) into a World background colour.
+
+**Outcome:** Fixed, with two corrections from a survey of 60 level packages:
+
+- **SkyLight is not the cause of dark interiors.** There are only 4 `SkyLightComponent`s, and the sampled ones are disabled (`bEnabled = False`). Ambient light most likely comes from the baked lightmaps (most lights carry `bHasLightEverBeenBuiltIntoLightMap`), so the baked-lighting mode (1.2) is the likely fix. SkyLight import was dropped.
+- **A larger bug turned up:** light settings were read from the component only. Components store just the values that differ from their archetype, so lights placed from a template lost colour, brightness and radius (20 of 20 lights in `BioA_Cat002_050Shuttle` use templates). In addition, the fallbacks did not match the engine (radius 500 instead of 1024, inner cone 20° instead of 0°), and `Brightness = 0` was read as 1.0. Settings now come from the component, then its archetype chain, then the `Engine.pcc` class defaults.
+
+`LightColor` uses UE3's 2.2 curve. `Radius` sets the EEVEE cutoff distance. The 10 W minimum on point and spot lights is gone. Each light keeps its UE3 brightness, radius and falloff exponent as custom properties. `FalloffExponent` still has no Blender equivalent.
+
+### N5 [Medium] All streaming sub-levels are imported at once ✅ Fixed
+
+A `BioP_*` import takes every streaming sub-level (minus `_LOC_` and `BioS_*`), with only a BioD on/off switch. ME3 hubs stream sub-levels in and out by plot state, so some sub-levels are alternative versions of the same space and probably overlap when all are loaded. There's no way to pick a subset without importing BioA levels one by one.
+
+**Fix (M):** after selecting a `BioP_*` level, list its streaming levels as a checklist in the sidebar, with their names and kinds, so users can pick them.
+
+**Outcome:** Done. Selecting a `BioP_*` level fills a checklist of its streaming sub-levels (same exclusions as before: `_LOC_`, `BioS_*`, repeats), with a filter field and All / None / Invert. `BioD_*` entries start ticked according to *Design Levels*; packages missing from the install are greyed out and unticked. The selection logic is `level.select_streaming_levels`, shared by the importer and the list, and unit-tested.
+
+### N6 [Low] Smaller gaps
+
+Five of the six are fixed. Item c (game tangents) is open and on the [roadmap](ROADMAP.md).
+
+| # | Location | Issue |
+| --- | --- | --- |
+| a | `anim_builder.py: _interp_*_at_frame` | Linear scan of all keys for every frame (O(frames × keys)) in pure Python. Use `bisect`, or vectorise with NumPy. |
+| b | `anim_builder.py` | Per-frame samples are inserted with the default Bézier interpolation. Set `LINEAR` so curves match the sampled data exactly. |
+| d | `blender_manifest.toml` | No `[permissions]` (the add-on reads the game folder directly, so it needs `files = "…"`), no `tags`, no `website`. Required or recommended before publishing on extensions.blender.org. |
+| e | `ui/panels.py` | The level list shows lower-cased index keys (`biop_nor`) instead of the real file names. |
+| f | `tests/test_blender_import.py` | Only one Action is ever built, which is why N1 went unnoticed. Fixed in 1.0.1: the multi-sequence step builds 4 Actions and checks them after save/reload. |
+
+### N7 Baked lighting: first version
+
+**Found:** ME3 has seven light-map types, not just UE3's `LightMap2D`: 1-2 are stock UE3 directional (vertex / texture), 3-6 are BioWare's ("vector" and "simple", vertex / texture). In 40 sampled levels, 44% of light-mapped components are vertex light-maps (types 1 and 3), and type 4 is the most common type. The old LODData walk gave up on types 3 and 4, which also lost the override vertex colours behind them (35% of the components that have any). Layouts and decoding are in [file-formats.md](file-formats.md) §3.6.
+
+**Done:** `me3_io/lightmap.py` (parser, vertex decode; 9 unit tests), `blender_import/lightmap_builder.py`, the *Baked Lighting* option. `test_blender_import.py` covers it on `BioA_Nor_200` (both kinds, save/reload). Checked in Blender 5.2 on `BioA_Nor_100Cabin` (426 of 458 instances light-mapped), `BioA_Cat002_500Cathedral` (464 / 464) and `BioA_Cat002_600CathedralInt` (657 / 661): no black surfaces, save/reload keeps variants and light linking. Lights-only renders of these levels are mostly black.
+
+**Lighting channels (done):** with Light-Maps on, Rendered shading still showed the converted lights on top of the light-maps. Most of those were character lights: UE3 lights a mesh only if their `LightingChannels` overlap, and on Thessia (`BioP_Cat002`) 102 enabled lights reach only `CompositeDynamic` (light environments of characters and props). The importer now reads the channels of lights (light, archetypes, then `Engine.Default__LightComponent`: BSP, Static, Dynamic, CompositeDynamic) and of meshes (Static when fixed, Dynamic when movable until `bInitialized`; skeletal props add CompositeDynamic), and light-links each light away from the meshes it misses. Property names now keep their FName number, so `Cinematic_1`..`_10` and `Unnamed_1`..`_6` stay apart. The *ME3 Baked Light* group also keeps light-map emission out of diffuse rays, so Cycles doesn't bounce it a second time. The README's *Getting the in-game look* lists the viewport settings (World strength 0, Standard view transform, EEVEE Rendered).
+
+**Vertex light-map memory:** Done with 3.11 k: vertex light-mapped instances share their mesh (842 + 1 data mesh instead of 7,765 meshes in `BioP_Nor`). Memory right after import is about the same (2.58 GB vs 2.43 GB committed, as the copies were sharing arrays until saved); the file and reopening are where it saves
+
+**Shading as in the game (done):** the open questions of the first version were answered from the game's own shaders. The base-pass pixel and vertex shaders of all seven light-map policies were disassembled from `RefShaderCache-PC-D3D-SM3.upk` with the shader-cache tools, and the maths is written up in [file-formats.md](file-formats.md) §3.6.
+
+- *Type 4 direction:* the direction is in world space and the game uses `C * saturate(N . L)` with `L` unnormalised. Black texels are unused atlas space (0-2% of the texels inside triangles, with black colour too), not a fallback. The variants now use the direction atlas with the material's world normal. Type 4 surfaces come out darker than with the colour alone, and in 13 levels they now match neighbouring type 3 surfaces (median irradiance 0.0177 against 0.0165; 0.0221 before). In Blender, the decoded directions agree with the world face normals of `BioA_ProEar_200` / `_210` (mean cosine 0.55, 0.20 with Y unflipped).
+- *Normal maps:* types 1-3 are shaded in tangent space, so the normal comes straight from the normal map's texel (`z` rebuilt as the game does), with no tangent frame needed. Vertex light-maps carry their second coefficient (type 1's max components, type 3's direction) in a new `me3_lightmap_dir` attribute. Type 4 uses the Normal Map node's world normal. The A/B renders of the Earth trial cutscene change at panel edges and bevels, and get slightly darker overall.
+- *Byte order:* type 1 is confirmed as stock UE3 `FColor`s read as `D3DCOLOR`: in 173 levels, light-maps lit by lights of one saturated hue match that hue in this order for 329 components and in the other for 172 (control, type 2 atlases: 241 against 83). Type 3's colours are near grey, so the order makes no visible difference; type 5 occurs twice in those levels.
+- Tests: 4 new unit tests (HL2 basis and weights, normal-mapped types 1 and 3, type 5); the Blender test checks the `me3_lightmap_dir` attribute. Both Blender suites pass on 5.2.2.
+
+The open items (the brightness check, the specular term, the defaults) are on the [roadmap](ROADMAP.md) under N7.
+
+---
+
+## 3. Releases
+
+### 1.0.1: Data safety and hygiene
+
+Fixes that are small, local and protect user work. All items below shipped, plus N6 a and b and the sequence-timing item from 1.1. Verified with both test scripts against the game data on Blender 5.2.2: the Blender test builds 7 Actions from three packages, saves, reloads, and all 7 are still there.
+
+| Item | Effort | Done when |
+| --- | --- | --- |
+| N1 fake user on Actions | S | Import 3 sequences, save, reload: 3 Actions present |
+| N2 Action naming | S | No `.001` suffixes when importing a full `BioH_*` package |
+| 3.9 Per-action frame range; stop overwriting scene fps/range; apply `RateScale` | S | `action.frame_range` set per Action; playback speed matches the game for `RateScale ≠ 1` sequences |
+| 3.12 Tests read `ME3_ROOT` / `ME3_TEST_OUT` from the environment and skip if unset; use `PKG_NAME` | S | Tests run on a second machine without edits |
+| Add a multi-action and save/reload check to `test_blender_import.py` | S | Test catches N1 if it regresses |
+| 3.11 a, b, c: remove `unpack_packed_normal`, rewrite the `coords.py` comments, merge the duplicate `level.py` helpers | S | |
+| 3.11 f: skip SkeletalMeshes with 0 vertices | S | `Camera_World_MDL` etc. produce nothing instead of empty objects |
+| 3.10 item 4: clear `_RESOLVER_CACHE` in `unregister()` | S | |
+| N6 d: manifest `permissions`, `tags = ["Import-Export"]`, `website` | S | `blender --command extension validate` passes |
+
+### 1.1: Animation and characters
+
+| Item | Effort | Notes |
+| --- | --- | --- |
+| Correct sequence timing | S | Done in 1.0.1. Every sampled sequence has `SequenceLength == NumFrames / 30`, so source frames are 1/30 s apart (not `SequenceLength / (NumFrames − 1)`). Keys are resampled onto whole scene frames |
+| N6 a, b: faster sampling, linear interpolation | S | Done in 1.0.1 (`bisect`, `LINEAR` keys) |
+| AnimSet picker | M | Done. The sidebar's **Animations** panel lists every sequence (frame count, RateScale, AnimSet) from headers only, with a search field and tick boxes; only ticked sequences are decoded |
+| Push imported Actions to NLA (optional) | S | Done. *Push to NLA Tracks* option on both animation importers: one muted track per Action |
+| Dedicated character master material builder(s) | M | Done. A survey of 84 character MICs found 29 masters, so builders are per family rather than per master: hair, eyelashes, eyes and visors get their own graphs; skin transmission becomes subsurface instead of a red tint; spec-map emissive masks emit from alpha only; global `GBL_ARM_ALL_*` placeholders no longer fill slots; and images use *Channel Packed* alpha (alpha-0 texels were rendering black, e.g. Tali's suit and Ashley's eyes). Checked by rendering Ashley, Garrus, Liara, James, Tali, EDI, Kaidan and the Prothean. |
+| SkeletalMesh sockets as empties | S | Done. *Sockets* option on the Models importer (on by default): one empty per socket, parented to its bone at the game's transform. Heads repeat the body's sockets, so names are kept once per armature. The Blender test checks the transforms against the game data and that the empties follow their bones through an animation |
+| Renormalise skin weights (3.11 j) | S | Not needed: the stored weights already sum to 255 (see 3.11 j) |
+
+Open on the roadmap: morph targets as shape keys, and the character materials left over (armour tint masks, EDI's visor, MP weapon masters).
+
+### 1.2: Level fidelity
+
+| Item | Effort | Notes |
+| --- | --- | --- |
+| N4 light colour, cutoff distance | S-M | Done. SkyLight dropped: almost unused in ME3 (see N4) |
+| N5 streaming sub-level checklist | M | Done |
+| N3 cross-import asset reuse via custom properties | M | Done (images, materials, static meshes) |
+| 3.7 Block-level SFAR reads with a small LRU of decompressed blocks | M | Done: 2.6 ms per DLC texture read, was ~1.4 s |
+| Baked lighting mode (light-maps), first version | L | *Light-Maps* option (off by default). All seven light-map types parse (5 and 6 are unseen so far); texture and vertex light-maps show as emission on material variants, baked lights are light-linked away from light-mapped meshes, and every light follows the game's lighting channels. See N7 above |
+| Lighting channels | M | Done: lights skip the meshes whose channels they miss (102 character lights on Thessia) |
+| Cinematic stages | S | Done: *Cinematic Stages* option (Hide by default, Skip, Import) for `BioStage` rigs |
+| Expose `include_hidden` (3.11 h) | S | Done |
+| Per-instance vertex colours without full mesh copies (3.11 k) | M | Done: Geometry Nodes modifier reading a per-import data mesh |
+
+Open on the roadmap: decals, and the rest of the baked lighting (N7).
+
+### 1.4: Infrastructure
+
+| Item | Effort | Notes |
+| --- | --- | --- |
+| Game-free pytest suite | M | Done: `tests/unit`, 50 tests on synthetic packages (plain and zlib-chunked), SFAR archives (LZMA, stored and raw blocks), tagged properties, BC1/BC3/BC5/V8U8 decoding, the DDS green flip (checked texel by texel against the decoder in both DXT1 modes), animation key codecs, material rules and the manifest. It found two decoder bugs: DXT3/DXT5 colour blocks were decoded in 3-colour mode when `c0 <= c1`, and decoded values were truncated instead of rounded. Neither affected imports, which hand the DDS to Blender. Coordinate maths needs `mathutils`, so it stays in the Blender test |
+| CI (GitHub Actions) | S | Done: `.github/workflows/tests.yml` runs `tests/unit` on Python 3.11 and 3.13 on every push and pull request. `extension validate` is not in CI: download.blender.org refuses automated downloads, so CI can't fetch Blender reliably. The manifest is checked by a unit test instead |
+| Remove the remaining silent `except Exception: pass` blocks (3.8) | S | Done |
+
+Open on the roadmap: the game-data test tier and the release zip build in CI.
+
+---
+
+## 4. Longer-term directions
+
+### Material graph translation: not feasible (checked)
+
+The histogram this item asked for shows that cooking strips every expression except parameters: in 1,081 Materials across 10 packages, the only expression classes left are `ScalarParameter`, `VectorParameter`, `TextureSampleParameter2D`/`Normal`/`Cube` and `StaticSwitchParameter` (plus 2 others). Output pins keep a link only when wired straight to a parameter. The graph survives only as compiled shader bytecode. Material fidelity has to come from per-master or per-family builders driven by parameter names.
+
+**Update:** that bytecode can be read by hand. `RefShaderCache-PC-D3D-SM3.upk` maps each material to its shader map and uniform expressions (which constant register holds which parameter, panners included), and `d3dcompiler_47.dll` disassembles the SM3 pixel shaders (see [file-formats](file-formats.md) 3.4). The smoke-card builder was translated this way and matches the game's maths, so a per-master builder no longer has to be guessed for a master that matters. Automatic translation of the bytecode to nodes is still out of scope.
+
+### Cinematics: spike and first five steps
+
+`InterpData` / Matinee groups hold camera tracks, actor movement and the animation sequence each actor plays. Importing a conversation or cutscene as a camera plus animated, placed characters would be a distinctive feature.
+
+Authored cutscenes (129 non-LOC `BioD_*` packages) are baked in world space: characters' sequences carry their placement in the `God` bone, and each camera rides a `Camera_World` boom whose `Root` track is the camera's world transform (see [file-formats](file-formats.md) 3.7). `me3_io/matinee.py` parses cutscenes (groups, tracks, curves, director cuts, actor bindings, camera rigs). *File → Import → Mass Effect Cutscene* builds the cameras with FOV keys and the director's cuts as camera markers, and the animated characters and skeletal props as armatures playing their keys on NLA strips, placed by their Move and `DrawScale3D` tracks (the player gets a stand-in Shepard). Checked on `BioD_ProEar_140Invasion` against the game data and by rendering the shots over `BioA_ProEar_200` / `_210`.
+
+| Step | Effort | Notes |
+| --- | --- | --- |
+| Characters | M | Done: each group's bound actor (body, head, hair, headgear), its AnimControl keys as NLA strips at their start times, its Move / `DrawScale3D` tracks on the armature object; a casual-outfit stand-in for `HMM_PC_` / `HMF_PC_`; plot variants on one actor left to the first group |
+| Skeletal props | S | Done with the characters: debris, desks, chairs and girders play their AnimSets the same way |
+| Light rigs | M | Done: `BioEvtSysTrackLighting` keys and their `SFXLightRig` (a spherical-harmonic light environment) become a key, a fill and a rim sun lamp per character, light-linked to that character and stepped per key; level lights in the scene stop lighting rig-lit characters. 2,172 keys on 174 rigs in 61 `BioD_*` packages parse; checked on `BioD_ProEar_140Invasion`. |
+| Move-track cameras | S | Done: camera groups keyed with their own `InterpTrackMove`, in world space (`IMF_World`), relative to the camera actor found by binding or tag (`IMF_RelativeToInitial`) or to the `SeqAct_Interp`'s `Anchor` actor (`IMF_AnchorObject`), with `IMR_LookAtGroup` aiming; cuts to the player or the director's `DirGroup` hand back to gameplay and get no marker. 369 of the 426 Move cameras in the `BioD_*` packages are placed; the rest are relative to the player (12), to an actor a prefab is only given at runtime (43) or to an Anchor in another package (2). Cutscene names are now unique per package (prefabs repeated `PrefabSequence_5.InterpData_0`). Checked against saved camera actors and by aim: 8 of 9 shots of the Normandy's arrival frame a group the cutscene moves |
+| Effects and toggles | M | Done: groups that only place, show or switch an actor (`placed_groups`). Skeletal actors (the Normandy; characters that only play gestures, in their reference pose) and static-mesh `InterpActor`s (rockets, a fighter, a ledge) are built and keyed with their Move tracks; `InterpTrackVisibility` keys the objects' visibility; emitters and lens flares become empties whose `me3_emitter_on` and visibility step with `InterpTrackToggle`; actors attached to a moved one (`Base`, `BaseBoneName`) are parented to it; actors are found by tag across the map's packages; the level import's copies of the actors are hidden. In the 406 `BioD_*` cutscenes with cameras: 627 emitters, 19 lens flares, 227 static and 155 skeletal actors placed, 123 more animated groups found by tag. Checked on the Earth trial (27 emitters, the in-game desk swapped out at 14.9 s) and the Normandy's arrival. |
+
+The limits these steps left open, and the steps still planned, are on the [roadmap](ROADMAP.md) (§4.1) and in the [cutscene plan](cutscene-plan.md).
+
+---
+
+## 5. Mass Effect Legendary Edition
+
+Before this work the add-on read only the 2012 Mass Effect 3, and the roadmap listed the Legendary Edition as a separate investigation. It turned out to fit the same reader. All three of its games now import: levels, models, materials and textures, animations, and cutscenes.
+
+**How it is built.** A package's two header versions pick a game profile ([`me3_io/game.py`](../me3_io/game.py)): `ME3` (2012, 684 / 194), `LE1` (684 / 171), `LE2` (684 / 168), `LE3` (685 / 205). Parsers ask the profile for what differs, and the level code asks it how the game names its levels. [File formats](file-formats.md) section 0 lists every difference.
+
+| Part | What was done |
+| --- | --- |
+| Install detection | A Legendary Edition folder holds up to three games; each gets its own resolver. The sidebar has a **Game** setting; File → Import reads a picked `.pcc` with the install that contains it |
+| Oodle | Packages, texture mips and texture caches are Oodle-compressed. The game's own `oo2core_8_win64.dll` is loaded from the install through `ctypes` ([`me3_io/oodle.py`](../me3_io/oodle.py)); nothing is bundled |
+| Packages | Oodle chunks (`0x400`); `PackageTypeId` only in the third game; a clear error for the 2007 / 2010 releases |
+| Textures | `PF_BC7` decoder ([`me3_io/bc7.py`](../me3_io/bc7.py)); BC5 and BC7 are packed into the `.blend` still compressed (DX10 DDS), with the normal-map green flip done in the blocks; the `SourceArt` bulk data of the first two games; Oodle mips |
+| Properties | Component classes whose names don't end in `Component`; the dominant lights' shadow-map array |
+| Animations | The second game's 16-byte header ahead of the compressed keys |
+| Materials | 20-byte texture lookups; `BioMaterialInstanceConstant` (first two games); `LAG_MM_FalloffSphere` as a glow shell; head masters whose mask is computed in the shader no longer clip |
+| Levels | The first game's naming: `BIOA_<MAP><nn>` maps with `_ART` / `_LAY` geometry and `_DSG` / `_PLC` / `_CIN` design levels. `BioSnd_*` sound levels are skipped like `BioS_*` (the 2012 game too) |
+| DLC | Read from the Legendary Edition's unpacked DLC folders |
+
+**Checked** (Blender 5.2.2 and 5.3.0, 2026-12-10):
+
+- `tests/unit`: 156 tests, with synthetic packages for each game's header, Oodle blocks, BC7 blocks and the per-game `Texture2D` layout.
+- [`tests/test_legendary_parsers.py`](../tests/test_legendary_parsers.py): 34 checks over the three games (packages, textures, meshes, materials, animations, levels, one cutscene each).
+- [`tests/test_blender_legendary.py`](../tests/test_blender_legendary.py): 22 checks per Blender version. Per game: scan, sub-level checklist, a level import with light-maps, Blender's read of the pass-through BC5 / BC7 files against the decoder (within 10/255), save and reload, models and animations, a cutscene.
+- Whole maps: the first game's `BIOA_NOR00` (55 levels: 1,321 mesh objects of which 640 light-mapped, 1,634 lights, 117 armatures) imports in 11.5 s; the second game's `BioP_ProCer` (33 levels: 5,345 mesh objects, 265 lights) in 13.1 s.
+- The 2012 game is unchanged: its three game-data suites pass, and renders of a character with an animation, a light-mapped level and three cutscene frames match the previous commit's pixel for pixel (one frame differs by 1/255).
+
+What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3).
+
+---
+
+## 6. Order the work was done in
+
+1. Release 1.0.1 in full.
+2. N4 (lights).
+3. Character materials and the AnimSet picker (1.1).
+4. Game-free tests and CI (1.4), apart from the release zip.
+5. Cross-import asset reuse (N3), the sub-level checklist (N5) and SFAR block reads (3.7).
+6. Baked lighting, first version (N7).
+7. The spike on material graph translation: not feasible, cooked materials keep only parameter nodes.
+8. Cinematics: the spike, then cutscene cameras (boom and Move-track), characters, skeletal props, light rigs, moved actors and effects.
+9. Mass Effect Legendary Edition: all three games.
