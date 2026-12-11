@@ -8,13 +8,14 @@ A cutscene comes in with:
 
 - its cameras, whether they ride a `Camera_World` boom or are keyed with their own Move track, with field-of-view and depth-of-field keys and the director's cuts as camera markers;
 - the characters and skeletal props it animates, playing their sequences on NLA strips, with a stand-in for the player wearing the default Shepard's head or a save's face, squad mates from their henchman packages, and the NPCs' morph heads;
+- the gesture tracks: the characters they drive in their starting poses, playing their gestures and pose changes over them;
 - a key, fill and rim lamp per character from the cinematic light rigs;
 - the ships, props, emitters and lens flares it moves, shows or switches, with the actors attached to them;
 - the material parameters and level lights it keys.
 
 A level import gives each cinematic stage (`BioStage`) its cameras and performer marks (see *Slice 1* below), and *File → Import → Mass Effect Conversation* imports a stage conversation's lines, one or the default path back to back, with the stage's cameras, the performers on their marks, squad mates among them, and the gestures they play over their starting poses (see *Slices 2 and 3*).
 
-The data layouts are in [file-formats](file-formats.md) 3.7, 3.8, 3.14 and 3.15, and the builders in [importer-architecture](importer-architecture.md) 3.5, 3.8 and 3.9.
+The data layouts are in [file-formats](file-formats.md) 3.7, 3.8, 3.14 and 3.15, and the builders in [importer-architecture](importer-architecture.md) 3.5, 3.8, 3.9 and 3.10.
 
 ## Planned steps
 
@@ -101,11 +102,14 @@ Gesture keys over all `_LOC_` packages (English), and how many name a sequence i
 
 Checked (Legendary Blender suite): on the third game's shuttle, line R0 brings Liara (Node2, seated, `BioH_Liara_00`) and Garrus (the line's `Hench1`, `BioH_Garrus_00`) and the player's pistol gestures (4 strips, its rifle track left out). Jacob's stage in the second game raises 7 of its 19 cameras by their height delta, and its median aim goes from 14° to 13°. Renders are in `E:\tests\ME3_Blender_20261211_slice3` (`line_g2_*`).
 
+**Gestures in cutscenes.** Cutscenes outside conversations play their gesture tracks the same way (`gesture_builder`, shared with conversations). Over the third game's packages, 774 cutscenes outside conversation lines have gesture tracks (605 with keyed gestures, 236 with cameras), and their sequences are nearly all in the cutscene's own package: 1,407 gesture keys in its dynamic AnimSets, 227 by import, 9 not found. Two things kept them from playing: a gesture track's actor binding was read only when it had a starting pose, and 450 tracks' groups were never built, 289 of them the player's (`placed_groups` leaves the player out even when a Move track places it). `Cutscene.gesture_groups` now gives the groups whose own actor gestures, built where the level puts them, or the player where its Move track does. A track that names another actor (`m_nmFindActor`: a Tag, or in the second game a `SeqAct_Interp` link such as `Owner`, 1,038 of its 1,238 tracks) plays on the group the cutscene built for that actor. The second game has 58 such cutscenes with cameras, the first 1 (its 1,108 others are camera-less vignettes).
+
+Checked: the third game's Wards bar (`Drinking.InterpData_1`, 4 characters, 11 gestures, the player seated on the floor), the Cat003 intro (Cerberus and Alliance soldiers running, shooting and falling; the shuttle door opening through its pose change), the Normandy's arrival (Anderson 6 gestures, the player 7); the second game's post-credits scene with Kelly (both found through `Owner`, in their starting poses) and an N7 outro (the player's 8 gestures). The second game has no `DL_Idle` in its `GesturesConfig`, so its generic standing idle is found only where a level cooks it in. Scripts and logs are in `E:\tests\ME3_Blender_20261211_cutscene_gestures`.
+
 Left open in this slice:
 
 - Gestures are this reading of the data, not the game's native blending. Wander gestures carry root motion (the `Root` bone walks up to 5 m), so the character steps while the gesture plays and steps back when it fades out. The game's pawn may stay where it walked.
 - Poses, the starting pose and new ones, are held at a frame; the game loops their idles.
-- Cutscenes outside conversations don't play gesture tracks yet (their characters that only gesture stand in their reference pose).
 - `ActiveCondition` isn't evaluated: the first of an actor's alternative gesture tracks plays.
 - Squad mates wear their `_00` package's outfit (the mission's `_01` …, `_Explore` and `_NC` variants are not chosen). A squad mate a cutscene places in its reference frame without a Move track stands where its henchman package puts it.
 - The first game's squad mates.
@@ -126,7 +130,7 @@ This is the gap that shows most: the shots that depend on these actors still sho
 ### Effects and toggles
 
 - Emitters and lens flares are empties. The particles themselves are not built.
-- Characters that only play gestures stand in their reference pose.
+- A character with gestures but no starting pose gestures over its reference pose between them; the game plays its idle there.
 - A one-shot trigger shows for a fixed 0.5 s, whatever the effect's real length.
 - An actor that is hidden in the level and shown by Kismet, not by a Visibility track, shows for the whole cutscene. The Earth trial's fighter waits in the sky for a minute before its flyby.
 - Moved actors get no light environment, so they render dark away from level lights.
