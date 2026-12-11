@@ -50,13 +50,23 @@ _TRANSMISSION_SCALAR_NAMES = ("TMis_Scalar", "HED_TMis_Scalar")
 # (Club_HardsurfacesFlicker_MM), Emiss_Intensity (LD_Hardsurfaces_MM_DUP). Cutscenes key them to
 # flicker and switch lights.
 _EMISSIVE_SCALE_NAMES = ("Flicker_Club", "LightOpac", "Emiss_Intensity")
+# The first game's masters translated from its shaders (lower-case master name -> family, whose
+# builder is MaterialBuilder._build_<family>).
+_FIRST_GAME_MASTERS = {
+    "hmm_arm_master_mat": "hmm_arm",
+    "blank": "holo_card",
+    "blank_1sided": "holo_card",
+    "elevatorconsole02_material01": "elevator_console",
+    "vi_arm_nkd_master_mat": "vi_hologram",
+    "containment_cells_master_mat": "containment_cells",
+}
 _EMISSIVE_VEC_NAMES = ("Emissive_color", "Emis_Color", "Emissive", "QRN_ARM_ALL_Emis_Colour_Vector")
 _ALPHA_FORMATS = ("PF_DXT5", "PF_DXT3", "PF_A8R8G8B8")
 # Texture2D AddressX / AddressY -> Image Texture extension
 _ADDRESS_EXTENSION = {"TA_Wrap": "REPEAT", "TA_Clamp": "EXTEND", "TA_Mirror": "MIRROR"}
 # Bump when material graphs change: it is part of the reuse key of materials and meshes, so
 # a new import into an older .blend builds the new graphs instead of reusing the old ones.
-MATERIAL_GRAPH_VERSION = 13
+MATERIAL_GRAPH_VERSION = 14
 
 # Parameters a cutscene may key (emissive colours, tints, a glow's colour and opacity) are
 # built as Value / RGB nodes named PARAM_NODE_PREFIX + the parameter's name, holding the
@@ -1398,11 +1408,7 @@ class MaterialBuilder:
         links.new(_power_to_roughness(nodes, links, power, (x + 1000, -200)), bsdf.inputs["Roughness"])
 
         if _get_vec_ci(mdata, "EmissiveColourOn") is not None or _get_vec_ci(mdata, "EmissiveColourOff") is not None:
-            col = _lerp_color(nodes, links, self._tnt_vec(nodes, links, mdata, "EmissiveColourOff", (1.0, 0.5, 0.0), (x + 520, -500)),
-                              self._tnt_vec(nodes, links, mdata, "EmissiveColourOn", (0.0, 1.0, 0.0), (x + 520, -640)),
-                              self._tnt_scalar(nodes, mdata, "Toggle", 0.0, (x + 520, -780)), (x + 760, -560), "Toggle")
-            col = _lerp_color(nodes, links, col, self._tnt_vec(nodes, links, mdata, "emissivecolourencrypt", (0.0, 1.0, 0.0), (x + 760, -780)),
-                              self._tnt_scalar(nodes, mdata, "ToggleEncrypt", 0.0, (x + 760, -920)), (x + 1000, -600), "ToggleEncrypt")
+            col = self._toggle_colour(nodes, links, mdata, (x + 520, -500))
         else:
             col = self._tnt_vec(nodes, links, mdata, "EmissiveColour", (1.0, 1.0, 1.0), (x + 760, -600))
         _, e = self._tnt_tex(nodes, links, mdata, "Emissive", (x, -700))
@@ -1421,6 +1427,260 @@ class MaterialBuilder:
         if base is not None:
             links.new(base, bsdf.inputs["Base Color"])
         self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, base, alpha)
+
+    def _toggle_colour(self, nodes, links, mdata: MaterialData, loc):
+        """The interactive props' emissive colour:
+        lerp(lerp(EmissiveColourOff, EmissiveColourOn, Toggle), emissivecolourencrypt, ToggleEncrypt)."""
+        x, y = loc
+        col = _lerp_color(nodes, links, self._tnt_vec(nodes, links, mdata, "EmissiveColourOff", (1.0, 0.5, 0.0), (x, y)),
+                          self._tnt_vec(nodes, links, mdata, "EmissiveColourOn", (0.0, 1.0, 0.0), (x, y - 140)),
+                          self._tnt_scalar(nodes, mdata, "Toggle", 0.0, (x, y - 280)), (x + 240, y - 60), "Toggle")
+        return _lerp_color(nodes, links, col, self._tnt_vec(nodes, links, mdata, "emissivecolourencrypt", (0.0, 1.0, 0.0), (x + 240, y - 280)),
+                           self._tnt_scalar(nodes, mdata, "ToggleEncrypt", 0.0, (x + 240, y - 420)), (x + 480, y - 100), "ToggleEncrypt")
+
+    def _normal_source(self, nodes, bsdf):
+        """The socket feeding the BSDF's Normal, else the Geometry node's Normal."""
+        if bsdf.inputs["Normal"].links:
+            return bsdf.inputs["Normal"].links[0].from_socket
+        geo = nodes.new("ShaderNodeNewGeometry")
+        geo.location = (-900, -1500)
+        return geo.outputs["Normal"]
+
+    def _build_hmm_arm(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """HMM_ARM_MASTER_MAT (the first game's human armour and helmets, BIOG_Humanoid_MASTER_MTR_R),
+        as its pixel shaders do it.
+
+        Diff_Stack D, SPwr_Stack S, Norm_Stack (two channels). Albedo D.rgb plus the cube map's
+        reflection CubeMap(R) S.a CubeMap_Intensity_Scalar. Specular colour S.g (grey), Phong power
+        100 S.r^0.45. Emission D.a HMM_ARM_ALL_Emis_Vector Dead p, where the pulse
+        p = max(1.5 sin(2 pi t) sin(8.976 t), 0.454) is 0.454 at time 0.
+        """
+        x = -1400
+        norm = self._add_tex_node(nodes, links, _get_tex_ci(mdata, "HMM_ARM_ALL_Norm_Stack"), (x, -1200), "HMM_ARM_ALL_Norm_Stack",
+                                  force_non_color=True)
+        self._add_normal_chain(nodes, links, norm, bsdf)
+        _, d = self._tnt_tex(nodes, links, mdata, "HMM_ARM_ALL_Diff_Stack", (x, 500))
+        _, s = self._tnt_tex(nodes, links, mdata, "HMM_ARM_ALL_SPwr_Stack", (x, 0))
+        base = _combine_xyz(nodes, links, d[:3], (x + 520, 500)) if d is not None else None
+
+        cube_ref = next(iter(mdata.cube_textures.values()), None)
+        cube_img = self.get_or_create_cube_image(cube_ref) if cube_ref is not None and s is not None else None
+        if base is not None and cube_img is not None:
+            geo = nodes.new("ShaderNodeNewGeometry")
+            geo.location = (x, 900)
+            back = _vmath(nodes, links, "SCALE", geo.outputs["Incoming"], -1.0, (x + 200, 900)).outputs["Vector"]
+            refl = _vmath(nodes, links, "REFLECT", back, self._normal_source(nodes, bsdf), (x + 400, 900)).outputs["Vector"]
+            env = nodes.new("ShaderNodeTexEnvironment")
+            env.image = cube_img
+            env.label = cube_ref.export.object_name
+            env.location = (x + 600, 900)
+            links.new(refl, env.inputs["Vector"])
+            k = _math(nodes, links, "MULTIPLY", s[3], self._tnt_scalar(nodes, mdata, "CubeMap_Intensity_Scalar", 0.0, (x + 600, 700)),
+                      (x + 880, 700))
+            base = _vmath(nodes, links, "ADD", base, _scale_color(nodes, links, env.outputs["Color"], k, (x + 1080, 800), "Cube map"),
+                          (x + 1280, 600)).outputs["Vector"]
+
+        if s is not None:
+            links.new(_combine_xyz(nodes, links, (s[1], s[1], s[1]), (x + 520, 0)), bsdf.inputs["Specular Tint"])
+            power = _math(nodes, links, "MULTIPLY", _math(nodes, links, "POWER", s[0], 0.45, (x + 520, -200)), 100.0, (x + 700, -200))
+            links.new(_power_to_roughness(nodes, links, power, (x + 900, -200)), bsdf.inputs["Roughness"])
+
+        if d is not None:
+            k = _math(nodes, links, "MULTIPLY", d[3], self._tnt_scalar(nodes, mdata, "Dead", 1.0, (x + 520, -500)), (x + 760, -500))
+            glow = _scale_color(nodes, links, self._tnt_vec(nodes, links, mdata, "HMM_ARM_ALL_Emis_Vector", (0.0, 0.0, 0.0), (x + 520, -700)),
+                                _math(nodes, links, "MULTIPLY", k, 0.454, (x + 960, -500)), (x + 1160, -600), "Emissive")
+            links.new(glow, bsdf.inputs["Emission Color"])
+            bsdf.inputs["Emission Strength"].default_value = 1.0
+        if base is not None:
+            links.new(base, bsdf.inputs["Base Color"])
+        self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, base, None)
+
+    def _additive(self, mat: bpy.types.Material, nodes, links, out_node, colour) -> None:
+        """An additive, unlit surface: the colour added to what is behind it, as is."""
+        transp = nodes.new("ShaderNodeBsdfTransparent")
+        transp.location = (80, 180)
+        emis = nodes.new("ShaderNodeEmission")
+        emis.location = (80, 40)
+        emis.inputs["Strength"].default_value = 1.0
+        links.new(colour, emis.inputs["Color"])
+        add_sh = nodes.new("ShaderNodeAddShader")
+        add_sh.location = (260, 100)
+        links.new(transp.outputs["BSDF"], add_sh.inputs[0])
+        links.new(emis.outputs["Emission"], add_sh.inputs[1])
+        links.new(add_sh.outputs["Shader"], out_node.inputs["Surface"])
+        mat.surface_render_method = "BLENDED"
+
+    def _build_holo_card(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """Blank and Blank_1sided (the first game's hologram cards and screens, BIOG_V_Env_Hologram_Z):
+        additive and unlit, as their pixel shader does it.
+
+        (L(uv + (0, -0.2 t)) 0.3 + G(uv + 0.3 t)) Texture f Color Intensity, with L the video lines,
+        G the distortion texture and the flicker f = clamp(sin(2 pi hFlicker t), Minimum_Intensity, 1).
+        At time 0 the panners stand still and f is Minimum_Intensity.
+        """
+        x = -1400
+        _, lines = self._tnt_tex(nodes, links, mdata, "sfx_holo-test_videolines", (x, 500))
+        _, dist = self._tnt_tex(nodes, links, mdata, "holo-test_distortion_alpha", (x, 200))
+        _, t = self._tnt_tex(nodes, links, mdata, "Texture", (x, -100))
+        if t is None:
+            _, t = self._tnt_tex(nodes, links, mdata, "Holomod_05_Tex", (x, -100))
+        if t is None:
+            return
+        pattern = (1.0, 1.0, 1.0)
+        if lines is not None:
+            pattern = _scale_color(nodes, links, _combine_xyz(nodes, links, lines[:3], (x + 520, 500)), 0.3, (x + 720, 500))
+        if dist is not None:
+            pattern = _vmath(nodes, links, "ADD", pattern, _combine_xyz(nodes, links, dist[:3], (x + 520, 200)), (x + 920, 400)).outputs["Vector"]
+        col = _vmath(nodes, links, "MULTIPLY", pattern, _combine_xyz(nodes, links, t[:3], (x + 520, -100)), (x + 1120, 200)).outputs["Vector"]
+        col = _vmath(nodes, links, "MULTIPLY", col, self._tnt_vec(nodes, links, mdata, "Color", (1.0, 1.0, 1.0), (x + 1120, -100)),
+                     (x + 1320, 100)).outputs["Vector"]
+        k = _math(nodes, links, "MULTIPLY", self._tnt_scalar(nodes, mdata, "Minimum_Intensity", 0.7, (x + 1120, -300)),
+                  self._tnt_scalar(nodes, mdata, "Intensity", 1.0, (x + 1120, -400)), (x + 1320, -300))
+        self._additive(mat, nodes, links, out_node, _scale_color(nodes, links, col, k, (x + 1520, 0), "Hologram"))
+
+    def _build_elevator_console(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """ElevatorConsole02_Material01 (the first game's elevator consoles), as its pixel shader does it.
+
+        Shade map H and normal map N, both fixed in the master. Albedo H.rgb, specular colour H.r
+        (grey), Phong power 27. Emission H.a Emissive c + N.a (4, 0.01, 0), with the interactive
+        props' colour c = lerp(lerp(Off, On, Toggle), encrypt, ToggleEncrypt): Emissive is 0 on
+        every instance seen, which leaves the red lights the normal map's alpha marks.
+
+        Left out: the Damaged layer (a detail normal and a darkening, off at Damaged 0).
+        """
+        x = -1400
+        norm = self._add_tex_node(nodes, links, _get_tex_ci(mdata, "ElevatorConsole02_Norm", "_Norm"), (x, -1200), "Normal",
+                                  force_non_color=True)
+        self._add_normal_chain(nodes, links, norm, bsdf)
+        _, h = self._tnt_tex(nodes, links, mdata, "ElevatorConsole02_Shade", (x, 500))
+        if h is None:
+            _, h = self._tnt_tex(nodes, links, mdata, "_Shade", (x, 500))
+        base = None
+        bsdf.inputs["Roughness"].default_value = _spec_power_to_roughness(27.0)
+        glow = None
+        if h is not None:
+            base = _combine_xyz(nodes, links, h[:3], (x + 520, 500))
+            links.new(_combine_xyz(nodes, links, (h[0], h[0], h[0]), (x + 520, 200)), bsdf.inputs["Specular Tint"])
+            k = _math(nodes, links, "MULTIPLY", h[3], self._tnt_scalar(nodes, mdata, "Emissive", 0.0, (x + 520, -300)), (x + 760, -300))
+            glow = _scale_color(nodes, links, self._toggle_colour(nodes, links, mdata, (x + 520, -500)), k, (x + 1240, -400), "Emissive")
+        if norm is not None:
+            red = _scale_color(nodes, links, (4.0, 0.01, 0.0), norm.outputs["Alpha"], (x + 520, -1000), "Lights")
+            glow = red if glow is None else _vmath(nodes, links, "ADD", glow, red, (x + 1440, -600)).outputs["Vector"]
+        if glow is not None:
+            links.new(glow, bsdf.inputs["Emission Color"])
+            bsdf.inputs["Emission Strength"].default_value = 1.0
+        if base is not None:
+            links.new(base, bsdf.inputs["Base Color"])
+        self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, base, None)
+
+    def _build_containment_cells(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """Containment_Cells_Master_Mat (the first game's containment cells), as its pixel shader does it.
+
+        Diffuse D, specular S, emissive E, all fixed in the master. The tint
+        c = lerp(1, DiffuseColour, D.a) colours only where D.a marks it. Albedo D.rgb c, specular
+        colour 1.7 S.rgb c, Phong power 70 S.a, emission E.rgb EmissiveColour Emissive.
+
+        Left out: the Damaged layer (off at Damaged 0, as on every instance seen).
+        """
+        x = -1400
+        norm = self._add_tex_node(nodes, links, _get_tex_ci(mdata, "Containment_cells_01_Norm", "_Norm"), (x, -1300), "Normal",
+                                  force_non_color=True)
+        self._add_normal_chain(nodes, links, norm, bsdf)
+        _, d = self._tnt_tex(nodes, links, mdata, "Containment_cells_01_Diff", (x, 500))
+        _, s = self._tnt_tex(nodes, links, mdata, "Containment_cells_01_Spec", (x, 0))
+        _, e = self._tnt_tex(nodes, links, mdata, "Containment_cells_01_Emis", (x, -500))
+        base = None
+        tint = (1.0, 1.0, 1.0)
+        if d is not None:
+            tint = _lerp_color(nodes, links, (1.0, 1.0, 1.0), self._tnt_vec(nodes, links, mdata, "DiffuseColour", (1.0, 1.0, 1.0), (x + 520, 800)),
+                               d[3], (x + 760, 700), "DiffuseColour")
+            base = _vmath(nodes, links, "MULTIPLY", _combine_xyz(nodes, links, d[:3], (x + 520, 500)), tint, (x + 1000, 500)).outputs["Vector"]
+        if s is not None:
+            spec = _vmath(nodes, links, "MULTIPLY", _combine_xyz(nodes, links, s[:3], (x + 520, 0)), tint, (x + 1000, 0)).outputs["Vector"]
+            links.new(_scale_color(nodes, links, spec, 1.7, (x + 1200, 0), "Specular"), bsdf.inputs["Specular Tint"])
+            power = _math(nodes, links, "MULTIPLY", s[3], 70.0, (x + 520, -250))
+            links.new(_power_to_roughness(nodes, links, power, (x + 760, -250)), bsdf.inputs["Roughness"])
+        if e is not None:
+            k = self._tnt_scalar(nodes, mdata, "Emissive", 1.0, (x + 520, -700))
+            glow = _vmath(nodes, links, "MULTIPLY", _combine_xyz(nodes, links, e[:3], (x + 520, -500)),
+                          self._tnt_vec(nodes, links, mdata, "EmissiveColour", (1.0, 1.0, 1.0), (x + 520, -850)), (x + 760, -550)).outputs["Vector"]
+            links.new(_scale_color(nodes, links, glow, k, (x + 960, -550), "Emissive"), bsdf.inputs["Emission Color"])
+            bsdf.inputs["Emission Strength"].default_value = 1.0
+        if base is not None:
+            links.new(base, bsdf.inputs["Base Color"])
+        self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, base, None)
+
+    def _build_vi_hologram(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """VI_ARM_NKD_Master_Mat (the first game's virtual-intelligence holograms: Avina, the VI
+        heads), additive and unlit, as its pixel shader does it at time 0.
+
+        With uv' = uv + 0.2 W(u, 0.1 v).rg (W the holo distortion), V = VI_Diff, A = V(uv').r,
+        B = V(uv').g, X = VI_Distort_Texture(0.3 uv), lines l = 0.8 X(uv).r + X(uv).b and
+        n = N . view:
+            Color (hFlicker Intensity Color A l + (50, 20, 5) B (0.016 + X.rgb + X.g) l
+                   + (1, 0.5, 0.1) A n^10 + (0.1, 0.1, 0.5) 2 V(2 uv).b + 0.01) n^0.9
+        (Color enters twice, as in the shader.) Left out: the bump offsets (a parallax shift along
+        the view of 0.05 X.g - 0.04 on the second B sample, and 0.5 on the scan-line sample), the
+        panners, the slow rotation and the flicker, which stand still at time 0.
+        """
+        x = -2000
+        tc = nodes.new("ShaderNodeTexCoord")
+        tc.location = (x - 600, 0)
+        uv = tc.outputs["UV"]
+
+        def at(name, vec, y, label):
+            ref = _get_tex_ci(mdata, name)
+            node = self._add_tex_node(nodes, links, ref, (x, y), label, uv_socket=vec)
+            if node is None:
+                return None
+            sep = nodes.new("ShaderNodeSeparateColor")
+            sep.location = (x + 280, y)
+            links.new(node.outputs["Color"], sep.inputs["Color"])
+            return node.outputs["Color"], sep.outputs["Red"], sep.outputs["Green"], sep.outputs["Blue"]
+
+        w = at("fx_holo_distortion", _vmath(nodes, links, "MULTIPLY", uv, (1.0, 0.1, 1.0), (x - 300, 600)).outputs["Vector"], 600, "Distortion")
+        uv_d = uv
+        if w is not None:
+            uv_d = _vmath(nodes, links, "ADD", uv, _vmath(nodes, links, "MULTIPLY", w[0], (0.2, 0.2, 0.0), (x + 500, 600)).outputs["Vector"],
+                          (x + 700, 600)).outputs["Vector"]
+        v = at("VI_Diff", uv_d, 300, "VI_Diff")
+        if v is None:
+            return
+        _, a, b, _ = v
+        xs = at("VI_Distort_Texture", _vmath(nodes, links, "SCALE", uv, 0.3, (x - 300, 0)).outputs["Vector"], 0, "VI_Distort_Texture (0.3 uv)")
+        xl = at("VI_Distort_Texture", uv, -300, "VI_Distort_Texture (lines)")
+        scan = at("VI_Diff", _vmath(nodes, links, "SCALE", uv, 2.0, (x - 300, -600)).outputs["Vector"], -600, "VI_Diff (2 uv)")
+
+        y0 = x + 600
+        lines = _math(nodes, links, "MULTIPLY_ADD", xl[1], 0.8, (y0, -300)) if xl is not None else 1.0
+        if xl is not None:
+            links.new(xl[3], lines.node.inputs[2])
+        flick = _math(nodes, links, "MULTIPLY", self._tnt_scalar(nodes, mdata, "hFlicker", 1.0, (y0, 800)),
+                      self._tnt_scalar(nodes, mdata, "Intensity", 1.0, (y0, 700)), (y0 + 200, 800))
+        flick = _math(nodes, links, "MULTIPLY", _math(nodes, links, "MULTIPLY", flick, a, (y0 + 400, 800)), lines, (y0 + 600, 800))
+        colour = self._tnt_vec(nodes, links, mdata, "Color", (1.3, 1.0, 5.0), (y0 + 600, 1000))
+        total = _scale_color(nodes, links, colour, flick, (y0 + 800, 900), "Flicker term")
+
+        if xs is not None:
+            glow = _vmath(nodes, links, "ADD", xs[0], _math(nodes, links, "ADD", xs[2], 0.016, (y0, 100)), (y0 + 200, 0)).outputs["Vector"]
+            glow = _scale_color(nodes, links, glow, _math(nodes, links, "MULTIPLY", b, lines, (y0 + 200, 200)), (y0 + 400, 0))
+            glow = _vmath(nodes, links, "MULTIPLY", glow, (50.0, 20.0, 5.0), (y0 + 600, 0)).outputs["Vector"]
+            total = _vmath(nodes, links, "ADD", total, glow, (y0 + 1000, 500)).outputs["Vector"]
+
+        geo = nodes.new("ShaderNodeNewGeometry")
+        geo.location = (y0, -900)
+        n_v = _vmath(nodes, links, "DOT_PRODUCT", geo.outputs["Normal"], geo.outputs["Incoming"], (y0 + 200, -900)).outputs["Value"]
+        rim = _math(nodes, links, "POWER", _math(nodes, links, "MAXIMUM", n_v, 0.0, (y0 + 400, -900), clamp=True), 10.0, (y0 + 600, -900))
+        rim = _scale_color(nodes, links, (1.0, 0.5, 0.1), _math(nodes, links, "MULTIPLY", rim, a, (y0 + 800, -900)), (y0 + 1000, -900), "Rim")
+        total = _vmath(nodes, links, "ADD", total, rim, (y0 + 1200, 300)).outputs["Vector"]
+        if scan is not None:
+            total = _vmath(nodes, links, "ADD", total, _scale_color(nodes, links, (0.2, 0.2, 1.0), scan[3], (y0, -600), "Scan lines"),
+                           (y0 + 1400, 200)).outputs["Vector"]
+        total = _vmath(nodes, links, "ADD", total, (0.01, 0.01, 0.01), (y0 + 1600, 200)).outputs["Vector"]
+        total = _vmath(nodes, links, "MULTIPLY", total, colour, (y0 + 1800, 200)).outputs["Vector"]
+        fade = _math(nodes, links, "POWER", _math(nodes, links, "MAXIMUM", _math(nodes, links, "ABSOLUTE", n_v, 0.0, (y0 + 400, -1100)), 1e-4,
+                                                   (y0 + 600, -1100)), 0.9, (y0 + 800, -1100))
+        self._additive(mat, nodes, links, out_node, _scale_color(nodes, links, total, fade, (y0 + 2000, 100), "Hologram"))
 
     def _build_snow_pile(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
         s_tile = _get_scalar_ci(mdata, "Snow_Diff_Tile", default=1.0) or 1.0
@@ -2443,6 +2703,10 @@ class MaterialBuilder:
         elif root in ("apl__master__mat", "apl__interactive__mat"):
             self._build_apl(mat, mdata, nodes, links, bsdf, out_node)
             mat["me3_material_family"] = "apl"
+        elif root in _FIRST_GAME_MASTERS:
+            family = _FIRST_GAME_MASTERS[root]
+            getattr(self, f"_build_{family}")(mat, mdata, nodes, links, bsdf, out_node)
+            mat["me3_material_family"] = family
         elif root in ("snow_pile_01_mm", "snow_pile_bg_01_mm"):
             self._build_snow_pile(mat, mdata, nodes, links, bsdf, out_node)
         else:

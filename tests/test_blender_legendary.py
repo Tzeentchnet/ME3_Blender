@@ -30,13 +30,13 @@ OUT_DIR = os.environ.get("ME3_TEST_OUT") or tempfile.gettempdir()
 CASES = {
     "ME1": dict(key="LE1", level="BIOA_NOR00", persistent_kind="Map", subs=("nor10_01_", "nor10_02_"),
                 design_kinds=("DSG", "PLC"), character="BIOG_HMM_ARM_MED_R", anims="BIOG_Asari_Hench_C",
-                cutscene=("BIOA_ICE20_03_CIN", ""), families=()),
+                cutscene=("BIOA_ICE20_03_CIN", ""), families=("holo_card",), model_families=("hmm_arm",)),
     "ME2": dict(key="LE2", level="BioP_Nor", persistent_kind="BioP", subs=("bioa_nor_110", "bioa_nor_120"),
                 design_kinds=("BioD",), character="BioH_Vixen_00", anims="BioH_Vixen_00",
-                cutscene=("BioD_ProCer_100RezRoom", "ProCer_Waking"), families=("opaque_mm", "apl")),
+                cutscene=("BioD_ProCer_100RezRoom", "ProCer_Waking"), families=("opaque_mm", "apl"), model_families=()),
     "ME3": dict(key="LE3", level="BioP_Cat002", persistent_kind="BioP", subs=("100intro", "200bridge"),
                 design_kinds=("BioD",), character="BioH_Liara_00", anims="BioH_Liara_00",
-                cutscene=("BioD_ProEar_440Escape", "InterpData_3"), families=()),
+                cutscene=("BioD_ProEar_440Escape", "InterpData_3"), families=(), model_families=()),
 }
 
 
@@ -171,6 +171,8 @@ def run_game(game: str, case: dict) -> None:
     assert arms and skinned
     arm = max(arms, key=lambda a: len(a.data.bones))
     assert len(arm.data.bones) > 40, len(arm.data.bones)
+    families = {s.material.get("me3_material_family") for o in skinned for s in o.material_slots if s.material}
+    assert all(f in families for f in case["model_families"]), (case["model_families"], families)
     bpy.context.view_layer.objects.active = arm
     before = len(bpy.data.actions)
     assert bpy.ops.import_scene.me3_animset(filepath=_cooked(game, case["anims"]), max_sequences=4) == {"FINISHED"}
