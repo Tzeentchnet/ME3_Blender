@@ -488,6 +488,29 @@ The family map applied the first game's graphs by master name in every game, and
 
 **Checked:** the bake check (`E:\tests\ME3_Blender_20261210_l5h\check_l5_bake.py`) on nine of the second game's packages: worst 99th-percentile error under 0.007 on the armour, geth, breathers, elevator console, cargo containers, geth drones and VI eyes, and 0.07 to 0.14 on the VI holograms, as in the first game (the check's sampling through the distortion). The 2012 game's Blender suite now asserts that its `Blank` instances and `Crate_SM_Mat` keep the generic graph; it, the Legendary Blender suite and the 192 unit tests pass on Blender 5.2.2. The dumps, the per-game scans and `cmp_games.py` (the comparison) are in `shaders\` there.
 
+### Authored material graphs from LegendaryExplorer (L5 d)
+
+LegendaryExplorer's Beta branch ships the authored expression graphs of the Legendary Edition's materials (format in [file formats](file-formats.md) 3.13). For the third game they recompile to the shipping shaders byte for byte. In 150 sampled level packages per game they cover all but a handful of materials. `me3_io/material_graph.py` reads them. `blender_import/material_graph_builder.py` (`GraphTranslator`) turns a material's graph into Blender nodes, with the instance chain's parameter values and static switches. It runs when an archive is installed. The add-on bundles all three in `material_graphs/`, repacked by `tools/convert_graph_archives.py` (README, *Authored material graphs*, with the attribution under *License*). In `auto` mode it takes every material with a graph except the shader-checked families. Those keep their builders: the third game's level masters, the `_FIRST_GAME_MASTERS` families in their `_MASTER_GAMES`, the tint masters, `Water_Cheap`, the smoke cards, and hair, faces and scalps.
+
+The translator follows the engine's conventions:
+
+- **Spaces.** UVs are flipped as in the hand-built graphs. The tangent frame is UE3's (binormal = −Blender's bitangent). World vectors are Blender's with y negated, in centimetres.
+- **Parameters.** Every parameter is an `ME3 Param` node, so cutscene keys reach it. `Time` comes from the shared `ME3 Time` driver group.
+- **Textures.** Normal maps are unpacked and their green flip undone. Cube maps become environment images.
+- **Outputs.** The Phong power becomes roughness through `sqrt(2/(p+2))`, as before. Masked and translucent materials clip or blend. Additive and modulate materials become transparent-plus-emission shaders.
+
+What has no Blender counterpart gives zero and is recorded on the material: per-light terms (`BioMaterialExpressionPhongSpec`, `BlinnSpec`, `AnisoSpec`) in `me3_graph_light_terms`, and scene reads (`SceneTexture`, `DestColor`) and custom HLSL in `me3_graph_unsupported`. `LightVector` is a light straight above, and `DepthBiasedAlpha` / `DepthBiasedBlend` drop the depth bias. A graph is refused, and the hand-built path taken, when the cooked master has a parameter the graph lacks (a 2012 copy that differs) or when its translation fails. `MATERIAL_GRAPH_VERSION` 21.
+
+**Vertex colours.** A mesh drawn without a colour stream reads white in the engine but black through Blender's Color Attribute node. Meshes without colours whose materials read them (`me3_uses_vertex_color`) now get an all-white `Color` layer (`vertex_data.ensure_default_vertex_colors`). This happens when the mesh is built, after a level's material overrides, and for foliage with its own material.
+
+**Checked:** `ab_bake.py` builds each material twice, once hand-built (`off`) and once translated (`all`), bakes the sockets feeding the BSDF on a plane and compares them. Where both builders model the same maths they agree to 0.000–0.003 mean error: the first game's masters, the third game's `Opaque_MM` and the second game's tint, armour, alien head and eye, hat and breather masters. The differences found were these:
+
+- **The second game's turian heads.** The hand builder left out the ×100 on the Phong power "in the second game". The second game's shader dump has it, like the other two games (`mul r0.y, r0.y, l(100)` before the `log`/`exp`), and so do LegendaryExplorer's `BioMaterialExpressionSpecPower` and its graph. The builder and its bake check are fixed.
+- **The second game's `Opaque_MM`.** It is a different graph from the third game's: it adds sparkle, detail-normal intensity, and a cube-map term blended by a Fresnel (`FresnelReflection_Blend`). The hand builder leaves out the cube term in both games, so `auto` now sends the second game's `Opaque_MM` to the translator and keeps the third game's on its builder.
+- **Expected differences.** The face, scalp and hair builders keep specular tint at 1 and use strand roughness. The tint-armour builder carries the specular mask in Specular IOR Level where the translator uses Specular Tint (the same F0). The VI eye and hologram are additive.
+
+The third game's Normandy bridge (`BioA_Nor_100Cabin`) was rendered both ways. Its volumetric spheres (`BioT_Volumetric.LAG_MM_FalloffSphere_1Sided`) glow much less with the graph. That matches the shader: opacity is `min(PixelDepth·0.0005/Distance, 1)·|N·V|^FalloffExponent·Opacity` and the emission is `Color.rgb·Color.a`. With the instance's values (alpha 0.2, exponent 10, opacity 0.2) the centre reaches about 0.016 orange, where the generic build gave a flat 0.2. A probe render of one sphere at 5 m measured alpha 0.08 at the centre, as computed. The scripts are in `E:\tests\ME3_Blender_20261211_graphs\`: `ab_bake.py`, `graph_import.py`, `render_views.py` and `coverage.py`. The Legendary Blender suite checks the routing when the archives are installed and the white vertex-colour fallback always. The unit tests read synthetic archives, plus the real ones when installed.
+
 What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3).
 
 ---
