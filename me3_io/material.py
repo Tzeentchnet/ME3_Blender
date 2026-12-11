@@ -835,6 +835,44 @@ def _apply_parameter_overrides(mat: MaterialData, overrides, declared: Optional[
             mat.scalars.setdefault(pname, float(val))
 
 
+def _is_generic_name(exp: ExportEntry) -> bool:
+    """An object named after its class (`BioMaterialInstanceConstant_12`): the first two games give
+    the material instances they create on an actor no name of their own."""
+    return exp.object_name.lower() == exp.class_name.lower()
+
+
+def material_display_name(pkg: ME3Package, exp: ExportEntry) -> str:
+    """The name to show for a material. Normally its object name; a generically named instance
+    (every BioMaterialInstanceConstant of the first two games, which sit on a pawn, door or other
+    actor) takes its Parent's name and the actor it belongs to, as in `HMM_ARM_MEDa_MAT_1a.BioPawn_1`.
+    The Parent's name comes from the reference itself, so it reads even when the Parent's package
+    is one the game loads at run time."""
+    if not _is_generic_name(exp):
+        return exp.object_name
+    parent = ""
+    try:
+        props, _ = parse_export_properties(pkg, exp)
+        uid = props.get("Parent", 0)
+        if isinstance(uid, int) and uid != 0:
+            entry = pkg.get_export(uid) if uid > 0 else pkg.get_import(uid)
+            parent = entry.object_name if entry is not None else ""
+    except Exception:
+        parent = ""
+    owner = ""
+    cur = exp.outer_index
+    guard = 0
+    while cur > 0 and guard < 16:
+        o = pkg.get_export(cur)
+        if o is None:
+            break
+        if not o.class_name.endswith("Component"):
+            owner = pkg.resolve_object_name(cur)
+            break
+        cur = o.outer_index
+        guard += 1
+    return ".".join(x for x in (parent or exp.object_name, owner) if x)
+
+
 def parse_material(
     pkg: ME3Package,
     exp: ExportEntry,

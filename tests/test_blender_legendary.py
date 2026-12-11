@@ -30,13 +30,13 @@ OUT_DIR = os.environ.get("ME3_TEST_OUT") or tempfile.gettempdir()
 CASES = {
     "ME1": dict(key="LE1", level="BIOA_NOR00", persistent_kind="Map", subs=("nor10_01_", "nor10_02_"),
                 design_kinds=("DSG", "PLC"), character="BIOG_HMM_ARM_MED_R", anims="BIOG_Asari_Hench_C",
-                cutscene=("BIOA_ICE20_03_CIN", "")),
+                cutscene=("BIOA_ICE20_03_CIN", ""), families=()),
     "ME2": dict(key="LE2", level="BioP_Nor", persistent_kind="BioP", subs=("bioa_nor_110", "bioa_nor_120"),
                 design_kinds=("BioD",), character="BioH_Vixen_00", anims="BioH_Vixen_00",
-                cutscene=("BioD_ProCer_100RezRoom", "ProCer_Waking")),
+                cutscene=("BioD_ProCer_100RezRoom", "ProCer_Waking"), families=("opaque_mm", "apl")),
     "ME3": dict(key="LE3", level="BioP_Cat002", persistent_kind="BioP", subs=("100intro", "200bridge"),
                 design_kinds=("BioD",), character="BioH_Liara_00", anims="BioH_Liara_00",
-                cutscene=("BioD_ProEar_440Escape", "InterpData_3")),
+                cutscene=("BioD_ProEar_440Escape", "InterpData_3"), families=()),
 }
 
 
@@ -108,6 +108,12 @@ def run_game(game: str, case: dict) -> None:
     assert lightmapped > 0, "no light-mapped object"
     print(f"[PASS] {game} level import: {ticked} -> {len(meshes)} meshes ({lightmapped} light-mapped), "
           f"{len(lights)} lights, {len(textured)}/{len(mats)} materials textured, {len(images)} packed images")
+
+    # Material instances the first two games create on actors have no name of their own: they show
+    # as their parent and actor. Masters translated from the shaders get their own graphs.
+    assert not any(m.name.startswith("BioMaterialInstanceConstant") for m in mats), "generic material name"
+    families = {m.get("me3_material_family") for m in mats}
+    assert all(f in families for f in case["families"]), (case["families"], families)
 
     # 4. A BC7 or BC5 texture (Legendary Edition formats) reads back with real pixels
     import numpy as np

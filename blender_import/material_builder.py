@@ -27,6 +27,7 @@ from ..me3_io.material import (
     mean_strand_highlight,
     opacity_mask_connected,
     is_smoke_card,
+    material_display_name,
     parse_material,
     tint_master_kind,
     generic_tint_param as _generic_tint_param,
@@ -54,7 +55,7 @@ _ALPHA_FORMATS = ("PF_DXT5", "PF_DXT3", "PF_A8R8G8B8")
 _ADDRESS_EXTENSION = {"TA_Wrap": "REPEAT", "TA_Clamp": "EXTEND", "TA_Mirror": "MIRROR"}
 # Bump when material graphs change: it is part of the reuse key of materials and meshes, so
 # a new import into an older .blend builds the new graphs instead of reusing the old ones.
-MATERIAL_GRAPH_VERSION = 11
+MATERIAL_GRAPH_VERSION = 12
 
 # Parameters a cutscene may key (emissive colours, tints, a glow's colour and opacity) are
 # built as Value / RGB nodes named PARAM_NODE_PREFIX + the parameter's name, holding the
@@ -1291,6 +1292,135 @@ class MaterialBuilder:
                 links.new(_power_to_roughness(nodes, links, power, (x + 1240, -1100)), bsdf.inputs["Roughness"])
         self._tnt_finish(mat, mdata, nodes, links, bsdf, out_node, base, "Normal_Map")
 
+    def _build_opaque_mm(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """Opaque_MM (BioT_LevelMaster: the second game's levels and the third game's Normandy), as
+        its pixel shaders do it for the static switches its instances use.
+
+        Diffuse D and Base_Normal are sampled at UV x Material_Tile. Albedo D.rgb, times Diffuse_Tint
+        (Diffuse_Tint_Switch), times 1 + f Fresnel_Color_Intensity (Fresnel_Switch), where
+        f = min(1, ((1 - N.V) Fresnel_Exponent_White) ^ Fresnel_Exponent_Black). Specular colour
+        Specular_Color_Intensity times D.r, or D.a (Specular_use_Diff_Alpha_Switch), raised to
+        Specular_Contrast_Black and capped at 100 (Specular_Contrast_Switch); Phong power
+        Specular_Power. Emission D.a Emissive_Color_Intensity (Emissive_use_Diff_Alpha_Switch).
+
+        Left out: the cube-map reflection the shaders add to the albedo (Cubemap_Switch: a cube
+        picked by Cubemap_Chooser, blended with a luminance cube by Fresnel), the detail normal
+        (Detail_Normal_Switch), and the subsurface, sparkle and bump-offset switches, which no
+        instance seen sets. Some permutations sample the normal map untiled; here it always tiles.
+        """
+        x = -1400
+        tile = _get_scalar_ci(mdata, "Material_Tile", default=1.0) or 1.0
+        uv = _add_uv_mapping(nodes, links, tile, tile, (x - 200, 300))
+        d_node = self._add_tex_node(nodes, links, _get_tex_ci(mdata, "Diffuse"), (x, 500), "Diffuse", uv_socket=uv)
+        base = alpha = red = None
+        if d_node is not None:
+            sep = nodes.new("ShaderNodeSeparateColor")
+            sep.location = (x + 280, 500)
+            links.new(d_node.outputs["Color"], sep.inputs["Color"])
+            base, red, alpha = d_node.outputs["Color"], sep.outputs["Red"], d_node.outputs["Alpha"]
+        if base is not None and _get_switch_ci(mdata, "Diffuse_Tint_Switch"):
+            base = _vmath(nodes, links, "MULTIPLY", base, self._tnt_vec(nodes, links, mdata, "Diffuse_Tint", (1.0, 0.0, 0.0), (x + 280, 760)),
+                          (x + 560, 600)).outputs["Vector"]
+
+        n_node = None
+        if _get_switch_ci(mdata, "Base_Normal_Switch", default=True):
+            n_node = self._add_tex_node(nodes, links, _get_tex_ci(mdata, "Base_Normal"), (x, -900), "Base_Normal", force_non_color=True, uv_socket=uv)
+        self._add_normal_chain(nodes, links, n_node, bsdf)
+
+        if base is not None and _get_switch_ci(mdata, "Fresnel_Switch"):
+            lw = nodes.new("ShaderNodeLayerWeight")  # Facing at blend 0.5: 1 - |N . V|
+            lw.location = (x + 280, 1000)
+            lw.inputs["Blend"].default_value = 0.5
+            if bsdf.inputs["Normal"].links:
+                links.new(bsdf.inputs["Normal"].links[0].from_socket, lw.inputs["Normal"])
+            f = _math(nodes, links, "MULTIPLY", lw.outputs["Facing"], self._tnt_scalar(nodes, mdata, "Fresnel_Exponent_White", 3.0, (x + 280, 860)), (x + 520, 1000))
+            f = _math(nodes, links, "POWER", _math(nodes, links, "MAXIMUM", f, 1e-4, (x + 720, 1000)),
+                      self._tnt_scalar(nodes, mdata, "Fresnel_Exponent_Black", 1.0, (x + 520, 860)), (x + 920, 1000))
+            f = _math(nodes, links, "MINIMUM", f, 1.0, (x + 1120, 1000))
+            gain = _scale_color(nodes, links, self._tnt_vec(nodes, links, mdata, "Fresnel_Color_Intensity", (1.0, 1.0, 1.0), (x + 920, 820)), f, (x + 1320, 900), "Fresnel")
+            gain = _vmath(nodes, links, "ADD", gain, (1.0, 1.0, 1.0), (x + 1520, 900)).outputs["Vector"]
+            base = _vmath(nodes, links, "MULTIPLY", base, gain, (x + 1720, 700)).outputs["Vector"]
+
+        mask = alpha if _get_switch_ci(mdata, "Specular_use_Diff_Alpha_Switch") else red
+        if mask is not None:
+            spec = _scale_color(nodes, links, self._tnt_vec(nodes, links, mdata, "Specular_Color_Intensity", (1.0, 1.0, 1.0), (x + 520, 100)),
+                                mask, (x + 760, 100), "Specular")
+            if _get_switch_ci(mdata, "Specular_Contrast_Switch"):
+                k = self._tnt_scalar(nodes, mdata, "Specular_Contrast_Black", 1.0, (x + 760, -60))
+                spec = _vmath(nodes, links, "MAXIMUM", spec, (1e-4, 1e-4, 1e-4), (x + 960, 100)).outputs["Vector"]
+                sep = nodes.new("ShaderNodeSeparateXYZ")
+                sep.location = (x + 1160, 100)
+                links.new(spec, sep.inputs["Vector"])
+                chans = [_math(nodes, links, "MINIMUM", _math(nodes, links, "POWER", sep.outputs[a], k, (x + 1360, 160 - 80 * i)), 100.0,
+                               (x + 1560, 160 - 80 * i)) for i, a in enumerate("XYZ")]
+                spec = _combine_xyz(nodes, links, chans, (x + 1760, 100))
+            links.new(spec, bsdf.inputs["Specular Tint"])
+        power = self._tnt_scalar(nodes, mdata, "Specular_Power", 25.0, (x + 760, -300))
+        links.new(_power_to_roughness(nodes, links, power, (x + 1000, -300)), bsdf.inputs["Roughness"])
+
+        if alpha is not None and _get_switch_ci(mdata, "Emissive_use_Diff_Alpha_Switch"):
+            glow = _scale_color(nodes, links, self._tnt_vec(nodes, links, mdata, "Emissive_Color_Intensity", (1.0, 1.0, 1.0), (x + 520, -600)),
+                                alpha, (x + 760, -600), "Emissive")
+            links.new(glow, bsdf.inputs["Emission Color"])
+            bsdf.inputs["Emission Strength"].default_value = 1.0
+
+        if base is not None:
+            links.new(base, bsdf.inputs["Base Color"])
+        self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, base, None)
+
+    def _build_apl(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """APL__MASTER__Mat and APL__Interactive__Mat (the first game's props, crates and consoles,
+        BIOG_APL_MASTER_MATERIAL), as their pixel shaders do it.
+
+        Diffuse D: albedo D.rgb. Specular S: specular colour S.rgb Specular. SpecularPower P: Phong
+        power P.r SpecularPower. OpacityMask M: cut out where M.r < 1/3. Emissive E: E.rgb colour
+        Emissive, where the colour is EmissiveColour, or on the interactive master
+        lerp(lerp(EmissiveColourOff, EmissiveColourOn, Toggle), emissivecolourencrypt, ToggleEncrypt).
+        Emissive defaults to 0: a prop glows only where its instance sets it.
+
+        Left out: the cube map (CubeMap cube(view) D.a, added to the albedo; CubeMap is 0 on most
+        instances) and the Damaged layer (a tiled detail normal and a darkening, off at Damaged 0).
+        """
+        x = -1400
+        _, d = self._tnt_tex(nodes, links, mdata, "Diffuse", (x, 500))
+        base = _combine_xyz(nodes, links, d[:3], (x + 520, 500)) if d is not None else None
+
+        _, sp = self._tnt_tex(nodes, links, mdata, "Specular", (x, 100))
+        if sp is not None:
+            spec = _scale_color(nodes, links, _combine_xyz(nodes, links, sp[:3], (x + 520, 100)),
+                                self._tnt_scalar(nodes, mdata, "Specular", 1.0, (x + 520, -40)), (x + 760, 100), "Specular")
+            links.new(spec, bsdf.inputs["Specular Tint"])
+        power = self._tnt_scalar(nodes, mdata, "SpecularPower", 15.0, (x + 520, -260))
+        _, pw = self._tnt_tex(nodes, links, mdata, "SpecularPower", (x, -200))
+        if pw is not None:
+            power = _math(nodes, links, "MULTIPLY", pw[0], power, (x + 760, -200))
+        links.new(_power_to_roughness(nodes, links, power, (x + 1000, -200)), bsdf.inputs["Roughness"])
+
+        if _get_vec_ci(mdata, "EmissiveColourOn") is not None or _get_vec_ci(mdata, "EmissiveColourOff") is not None:
+            col = _lerp_color(nodes, links, self._tnt_vec(nodes, links, mdata, "EmissiveColourOff", (1.0, 0.5, 0.0), (x + 520, -500)),
+                              self._tnt_vec(nodes, links, mdata, "EmissiveColourOn", (0.0, 1.0, 0.0), (x + 520, -640)),
+                              self._tnt_scalar(nodes, mdata, "Toggle", 0.0, (x + 520, -780)), (x + 760, -560), "Toggle")
+            col = _lerp_color(nodes, links, col, self._tnt_vec(nodes, links, mdata, "emissivecolourencrypt", (0.0, 1.0, 0.0), (x + 760, -780)),
+                              self._tnt_scalar(nodes, mdata, "ToggleEncrypt", 0.0, (x + 760, -920)), (x + 1000, -600), "ToggleEncrypt")
+        else:
+            col = self._tnt_vec(nodes, links, mdata, "EmissiveColour", (1.0, 1.0, 1.0), (x + 760, -600))
+        _, e = self._tnt_tex(nodes, links, mdata, "Emissive", (x, -700))
+        if e is not None:
+            glow = _scale_color(nodes, links, col, self._tnt_scalar(nodes, mdata, "Emissive", 0.0, (x + 1000, -800)), (x + 1240, -600), "Emissive")
+            glow = _vmath(nodes, links, "MULTIPLY", glow, _combine_xyz(nodes, links, e[:3], (x + 520, -1000)), (x + 1480, -700)).outputs["Vector"]
+            links.new(glow, bsdf.inputs["Emission Color"])
+            bsdf.inputs["Emission Strength"].default_value = 1.0
+
+        alpha = None
+        if mdata.blend_mode == "BLEND_Masked":
+            _, m = self._tnt_tex(nodes, links, mdata, "OpacityMask", (x, 900))
+            alpha = m[0] if m is not None else None
+        norm = self._add_tex_node(nodes, links, _get_tex_ci(mdata, "Normal"), (x, -1300), "Normal", force_non_color=True)
+        self._add_normal_chain(nodes, links, norm, bsdf)
+        if base is not None:
+            links.new(base, bsdf.inputs["Base Color"])
+        self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, base, alpha)
+
     def _build_snow_pile(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
         s_tile = _get_scalar_ci(mdata, "Snow_Diff_Tile", default=1.0) or 1.0
         n_tx = _get_scalar_ci(mdata, "Snow_Norm_TileX", default=1.0) or 1.0
@@ -2120,8 +2250,14 @@ class MaterialBuilder:
             return mat
         if overrides:
             mat["me3_morph_face"] = overrides.key
+        shown = material_display_name(pkg, exp)
+        if shown != exp.object_name:
+            mat.name = f"{shown}.{label}" if label else shown
+            mat["me3_object"] = pkg.get_full_object_path(exp.uindex)
 
         mat.use_backface_culling = not mdata.two_sided
+        if mdata.root_material:
+            mat["me3_master"] = mdata.root_material
         if mdata.unlit:
             mat["me3_unlit"] = True  # MLM_Unlit: no light reaches it, baked or not
 
@@ -2158,6 +2294,12 @@ class MaterialBuilder:
             {"clothes": self._build_tint_clothes, "armour": self._build_tint_armour, "vehicle": self._build_tint_vehicle}[kind](
                 mat, mdata, nodes, links, bsdf, out_node)
             mat["me3_material_family"] = f"tint_{kind}"
+        elif root == "opaque_mm":
+            self._build_opaque_mm(mat, mdata, nodes, links, bsdf, out_node)
+            mat["me3_material_family"] = "opaque_mm"
+        elif root in ("apl__master__mat", "apl__interactive__mat"):
+            self._build_apl(mat, mdata, nodes, links, bsdf, out_node)
+            mat["me3_material_family"] = "apl"
         elif root in ("snow_pile_01_mm", "snow_pile_bg_01_mm"):
             self._build_snow_pile(mat, mdata, nodes, links, bsdf, out_node)
         else:

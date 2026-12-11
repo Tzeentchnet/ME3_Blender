@@ -618,6 +618,14 @@ def run_blender_tests() -> None:
     print(f"[PASS] Baked lighting BioA_Nor_200: {len(vert_lit)} vertex + {len(tex_lit)} texture light-mapped, "
           f"{lm_variant_count} material variants, {len(baked_lights)} baked lights light-linked")
 
+    # The Normandy's Opaque_MM (shared with the second game): Material_Tile, Specular_Power and the
+    # specular colour as parameter nodes
+    opaque = [m for m in bpy.data.materials if m.get("me3_material_family") == "opaque_mm" and not m.get("me3_lightmap_base")]
+    assert opaque and all(m.get("me3_master") == "Opaque_MM" for m in opaque), [m.name for m in opaque]
+    assert all(_sub("blender_import.material_builder").find_param_node(m.node_tree, "Specular_Power") is not None for m in opaque)
+    assert any(m.node_tree.nodes["Principled BSDF"].inputs["Specular Tint"].is_linked for m in opaque)
+    print(f"[PASS] Opaque_MM: {len(opaque)} materials from the shader's graph")
+
     # 8. Save and reload the .blend: packed data serializes and no imported Action is dropped
     out_blend = os.path.join(OUT_DIR, "me3_test_scene.blend")
     os.makedirs(OUT_DIR, exist_ok=True)

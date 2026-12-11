@@ -252,6 +252,17 @@ Before this work the add-on read only the 2012 Mass Effect 3, and the roadmap li
 
 **Name (L12).** With three games read, the add-on is now called **Mass Explorer** (manifest name, sidebar tab, README). The extension id `io_scene_me3`, the operator names, the `ME3 …` node groups and the `me3_*` custom properties keep their names, so installs, scripts and saved `.blend` files (and the asset reuse keyed on `me3_key`) keep working.
 
+### Material names, shader caches and two masters (L4, L6, L5 in part)
+
+| Item | What was done |
+| --- | --- |
+| L4 Material names | Every `BioMaterialInstanceConstant` of the first two games is named after its class (968 of 968 sampled in 150 Mass Effect 1 level packages, 513 of 513 in Mass Effect 2). They sit on actors: pawns, `BioInert`, `BioUseable`, `BioDoor` and their skeletal components. Such a material now takes its `Parent`'s name and its actor: `HMM_ARM_MEDa_MAT_1a.BioPawn_1`, `Computer_Console_01_MatInst.BioUseable_12`. The `Parent`'s name comes from the reference itself, so a visor whose package the game loads at run time still reads `HMM_VSR_HVYa_MAT_1a.BioPawn_1`. The third game's per-actor `MaterialInstanceConstant_<n>` overrides are named the same way. The object path is kept in `me3_object`, and every material now records its master in `me3_master` |
+| L6 Shader caches | The Legendary Edition's `RefShaderCache-PC-D3D-SM5.upk` turned out to have the 2012 game's layout, with D3D11 bytecode that Windows' `D3DDisassemble` reads. Instances with static switches have shader maps of their own, keyed by their static parameter set. The differences are in [file formats](file-formats.md) 3.4. The tools (outside the repository, in `E:\tests\ME3_Blender_20261210_me12\shaders`) print a material's or instance's switches, uniform expressions and any of its shaders' disassembly, for all three games |
+| `Opaque_MM` | The second game's most used level master, and the third game's Normandy (the same master in both: same parameters, same compiled default). Translated from the point-light and base-pass shaders of the switch combinations its instances use: `Material_Tile`, the diffuse tint, the Fresnel brightening, specular from the diffuse's red or alpha with the contrast power, emission from the diffuse alpha. Before, the generic graph ignored the tiling, the specular power and the switches, and tinted nothing (the Normandy's red `NorSprGun01_Gun_MatInst01_red` was black). 66 materials in the second game's deck 2, 8 in the 2012 game's `BioA_Nor_200` |
+| `APL__MASTER__Mat`, `APL__Interactive__Mat` | The first game's most used masters (273 of 2,047 sampled instances; the second game uses them too). Specular colour and Phong power from their maps and scalars, the `OpacityMask` cut-out, and the emissive colour chain, which the generic graph didn't have: `Emissive` (default 0) switches a prop's glow off unless its instance sets it, and the interactive master picks its colour from `Toggle` / `ToggleEncrypt` |
+
+**Checked:** unit tests (184), the parser suites of both installs, both Blender suites with new checks (the Normandy's `Opaque_MM` graphs in the 2012 game; no generic names, and the new families in the second game's Normandy), and close-up renders before and after (`E:\tests\ME3_Blender_20261210_me12`). The graph formulas are simple products and were not bake-checked.
+
 What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3).
 
 ---
@@ -273,3 +284,4 @@ What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3)
 13. N8: the rotation header of Float96NoW animation tracks.
 14. Cinematics: depth of field and the sidebar's cutscene list.
 15. The armour tint masters (1.1).
+16. Mass Effect 1 and 2: material names (L4), the Legendary Edition's shader caches (L6), `Opaque_MM` and the APL masters (L5).

@@ -19,6 +19,7 @@ from me3_io.material import (
     is_smoke_card,
     is_water,
     master_parameter_names,
+    material_display_name,
     mean_strand_highlight,
     opacity_mask_connected,
     opacity_mask_source,
@@ -417,3 +418,32 @@ def test_bio_material_instance_is_an_instance():
     m = parse_material(pkg, pkg.get_export(inst))
     assert m.root_material == "NOR10_Console_MM"
     assert m.diffuse_tex.export.object_name == "NOR10_Console_Diff"
+
+
+def test_generic_instances_are_named_after_parent_and_actor():
+    """The first two games' BioMaterialInstanceConstants have no name of their own: they show as
+    their Parent's name and the actor that owns them, also when the Parent is an import that
+    can't be followed, and through a component in between."""
+    b = PccBuilder()
+    cls = {n: b.add_import("Engine", "Class", n) for n in (
+        "Material", "MaterialInstanceConstant", "BioMaterialInstanceConstant", "BioPawn", "SkeletalMeshComponent")}
+    net = struct.pack("<i", 0)
+    master = b.add_export(cls["Material"], "ARM_MASTER_MAT", data=net + Props(b).end())
+    named = b.add_export(cls["MaterialInstanceConstant"], "HMM_ARM_MEDa_MAT_1a", data=net + Props(b).object("Parent", master).end())
+    pawn = b.add_export(cls["BioPawn"], "BioPawn", data=net + Props(b).end(), number=2)
+    comp = b.add_export(cls["SkeletalMeshComponent"], "SkeletalMeshComponent", data=net + Props(b).end(), outer=pawn, number=8)
+    on_pawn = b.add_export(cls["BioMaterialInstanceConstant"], "BioMaterialInstanceConstant",
+                           data=net + Props(b).object("Parent", named).end(), outer=pawn, number=5)
+    visor = b.add_import("Engine", "MaterialInstanceConstant", "HMM_VSR_HVYa_MAT_1a")
+    on_comp = b.add_export(cls["BioMaterialInstanceConstant"], "BioMaterialInstanceConstant",
+                           data=net + Props(b).object("Parent", visor).end(), outer=comp, number=6)
+    orphan = b.add_export(cls["BioMaterialInstanceConstant"], "BioMaterialInstanceConstant", data=net + Props(b).end(), number=7)
+    pkg = ME3Package("Pawns.pcc", raw_bytes=b.build(version=684, licensee=168))
+
+    def show(uid):
+        return material_display_name(pkg, pkg.get_export(uid))
+
+    assert show(named) == "HMM_ARM_MEDa_MAT_1a"
+    assert show(on_pawn) == "HMM_ARM_MEDa_MAT_1a.BioPawn_1"
+    assert show(on_comp) == "HMM_VSR_HVYa_MAT_1a.BioPawn_1"
+    assert show(orphan) == "BioMaterialInstanceConstant"
