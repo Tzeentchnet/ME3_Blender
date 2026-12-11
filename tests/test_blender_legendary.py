@@ -402,6 +402,48 @@ def check_material_graphs() -> None:
     print("[PASS] Material graphs: the volumetric glow and the second game's Opaque_MM translated, the third game's Opaque_MM hand-built")
 
 
+def check_stage_cameras() -> None:
+    """Each game's cinematic stages get their cameras and performer marks with the stage rig,
+    in the excluded _Stages collection: the third game's from the stage's own camera list, the
+    first two games' from its BioStageType. Ticked in, the cameras aim at the marks."""
+    import math
+    import statistics
+
+    import mathutils
+
+    level_builder = _sub("blender_import.level_builder")
+    for game, package, n_cams in (("ME1", "BIOA_NOR10_06locker_DSG", 11), ("ME2", "BioD_Nor_141aJacob", 19),
+                                  ("ME3", "BioA_Cat002_050Shuttle", 6)):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        scene = bpy.context.scene
+        props = scene.me3_props
+        props.me3_root = LE_ROOT
+        props.game = game
+        assert bpy.ops.me3.scan_install() == {"FINISHED"}
+        assert bpy.ops.import_scene.me3_level(
+            filepath=_cooked(game, package), import_streaming_levels=False, import_materials=False,
+            import_lights=False, import_static_meshes=False,
+        ) == {"FINISHED"}
+        stage_col = bpy.data.collections[f"{package}_Stages"]
+        cams = [o for o in stage_col.objects if "me3_stage_camera" in o]
+        marks = [o for o in stage_col.objects if "me3_stage_mark" in o]
+        assert len(cams) == n_cams and marks, (game, len(cams), len(marks))
+        assert all(o.type == "CAMERA" and o.parent is not None and o.parent.type == "ARMATURE" for o in cams)
+        assert all(o.data.sensor_fit == "HORIZONTAL" and 5.0 < o.data.lens < 400.0 for o in cams)
+        # Excluded objects aren't evaluated: tick the collection in to read where they are
+        level_builder._find_layer_collection(bpy.context.view_layer.layer_collection, stage_col).exclude = False
+        bpy.context.view_layer.update()
+        aims = []
+        for c in cams:
+            fwd = c.matrix_world.to_3x3() @ mathutils.Vector((0.0, 0.0, -1.0))
+            aims.append(min(math.degrees(fwd.angle(m.matrix_world.translation + mathutils.Vector((0.0, 0.0, 0.8))
+                                                  - c.matrix_world.translation, math.pi))
+                            for m in marks if m.parent == c.parent))
+        assert statistics.median(aims) < 35.0, (game, aims)
+        print(f"[PASS] {game} stage cameras {package}: {len(cams)} cameras, {len(marks)} marks, "
+              f"aimed within {statistics.median(aims):.0f} deg (median) of a mark")
+
+
 def run_blender_tests() -> None:
     ext.register()
     for game, case in CASES.items():
@@ -410,6 +452,7 @@ def run_blender_tests() -> None:
     check_ambient_poses()
     check_me2_vignettes()
     check_material_graphs()
+    check_stage_cameras()
     # The original game's kind of error for the 2007 / 2010 releases is clear, not a crash
     game_mod = _sub("me3_io.game")
     try:

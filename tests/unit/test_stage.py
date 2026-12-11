@@ -1,0 +1,89 @@
+"""Cinematic stages: a BioStage's camera list (own or its archetype's) and its performer mark bones."""
+
+import struct
+
+import pytest
+
+from me3_io.package import ME3Package
+from me3_io.stage import StageCamera, is_mark_bone, stage_cameras
+from synth import PccBuilder, Props
+
+NET = struct.pack("<i", 0)
+
+
+def _camera(b, tag, number, fov, near, dof=None):
+    p = Props(b)
+    if dof is not None:
+        enable, focus, radius = dof
+        p.struct("tDOFData", "BioStageDOFData",
+                 Props(b).float("fFocusInnerRadius", radius).float("fFocusDistance", focus).bool("bEnable", enable).end())
+    p.buf += p._tag("nmCameraTag", "NameProperty", 8) + b.fname(tag, number)
+    return p.float("fFov", fov).float("fNearPlane", near).end()
+
+
+def _stage_package():
+    """A template stage with two cameras, one placed copy of it and one with its own list."""
+    b = PccBuilder()
+    cls = b.add_import("SFXGame", "Class", "BioStage")
+    cams = _camera(b, "cam2_1", 2, 35.0, 11.0, (True, 157.5, 120.0)) + _camera(b, "cam1_2", 3, 50.0, 48.0)
+    template = b.add_export(cls, "Default_Stage", NET + Props(b).array("m_aCameraList", 2, cams).end())
+    placed = b.add_export(cls, "BioStage", NET + Props(b).end(), archetype=template, number=105)
+    own = b.add_export(cls, "BioStage", NET + Props(b).array("m_aCameraList", 1, _camera(b, "cam3", 0, 70.0, 10.0, (False, 0.0, 0.0))).end(),
+                       archetype=template, number=106)
+    pkg = ME3Package("Stage.pcc", raw_bytes=b.build())
+    return pkg, pkg.get_export(placed), pkg.get_export(own)
+
+
+def test_stage_cameras_own_and_archetype():
+    pkg, placed, own = _stage_package()
+    # The placed stage keeps no list: its template's, tags with their FName numbers
+    cams = stage_cameras(pkg, placed)
+    assert [c.tag for c in cams] == ["cam2_1_1", "cam1_2_2"]
+    first = cams[0]
+    assert first.fov == pytest.approx(35.0) and first.near_plane == pytest.approx(11.0)
+    assert first.dof_enabled and first.focus_distance == pytest.approx(157.5) and first.focus_radius == pytest.approx(120.0)
+    # No tDOFData: no focus
+    assert not cams[1].dof_enabled and cams[1].focus_distance == 0.0 and cams[1].fov == pytest.approx(50.0)
+    # Its own list wins over the template's
+    assert stage_cameras(pkg, own) == [StageCamera("cam3", 70.0, 10.0, False, 0.0, 0.0)]
+
+
+def test_stage_type_cameras_with_custom_deltas():
+    """The first two games: the cameras of the stage's BioStageType, adjusted by its custom list."""
+    b = PccBuilder()
+    cls = {c: b.add_import("SFXGame", "Class", c) for c in ("BioStage", "BioStageType")}
+
+    def type_cam(tag, number, fov, near, focus):
+        p = Props(b).struct("tDOFData", "BioStageDOFData",
+                            Props(b).float("fFocusInnerRadius", 50.0).float("fFocusDistance", focus).bool("bEnable", True).end())
+        p.buf += p._tag("sCameraTag", "NameProperty", 8) + b.fname(tag, number)
+        return p.float("fFov", fov).float("fNearPlane", near).end()
+
+    st_type = b.add_export(cls["BioStageType"], "ST_norlm_r01_d", NET + Props(b).array(
+        "m_CameraList", 2, type_cam("cam1_2", 2, 25.0, 50.0, 200.0) + type_cam("cam2_1", 2, 35.0, 10.0, 150.0)).end())
+    custom = (Props(b).str("m_sCameraName", "CAM2_1_1").float("m_fCameraHeightDelta", -13.0).float("m_fCameraPitchDelta", 1.0)
+              .float("m_fCameraFOVDelta", 5.0).float("m_fCameraFocusDistanceDelta", -20.0).bool("m_bDisableHeightAdjust", True).end())
+    stage = b.add_export(cls["BioStage"], "BioStage", NET + Props(b).object("Type", st_type)
+                         .array("m_CameraCustomList", 1, custom).end())
+    pkg = ME3Package("Nor.pcc", raw_bytes=b.build())
+    plain, adjusted = stage_cameras(pkg, pkg.get_export(stage))
+    assert plain == StageCamera("cam1_2_1", 25.0, 50.0, True, 200.0, 50.0)
+    # Matched by name, case aside: FOV and focus adjusted, height / pitch kept as read
+    assert adjusted.tag == "cam2_1_1" and adjusted.fov == pytest.approx(40.0) and adjusted.focus_distance == pytest.approx(130.0)
+    assert adjusted.height_delta == pytest.approx(-13.0) and adjusted.pitch_delta == pytest.approx(1.0) and adjusted.no_height_adjust
+    # No Type and no list: no cameras
+    bare = ME3Package("Bare.pcc", raw_bytes=_bare())
+    assert stage_cameras(bare, bare.get_export(1)) == []
+
+
+def _bare():
+    b = PccBuilder()
+    b.add_export(b.add_import("SFXGame", "Class", "BioStage"), "BioStage", NET + Props(b).end())
+    return b.build()
+
+
+def test_mark_bones():
+    for name in ("Node1", "node11", "Node_2", "pup1", "Pup_3"):
+        assert is_mark_bone(name), name
+    for name in ("cam1_2_1", "dummy1", "Nodes", "StageBoundingPlane", "puppet", "ST_1P"):
+        assert not is_mark_bone(name), name

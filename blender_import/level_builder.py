@@ -95,6 +95,8 @@ class LevelImportStats:
     skipped_characters: int = 0
     stages_hidden: int = 0
     stages_skipped: int = 0
+    stage_cameras: int = 0  # cameras built on the stages' camera bones
+    stage_marks: int = 0  # performer marks (node* / pup* bones) on the stages
     ambient_posed: int = 0  # armatures looping an ambient idle
     missing_packages: List[str] = field(default_factory=list)
     issues: IssueLog = field(default_factory=IssueLog)
@@ -250,6 +252,34 @@ def order_skeletal_instances(instances: Sequence[SkeletalMeshInstance]) -> List[
     return ordered
 
 
+def _add_stage_marks(
+    arm_obj: bpy.types.Object,
+    s_inst: SkeletalMeshInstance,
+    package_name: str,
+    resolver: AssetResolver,
+    collection: bpy.types.Collection,
+    stats: LevelImportStats,
+) -> None:
+    """A stage rig's cameras and performer marks (see stage_builder)."""
+    from ..me3_io.stage import stage_cameras
+    from .stage_builder import build_stage_marks
+
+    what = f"{package_name}.{s_inst.name}"
+    try:
+        pkg = resolver.get_package(package_name)
+        actor = pkg.get_export(s_inst.actor_uid) if pkg is not None else None
+        if actor is None:
+            return
+        cams, marks, missing = build_stage_marks(arm_obj, stage_cameras(pkg, actor, resolver), collection)
+    except Exception as ex:
+        note_issue(resolver, "stage cameras", what, ex)
+        return
+    stats.stage_cameras += cams
+    stats.stage_marks += marks
+    for tag in missing:
+        note_issue(resolver, "stage cameras", what, LookupError(f"no bone for camera {tag}"))
+
+
 def _import_single_level_data(
     lvl: LevelData,
     target_col: bpy.types.Collection,
@@ -391,6 +421,8 @@ def _import_single_level_data(
                         to_pose.append((arm_obj, s_inst))
                 if s_inst.component_uid:
                     comp_armatures[s_inst.component_uid] = arm_obj
+                if s_inst.stage and target_arm is None and s_inst.actor_uid:
+                    _add_stage_marks(arm_obj, s_inst, lvl.package_name, mesh_builder.resolver, dest_col, stats)
                 _apply_material_overrides(mesh_obj, s_inst.material_overrides, mat_builder)
                 if links is not None:
                     links.add_receiver(mesh_obj, s_inst.lighting_channels)
@@ -633,7 +665,7 @@ def import_level_package(
         f"({stats.unique_static_meshes} unique, {stats.lightmapped_instances} light-mapped), "
         f"{stats.skeletal_instances} skeletal, {stats.terrains} terrain(s), {stats.foliage_instances} foliage instances in {stats.foliage_objects} object(s), {stats.lights} lights ({stats.lights_hidden} hidden, {stats.lights_linked} light-linked), "
         f"{stats.volumetrics_hidden} volumetric hidden, "
-        f"{stats.stages_hidden} stages hidden, {stats.stages_skipped} stages skipped, {stats.ambient_posed} ambient poses, "
+        f"{stats.stages_hidden} stages hidden, {stats.stages_skipped} stages skipped ({stats.stage_cameras} stage cameras, {stats.stage_marks} marks), {stats.ambient_posed} ambient poses, "
         f"{stats.skipped_characters} characters skipped in {time.perf_counter() - t0:.1f}s"
     )
     for tname, kept in stats.foliage_thinned:

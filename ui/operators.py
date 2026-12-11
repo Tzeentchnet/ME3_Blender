@@ -213,13 +213,14 @@ AMBIENT_POSES_DESC = (
     "into the map. Also closes shuttle doors and settles other skeletal props that have a default pose"
 )
 CINEMATIC_STAGES_DESC = (
-    "Cinematic BioStage rigs (the armatures cutscenes play on) and anything attached to them"
+    "Cinematic BioStage rigs (the armatures conversations and cutscenes play on), anything attached to "
+    "them, and each stage's cameras and performer marks"
 )
 CINEMATIC_STAGES_ITEMS = (
-    ("IMPORT", "Import", "Import BioStage rigs with the rest of the level"),
-    ("HIDE", "Hide", "Put BioStage rigs in an excluded <level>_Stages collection: out of the viewport and "
-     "renders until you tick it in the outliner"),
-    ("SKIP", "Skip", "Leave BioStage rigs out of the import"),
+    ("IMPORT", "Import", "Import BioStage rigs, their cameras and marks with the rest of the level"),
+    ("HIDE", "Hide", "Put BioStage rigs, their cameras and marks in an excluded <level>_Stages collection: out "
+     "of the viewport and renders until you tick it in the outliner"),
+    ("SKIP", "Skip", "Leave BioStage rigs, their cameras and marks out of the import"),
 )
 
 TEX_SIZE_ITEMS = (
@@ -313,6 +314,8 @@ def _import_level(op: bpy.types.Operator, name_or_path: str, resolver: AssetReso
         msg += f", {stats.skipped_characters} characters skipped"
     if stats.stages_hidden or stats.stages_skipped:
         msg += f", {stats.stages_hidden + stats.stages_skipped} cinematic stages {'hidden' if stats.stages_hidden else 'skipped'}"
+    if stats.stage_cameras:
+        msg += f", {stats.stage_cameras} stage cameras"
     if stats.missing_packages:
         msg += f", {len(stats.missing_packages)} sub-level(s) not found"
     _report_result(op, msg, stats.issues)

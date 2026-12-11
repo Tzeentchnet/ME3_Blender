@@ -601,13 +601,19 @@ def run_blender_tests() -> None:
     assert level_builder._find_layer_collection(bpy.context.view_layer.layer_collection, stage_col).exclude
     assert any(o.type == "ARMATURE" and o.name.startswith("BioStage_104") for o in stage_col.objects), [o.name for o in stage_col.objects]
     assert not any(o.name.startswith("BioStage") for o in bpy.data.collections["BioA_Cat002_050Shuttle"].objects)
+    # ...with its cameras on its camera bones and its performer marks, children of the rig
+    stage_cams = [o for o in stage_col.objects if "me3_stage_camera" in o]
+    stage_marks = [o for o in stage_col.objects if "me3_stage_mark" in o]
+    assert stats.stage_cameras == len(stage_cams) >= 6 and stats.stage_marks == len(stage_marks) >= 11, (stats.stage_cameras, stats.stage_marks)
+    assert all(o.type == "CAMERA" and o.parent.type == "ARMATURE" for o in stage_cams)
     skip_stage = import_level_package("BioA_Cat002_050Shuttle", resolver, options=LevelImportOptions(
         import_streaming_levels=False, import_materials=False, import_lights=False, import_static_meshes=False,
         cinematic_stages="SKIP"))
     assert skip_stage.stages_skipped >= 1 and skip_stage.stages_hidden == 0, skip_stage
     shuttle_only = bpy.data.collections["BioA_Cat002_050Shuttle.001"]
     assert not any(o.name.startswith("BioStage") for o in shuttle_only.all_objects)
-    print(f"[PASS] Cinematic Stages: {stats.stages_hidden} hidden in {stage_col.name}, {skip_stage.stages_skipped} skipped")
+    assert skip_stage.stage_cameras == 0 and not any("me3_stage_camera" in o for o in shuttle_only.all_objects)
+    print(f"[PASS] Cinematic Stages: {stats.stages_hidden} hidden in {stage_col.name} with {stats.stage_cameras} cameras and {stats.stage_marks} marks, {skip_stage.stages_skipped} skipped")
     print(f"[PASS] Level assembly BioP_Cat002 (5 streaming): sublevels={stats.sublevels_loaded}, static={stats.static_instances} ({stats.unique_static_meshes} unique), skel={stats.skeletal_instances}, lights={stats.lights}")
 
     # 7a. Override vertex colours (5 instances in BioA_MPNov_000_BG) keep the shared mesh
