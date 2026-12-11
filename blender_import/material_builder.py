@@ -51,7 +51,9 @@ _TRANSMISSION_SCALAR_NAMES = ("TMis_Scalar", "HED_TMis_Scalar")
 # flicker and switch lights.
 _EMISSIVE_SCALE_NAMES = ("Flicker_Club", "LightOpac", "Emiss_Intensity")
 # The first game's masters translated from its shaders, three of them (cargo containers, hats, cap
-# badges) shared with the second (lower-case master name -> family, whose builder is MaterialBuilder._build_<family>).
+# badges) shared with the second, and the krogan, turian and salarian head and eye masters of all
+# three games (lower-case master name -> family, whose builder is MaterialBuilder._build_<family>).
+# Where a game compiles a master to another shader, its builder branches on self._game.
 _FIRST_GAME_MASTERS = {
     "hmm_arm_master_mat": "hmm_arm",
     "blank": "holo_card",
@@ -84,25 +86,13 @@ _FIRST_GAME_MASTERS = {
     "sal_hed_pro_master_mat": "sal_head",
     "sal_hed_eye_master_mat": "sal_eye",
 }
-# Families whose master name is shared by a game that compiles it to another shader: the games
-# (GameProfile.number) whose shader was translated. The alien head and eye masters are in all
-# three games; the second game's eyes are the first's, and its turian and salarian heads differ
-# only as the builders note. The others still take the generic graph.
-_MASTER_GAMES = {
-    "kro_head": (1,),
-    "kro_eye": (1, 2),
-    "tur_head": (1, 2),
-    "tur_eye": (1, 2),
-    "sal_head": (1, 2),
-    "sal_eye": (1, 2),
-}
 _EMISSIVE_VEC_NAMES = ("Emissive_color", "Emis_Color", "Emissive", "QRN_ARM_ALL_Emis_Colour_Vector")
 _ALPHA_FORMATS = ("PF_DXT5", "PF_DXT3", "PF_A8R8G8B8")
 # Texture2D AddressX / AddressY -> Image Texture extension
 _ADDRESS_EXTENSION = {"TA_Wrap": "REPEAT", "TA_Clamp": "EXTEND", "TA_Mirror": "MIRROR"}
 # Bump when material graphs change: it is part of the reuse key of materials and meshes, so
 # a new import into an older .blend builds the new graphs instead of reusing the old ones.
-MATERIAL_GRAPH_VERSION = 17
+MATERIAL_GRAPH_VERSION = 18
 
 # Parameters a cutscene may key (emissive colours, tints, a glow's colour and opacity) are
 # built as Value / RGB nodes named PARAM_NODE_PREFIX + the parameter's name, holding the
@@ -389,14 +379,21 @@ def _game_uv(nodes, links, uv, scale=(1.0, 1.0), offset=(0.0, 0.0), loc=(0, 0)):
     return node.outputs["Vector"]
 
 
-def _lerp_color(nodes, links, a, b, fac, loc, label: str = ""):
-    """lerp(a, b, fac), as the shaders' lrp (a colour Mix)."""
+def _lerp_color(nodes, links, a, b, fac, loc, label: str = "", clamp: bool = True):
+    """lerp(a, b, fac), as the shaders' lrp (a colour Mix). The shaders don't clamp fac; the Mix
+    node does unless clamp is off, which a factor scaled by a parameter may need."""
     mix = _make_mix_rgba(nodes, "MIX", 0.0, loc)
     mix.label = label
+    mix.clamp_factor = clamp
     _feed(links, fac, mix.inputs["Factor"])
     _feed(links, a, _mix_rgba_socket(mix, "A"))
     _feed(links, b, _mix_rgba_socket(mix, "B"))
     return _mix_rgba_socket(mix, "Result", is_output=True)
+
+
+def _lerp_free(nodes, links, a, b, fac, loc, label: str = ""):
+    """_lerp_color without the factor's clamp, as the shaders lerp."""
+    return _lerp_color(nodes, links, a, b, fac, loc, label, clamp=False)
 
 
 def _scale_color(nodes, links, col, fac, loc, label: str = ""):
@@ -2461,16 +2458,19 @@ class MaterialBuilder:
 
     # -- the alien head and eye masters (KRO_ / TUR_ / SAL_HED_PRO_MASTER_MAT, _HED_EYE_MASTER_MAT) --
 
-    def _addn_normal(self, nodes, links, mdata: MaterialData, norm_name: str, addn_name: str, m, bsdf, loc):
+    def _addn_normal(self, nodes, links, mdata: MaterialData, norm_name: str, addn_name: str, m, bsdf, loc, shade: bool = True):
         """The alien heads' normal: the normal map N plus the Addn layer's detail normal A where the
         mask m is set, normalize(N + m (2 A.xy - 1, 0)); here N + m (A.xy - 0.5) in colour space (the
-        Normal Map node normalizes), A's green negated when the import flips N's and not A's."""
+        Normal Map node normalizes), A's green negated when the import flips N's and not A's.
+        With shade off, the BSDF takes N alone (the shader lights with it) and N + m A, returned,
+        feeds only the facing term; otherwise it is the BSDF's normal. Returns None without A."""
         nref, aref = _get_tex_ci(mdata, norm_name), _get_tex_ci(mdata, addn_name)
         norm = self._add_tex_node(nodes, links, nref, loc, norm_name, force_non_color=True)
         addn = self._add_tex_node(nodes, links, aref, (loc[0], loc[1] - 300), addn_name, force_non_color=True)
-        if norm is None or addn is None or m is None:
+        if norm is None or addn is None or m is None or not shade:
             self._add_normal_chain(nodes, links, norm, bsdf)
-            return
+            if norm is None or addn is None or m is None:
+                return None
         x, y = loc
         sign = 1.0 if self._green_flipped(aref) == self._green_flipped(nref) else -1.0
         off = _vmath(nodes, links, "SUBTRACT", addn.outputs["Color"], (0.5, 0.5, 0.5), (x + 300, y - 300)).outputs["Vector"]
@@ -2479,35 +2479,41 @@ class MaterialBuilder:
         nmap = nodes.new("ShaderNodeNormalMap")
         nmap.location = (x + 1040, y)
         links.new(_vmath(nodes, links, "ADD", norm.outputs["Color"], off, (x + 860, y - 100)).outputs["Vector"], nmap.inputs["Color"])
-        links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+        if shade:
+            links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+        else:
+            nmap.label = "Addn normal (facing term only)"
+        return nmap.outputs["Normal"]
 
     def _addn_alpha(self, nodes, links, mdata: MaterialData, addn_name: str, loc):
         """The Addn layer's mask, its texture's alpha (or None)."""
         node = self._add_tex_node(nodes, links, _get_tex_ci(mdata, addn_name), loc, f"{addn_name} (alpha)", force_non_color=True)
         return node.outputs["Alpha"] if node is not None else None
 
-    def _facing_dot(self, nodes, links, bsdf, power: float, loc):
-        """sat(N . V)^power with N the shading normal (the heads' facing term)."""
+    def _facing_dot(self, nodes, links, bsdf, power: float, loc, normal=None):
+        """sat(N . V)^power with N the given normal, else the shading normal (the heads' facing term)."""
         x, y = loc
         geo = nodes.new("ShaderNodeNewGeometry")
         geo.location = (x, y)
-        n_v = _vmath(nodes, links, "DOT_PRODUCT", self._normal_source(nodes, bsdf), geo.outputs["Incoming"], (x + 200, y)).outputs["Value"]
+        n = normal if normal is not None else self._normal_source(nodes, bsdf)
+        n_v = _vmath(nodes, links, "DOT_PRODUCT", n, geo.outputs["Incoming"], (x + 200, y)).outputs["Value"]
         n_v = _math(nodes, links, "MAXIMUM", _math(nodes, links, "MINIMUM", n_v, 1.0, (x + 380, y)), 1e-4, (x + 540, y))
         return _math(nodes, links, "POWER", n_v, power, (x + 700, y))
 
     def _build_kro_head(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
-        """KRO_HED_PRO_MASTER_MAT (the first game's krogan heads), as its pixel shader does it.
+        """KRO_HED_PRO_MASTER_MAT (the krogan heads of all three games), as its pixel shaders do it.
 
         Mask M, Addn A, Tint T, Diff D, Tnt2 U; m = min(M.rgb . KRO_HED_Mask_Vector, 1), the Addn
         layer's weight a = m A.a KRO_HED_Addn_Colour_Scalar, D2 = min(2.75 D.rgb, 1). Albedo
         D.rgb lerp(SkinTone, 1, T.r) lerp(1, KRO_HED_Helmet_Tint, T.r), lerped in turn towards
         D2 Face_Grad_Vector by U.g Face_Grad_Scalar, D2 Shell_Grad_Vector by U.r Shell_Grad_Scalar,
         D2 Lips_Grad_Vector by U.b Lips_Grad_Scalar, Addn_Colour_Vector by a, and
-        min(1.85 D.a, 1) Teeth_Vector by T.b. Specular colour lerp(T.g Spec_Add Spec_Scalar
+        min(1.85 D.r, 1) Teeth_Vector by T.b. Specular colour lerp(T.g Spec_Add Spec_Scalar
         (a + 1.4 D.a (1 - m)), 1.4 D.a T.rgb, Wrex_Spec_Scalar) plus the shell's facing highlight
         (1 - Wrex_Spec_Scalar) sat(N . V)^5 min(Addn_Colour_Scalar A.a + T.r, 1) Shell_Spec_Add;
-        Phong power 100 T.a SPwr_Scalar. Normal: see _addn_normal. Left out: the wrap lighting
-        (SkinLightScattering) and the transmission term (Tmis_Scalar D.r).
+        Phong power 100 T.a SPwr_Scalar. Normal: see _addn_normal; the second and third games
+        light with the normal map alone and use N + m A only in the facing term. Left out: the
+        wrap lighting (SkinLightScattering) and the transmission term (Tmis_Scalar D.r).
         """
         x = -2200
         _, mk = self._tnt_tex(nodes, links, mdata, "KRO_HED_Mask", (x, 1400))
@@ -2525,13 +2531,13 @@ class MaterialBuilder:
         addn_s = self._tnt_scalar(nodes, mdata, "KRO_HED_Addn_Colour_Scalar", 1.0, (x + 300, -400))
         a_s = _math(nodes, links, "MULTIPLY", a_alpha, addn_s, (x + 520, -300)) if a_alpha is not None else 0.0
         a = _math(nodes, links, "MULTIPLY", m, a_s, (x + 700, -300)) if m is not None else 0.0
-        self._addn_normal(nodes, links, mdata, "KRO_HED_Norm", "KRO_HED_Addn", m, bsdf, (x, -1500))
+        facing_n = self._addn_normal(nodes, links, mdata, "KRO_HED_Norm", "KRO_HED_Addn", m, bsdf, (x, -1500), shade=self._game == 1)
 
         xb = x + 700
         drgb = _combine_xyz(nodes, links, d[:3], (x + 520, 600))
-        skin = _lerp_color(nodes, links, self._tnt_vec(nodes, links, mdata, "SkinTone", (0.339, 0.33, 0.092), (xb, 800)), (1.0, 1.0, 1.0, 1.0),
+        skin = _lerp_free(nodes, links, self._tnt_vec(nodes, links, mdata, "SkinTone", (0.339, 0.33, 0.092), (xb, 800)), (1.0, 1.0, 1.0, 1.0),
                            t[0], (xb + 240, 800), "Skin")
-        helmet = _lerp_color(nodes, links, (1.0, 1.0, 1.0, 1.0), self._tnt_vec(nodes, links, mdata, "KRO_HED_Helmet_Tint", (0.208, 0.051, 0.759), (xb, 600)),
+        helmet = _lerp_free(nodes, links, (1.0, 1.0, 1.0, 1.0), self._tnt_vec(nodes, links, mdata, "KRO_HED_Helmet_Tint", (0.208, 0.051, 0.759), (xb, 600)),
                              t[0], (xb + 240, 600), "Helmet")
         base = _vmath(nodes, links, "MULTIPLY", _vmath(nodes, links, "MULTIPLY", skin, helmet, (xb + 480, 700)).outputs["Vector"], drgb,
                       (xb + 660, 700)).outputs["Vector"]
@@ -2545,14 +2551,14 @@ class MaterialBuilder:
                              (xl + 200, y)).outputs["Vector"]
                 f = _math(nodes, links, "MULTIPLY", u[chan], self._tnt_scalar(nodes, mdata, f"KRO_HED_{name}_Grad_Scalar", sdef, (xl, y - 200)),
                           (xl + 200, y - 160))
-                base = _lerp_color(nodes, links, base, col, f, (xl + 420, y), f"{name} gradient")
+                base = _lerp_free(nodes, links, base, col, f, (xl + 420, y), f"{name} gradient")
                 xl += 640
-        base = _lerp_color(nodes, links, base, self._tnt_vec(nodes, links, mdata, "KRO_HED_Addn_Colour_Vector", (0.014, 0.011, 0.007), (xl, 200)),
+        base = _lerp_free(nodes, links, base, self._tnt_vec(nodes, links, mdata, "KRO_HED_Addn_Colour_Vector", (0.014, 0.011, 0.007), (xl, 200)),
                            a, (xl + 240, 300), "Addn")
         teeth = _scale_color(nodes, links, self._tnt_vec(nodes, links, mdata, "KRO_HED_Teeth_Vector", (0.782, 0.782, 0.708), (xl + 240, 0)),
-                             _math(nodes, links, "MINIMUM", _math(nodes, links, "MULTIPLY", d[3], 1.85, (xl, -200)), 1.0, (xl + 180, -200)),
+                             _math(nodes, links, "MINIMUM", _math(nodes, links, "MULTIPLY", d[0], 1.85, (xl, -200)), 1.0, (xl + 180, -200)),
                              (xl + 480, 0))
-        base = _lerp_color(nodes, links, base, teeth, t[2], (xl + 700, 300), "Teeth")
+        base = _lerp_free(nodes, links, base, teeth, t[2], (xl + 700, 300), "Teeth")
 
         # specular colour and power
         ys = -700
@@ -2563,11 +2569,11 @@ class MaterialBuilder:
                                                      (x + 1060, ys - 300)), (x + 1240, ys))
         rest = _scale_color(nodes, links, self._tnt_vec(nodes, links, mdata, "KRO_HED_Spec_Add", (0.899, 0.899, 0.523), (x + 1240, ys - 150)), k, (x + 1460, ys))
         wrex = self._tnt_scalar(nodes, mdata, "Wrex_Spec_Scalar", 0.0, (x + 1460, ys - 300))
-        spec = _lerp_color(nodes, links, rest, _scale_color(nodes, links, _combine_xyz(nodes, links, t[:3], (x + 1240, ys - 450)), d14, (x + 1460, ys - 450)),
+        spec = _lerp_free(nodes, links, rest, _scale_color(nodes, links, _combine_xyz(nodes, links, t[:3], (x + 1240, ys - 450)), d14, (x + 1460, ys - 450)),
                            wrex, (x + 1700, ys), "Wrex")
         shell = _math(nodes, links, "MINIMUM", _math(nodes, links, "ADD", a_s, t[0], (x + 1460, ys - 600)), 1.0, (x + 1640, ys - 600))
         shell = _math(nodes, links, "MULTIPLY", shell, _math(nodes, links, "SUBTRACT", 1.0, wrex, (x + 1640, ys - 750)), (x + 1820, ys - 600))
-        shell = _math(nodes, links, "MULTIPLY", shell, self._facing_dot(nodes, links, bsdf, 5.0, (x + 900, ys - 900)), (x + 2000, ys - 600))
+        shell = _math(nodes, links, "MULTIPLY", shell, self._facing_dot(nodes, links, bsdf, 5.0, (x + 900, ys - 900), facing_n), (x + 2000, ys - 600))
         shell = _scale_color(nodes, links, self._tnt_vec(nodes, links, mdata, "KRO_HED_Shell_Spec_Add", (0.014, 0.013, 0.007), (x + 2000, ys - 750)),
                              shell, (x + 2200, ys - 600), "Facing")
         spec = _vmath(nodes, links, "ADD", spec, shell, (x + 2400, ys)).outputs["Vector"]
@@ -2578,7 +2584,7 @@ class MaterialBuilder:
         self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, base, None)
 
     def _build_tur_head(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
-        """TUR_HED_PRO_MASTER_MAT (the turian heads of the first two games), as its pixel shaders do it.
+        """TUR_HED_PRO_MASTER_MAT (the turian heads of all three games), as its pixel shaders do it.
 
         Tint T, Mask K, Tatt P, Diff D, Addn A. The tattoo weight w = (K.rgb . Tatt_01_Vector +
         Tatt_01_Scalar K.a)(P.rgb . Tatt_01) + (K.rgb . Tatt_02_Vector + Tatt_02_Scalar K.a)(P.rgb .
@@ -2587,7 +2593,7 @@ class MaterialBuilder:
         + T.r SkinTone, lerped towards min(2.5 D.b, 1) Diff_02_Colour by T.a Diffuse02_Scalar,
         Addn_Colour by a, and min(4 D.b, 1) Tatt_Colour by min(w, 1). Specular colour
         lerp(lerp(D.a Spec_Colour, Addn_Spec_Colour, a), Tatt_Spec_Colour, w); Phong power
-        lerp(Spwr_Bone_Scalar, Spwr_Skin_Scalar, T.r), times 100 in the first game. Clipped where
+        lerp(Spwr_Bone_Scalar, Spwr_Skin_Scalar, T.r), times 100 but in the second game. Clipped where
         1 - T.g (1 - Mask) is under the clip value. Left out: the wrap lighting and the
         transmission term (Tmis_Multiplier D.g).
         """
@@ -2634,25 +2640,24 @@ class MaterialBuilder:
         xl = xb + 1500
         d02 = _scale_color(nodes, links, self._tnt_vec(nodes, links, mdata, "TUR_HED_Diff_02_Colour", (0.767, 0.021, 0.548), (xl, 200)),
                            _math(nodes, links, "MINIMUM", _math(nodes, links, "MULTIPLY", d[2], 2.5, (xl - 200, 50)), 1.0, (xl, 50)), (xl + 220, 200))
-        base = _lerp_color(nodes, links, base, d02, _math(nodes, links, "MULTIPLY", t[3], self._tnt_scalar(nodes, mdata, "TUR_HED_Diffuse02_Scalar", 1.0, (xl, -100)),
+        base = _lerp_free(nodes, links, base, d02, _math(nodes, links, "MULTIPLY", t[3], self._tnt_scalar(nodes, mdata, "TUR_HED_Diffuse02_Scalar", 1.0, (xl, -100)),
                                                           (xl + 220, -50)), (xl + 440, 300), "Diffuse 02")
-        base = _lerp_color(nodes, links, base, self._tnt_vec(nodes, links, mdata, "TUR_HED_Addn_Colour", (0.0, 0.0, 0.0), (xl + 440, 100)), a, (xl + 660, 300), "Addn")
+        base = _lerp_free(nodes, links, base, self._tnt_vec(nodes, links, mdata, "TUR_HED_Addn_Colour", (0.0, 0.0, 0.0), (xl + 440, 100)), a, (xl + 660, 300), "Addn")
         tatt = _scale_color(nodes, links, self._tnt_vec(nodes, links, mdata, "TUR_HED_Tatt_Colour", (0.883, 0.782, 0.957), (xl + 660, 100)),
                             _math(nodes, links, "MINIMUM", _math(nodes, links, "MULTIPLY", d[2], 4.0, (xl + 460, -50)), 1.0, (xl + 660, -50)), (xl + 880, 100))
-        base = _lerp_color(nodes, links, base, tatt, _math(nodes, links, "MINIMUM", w, 1.0, (xl + 880, -100)), (xl + 1100, 300), "Tattoo")
+        base = _lerp_free(nodes, links, base, tatt, _math(nodes, links, "MINIMUM", w, 1.0, (xl + 880, -100)), (xl + 1100, 300), "Tattoo")
 
         ys = -700
         spec = _scale_color(nodes, links, self._tnt_vec(nodes, links, mdata, "TUR_HED_Spec_Colour", (1.0, 1.0, 1.0), (x + 520, ys)), d[3], (x + 760, ys))
-        spec = _lerp_color(nodes, links, spec, self._tnt_vec(nodes, links, mdata, "TUR_HED_Addn_Spec_Colour", (0.0, 0.0, 0.0), (x + 760, ys - 150)), a,
+        spec = _lerp_free(nodes, links, spec, self._tnt_vec(nodes, links, mdata, "TUR_HED_Addn_Spec_Colour", (0.0, 0.0, 0.0), (x + 760, ys - 150)), a,
                            (x + 1000, ys), "Addn")
-        spec = _lerp_color(nodes, links, spec, self._tnt_vec(nodes, links, mdata, "TUR_HED_Tatt_Spec_Colour", (0.01, 0.01, 0.01), (x + 1000, ys - 150)), w,
+        spec = _lerp_free(nodes, links, spec, self._tnt_vec(nodes, links, mdata, "TUR_HED_Tatt_Spec_Colour", (0.01, 0.01, 0.01), (x + 1000, ys - 150)), w,
                            (x + 1240, ys), "Tattoo")
-        spec.node.clamp_factor = False  # w is not clamped here
         bone_p = self._tnt_scalar(nodes, mdata, "TUR_HED_Spwr_Bone_Scalar", 0.3, (x + 520, ys - 520))
         skin_p = self._tnt_scalar(nodes, mdata, "TUR_HED_Spwr_Skin_Scalar", 0.15, (x + 520, ys - 400))
         power = _math(nodes, links, "ADD", bone_p, _math(nodes, links, "MULTIPLY", t[0], _math(nodes, links, "SUBTRACT", skin_p, bone_p, (x + 700, ys - 400)),
                                                          (x + 880, ys - 400)), (x + 1060, ys - 500))
-        if self._game == 1:
+        if self._game != 2:
             power = _math(nodes, links, "MULTIPLY", power, 100.0, (x + 1060, ys - 400))
         self._phong_spec(bsdf, nodes, links, spec, power, (x + 1240, ys - 400))
         self._addn_normal(nodes, links, mdata, "TUR_HED_Norm", "TUR_HED_Addn", m, bsdf, (x, -1500))
@@ -2665,7 +2670,7 @@ class MaterialBuilder:
         mat.surface_render_method = "DITHERED"
 
     def _build_sal_head(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
-        """SAL_HED_PRO_MASTER_MAT (the salarian heads of the first two games), as its pixel shaders do it.
+        """SAL_HED_PRO_MASTER_MAT (the salarian heads of all three games), as its pixel shaders do it.
 
         Mask K, Tatt P, Addn A, Tint T, Diff D, SpecMap X (the first game's only). The tattoo weight
         w = min((K.rgb . Tatt_01_Vector + Tatt_01_Scalar K.a)(P.rgb . Tatt_01) + (K.rgb .
@@ -2710,16 +2715,16 @@ class MaterialBuilder:
         drgb = _combine_xyz(nodes, links, d[:3], (x + 520, 600))
         base = _vmath(nodes, links, "MULTIPLY", drgb, self._tnt_vec(nodes, links, mdata, "SkinTone", (0.646, 0.548, 0.384), (xb, 450)), (xb + 220, 550)).outputs["Vector"]
         addn = _scale_color(nodes, links, self._tnt_vec(nodes, links, mdata, "SAL_HED_Addn_Colour", (0.003, 0.003, 0.002), (xb + 220, 300)), t185, (xb + 440, 300))
-        base = _lerp_color(nodes, links, base, addn, _math(nodes, links, "MULTIPLY", a, self._tnt_scalar(nodes, mdata, "SAL_HED_Addn_Blend_Scalar", 0.85, (xb + 220, 150)),
+        base = _lerp_free(nodes, links, base, addn, _math(nodes, links, "MULTIPLY", a, self._tnt_scalar(nodes, mdata, "SAL_HED_Addn_Blend_Scalar", 0.85, (xb + 220, 150)),
                                                            (xb + 440, 150)), (xb + 660, 450), "Addn")
         d02 = _scale_color(nodes, links, self._tnt_vec(nodes, links, mdata, "SAL_HED_Diff_02_Colour", (0.899, 0.859, 0.605), (xb + 660, 250)),
                            _math(nodes, links, "MINIMUM", _math(nodes, links, "MULTIPLY", d[2], 1.5, (xb + 460, 100)), 1.0, (xb + 660, 100)), (xb + 880, 250))
         f02 = _math(nodes, links, "MULTIPLY", _math(nodes, links, "SUBTRACT", 1.0, a, (xb + 660, -50)), t[1], (xb + 840, -50))
         f02 = _math(nodes, links, "MULTIPLY", f02, self._tnt_scalar(nodes, mdata, "SAL_HED_Diffuse02_Scalar", 0.3, (xb + 840, -200)), (xb + 1020, -50))
-        base = _lerp_color(nodes, links, base, d02, f02, (xb + 1100, 450), "Diffuse 02")
+        base = _lerp_free(nodes, links, base, d02, f02, (xb + 1100, 450), "Diffuse 02")
         tatt = _scale_color(nodes, links, self._tnt_vec(nodes, links, mdata, "SAL_HED_Tatt_Colour", (0.076, 0.064, 0.045), (xb + 1100, 250)),
                             _math(nodes, links, "MINIMUM", _math(nodes, links, "MULTIPLY", d[2], 2.0, (xb + 900, 100)), 1.0, (xb + 1100, 100)), (xb + 1320, 250))
-        base = _lerp_color(nodes, links, base, tatt, w, (xb + 1540, 450), "Tattoo")
+        base = _lerp_free(nodes, links, base, tatt, w, (xb + 1540, 450), "Tattoo")
         self._addn_normal(nodes, links, mdata, "SAL_HED_Norm", "SAL_HED_Addn", m, bsdf, (x, -1500))
 
         ys = -700
@@ -2728,7 +2733,7 @@ class MaterialBuilder:
         spec = _vmath(nodes, links, "MULTIPLY", spec, spec_col, (x + 960, ys)).outputs["Vector"]
         wa = _math(nodes, links, "MULTIPLY", _math(nodes, links, "MULTIPLY", a, self._tnt_scalar(nodes, mdata, "SAL_HED_Addn_Spec_Scalar", 0.0, (x + 760, ys - 450)),
                                                    (x + 960, ys - 400)), t185, (x + 1140, ys - 400))
-        spec = _vmath(nodes, links, "ADD", spec, _lerp_color(nodes, links, _combine_xyz(nodes, links, (t[0], t[0], t[0]), (x + 960, ys - 250)),
+        spec = _vmath(nodes, links, "ADD", spec, _lerp_free(nodes, links, _combine_xyz(nodes, links, (t[0], t[0], t[0]), (x + 960, ys - 250)),
                                                               self._tnt_vec(nodes, links, mdata, "SAL_HED_Addn_Spec_Colour", (0.022, 0.024, 0.032), (x + 960, ys - 600)),
                                                               wa, (x + 1340, ys - 300), "Addn"), (x + 1540, ys)).outputs["Vector"]
         facing = _scale_color(nodes, links, spec_col, _math(nodes, links, "SUBTRACT", 1.0, self._facing_dot(nodes, links, bsdf, 1.0, (x + 700, ys - 800)),
@@ -2808,21 +2813,23 @@ class MaterialBuilder:
         links.new(_power_to_roughness(nodes, links, power, (loc[0] + 300, loc[1] - 200)), bsdf.inputs["Coat Roughness"])
 
     def _build_kro_eye(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
-        """KRO_HED_EYE_MASTER_MAT (the krogan eyes of the first two games), as its pixel shader does it.
+        """KRO_HED_EYE_MASTER_MAT (the krogan eyes of all three games), as its pixel shaders do it.
 
         Mask M at the mesh's UVs, the rest at the pupil's (see _pupil_uv, Krogan_Pupil): Diff D,
-        Spec S. Albedo M.r D.rgb EYE_Tint plus the reflection (see _eye_cube); specular colour S.g
-        (grey) at Phong power 60 S.g + S.r; normal EYE_Iris_Norm. The lens glint, 0.9 S.b
-        sat(N_lens . H)^500, is a clear coat (see _lens_coat).
+        Spec S. Albedo M.r D.rgb EYE_Tint plus the reflection (see _eye_cube; the 2012 game's
+        master has no cube map); specular colour S.g (grey) at Phong power 60 S.g + S.r; normal
+        EYE_Iris_Norm. The lens glint, 0.9 S.b sat(N_lens . H)^500, is a clear coat (see
+        _lens_coat). The third game samples both normal maps at the mesh's UVs.
         """
         x = -2000
         _, mk = self._tnt_tex(nodes, links, mdata, "KRO_Eye_Mask", (x, 900))
         if mk is None:
             return
         uv = self._pupil_uv(nodes, links, mdata, mk[1], "Krogan_Pupil", (x - 1300, 400))
+        nuv = None if self._game == 3 else uv
         _, d = self._eye_tex(nodes, links, mdata, "KRO_EYE_Diff", uv, (x, 500))
         _, s = self._eye_tex(nodes, links, mdata, "KRO_Eye_Spec", uv, (x, 100))
-        iris = self._add_tex_node(nodes, links, _get_tex_ci(mdata, "KRO_EYE_Iris_Norm"), (x, -400), "KRO_EYE_Iris_Norm", force_non_color=True, uv_socket=uv)
+        iris = self._add_tex_node(nodes, links, _get_tex_ci(mdata, "KRO_EYE_Iris_Norm"), (x, -400), "KRO_EYE_Iris_Norm", force_non_color=True, uv_socket=nuv)
         self._add_normal_chain(nodes, links, iris, bsdf)
         if d is None:
             return
@@ -2833,21 +2840,24 @@ class MaterialBuilder:
         if s is not None:
             power = _math(nodes, links, "ADD", _math(nodes, links, "MULTIPLY", s[1], 60.0, (x + 520, -100)), s[0], (x + 700, -100))
             self._phong_spec(bsdf, nodes, links, _combine_xyz(nodes, links, (s[1], s[1], s[1]), (x + 700, 100)), power, (x + 880, -100))
-            self._lens_coat(nodes, links, mdata, "KRO_EYE_Lens_Norm", uv, bsdf, _math(nodes, links, "MULTIPLY", s[2], 0.9, (x + 700, -800), clamp=True), 500.0,
+            self._lens_coat(nodes, links, mdata, "KRO_EYE_Lens_Norm", nuv, bsdf, _math(nodes, links, "MULTIPLY", s[2], 0.9, (x + 700, -800), clamp=True), 500.0,
                             (x, -900))
         links.new(base, bsdf.inputs["Base Color"])
         self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, base, None)
 
     def _build_tur_eye(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
-        """TUR_HED_EYE_MASTER_MAT (the turian eyes of the first two games), as its pixel shader does it.
+        """TUR_HED_EYE_MASTER_MAT (the turian eyes of the first two games), as its pixel shaders do it.
 
         Mask M at the mesh's UVs, the rest at the pupil's (see _pupil_uv, Eye_Pupil): Diff D, Spec
         S. Albedo M.r D.rgb EYE_Tint plus the reflection (see _eye_cube); specular colour
         S.r Iris_Spec_Colour + S.g White_Spec_Colour + 3 (1 - sat(N_lens . V))^4.25 (the lens
         normal at the mesh's UVs) at Phong power S.r Iris_SPwr + S.g White_SPwr; normal
         EYE_Iris_Norm. The lens glint, 2 S.b Lens_Spec_Colour sat(N_lens . H)^Lens_SPwr, is a
-        clear coat (see _lens_coat).
+        clear coat (see _lens_coat). The third game's shader differs: see _build_tur_eye_third.
         """
+        if self._game == 3:
+            self._build_tur_eye_third(mat, mdata, nodes, links, bsdf, out_node)
+            return
         x = -2000
         _, mk = self._tnt_tex(nodes, links, mdata, "TUR_EYE_Mask", (x, 900))
         if mk is None:
@@ -2886,12 +2896,46 @@ class MaterialBuilder:
         links.new(base, bsdf.inputs["Base Color"])
         self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, base, None)
 
+    def _build_tur_eye_third(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """TUR_HED_EYE_MASTER_MAT in the third game, a slimmer shader than the first two games'.
+
+        Eye_Norm N, EYE_Diff D, and along R (the view reflected about N) the CubeMap parameter's
+        cube map E1 and, in the Legendary Edition only, a fixed cube map E0. Albedo sat(N . V)^2
+        (CubeMap_Intensity E1 + D.rgb EYE_Tint) + 0.1 (1 - (1 - sat(N_g . V))^0.35) E0^2, N_g the
+        mesh's normal; white specular Eye_Specular at Phong power EYE_Spec_Power.
+        """
+        x = -2000
+        self._normal_map(nodes, links, mdata, "Eye_Norm", bsdf, (x, -600))
+        _, d = self._tnt_tex(nodes, links, mdata, "EYE_Diff", (x, 500))
+        if d is None:
+            return
+        base = _vmath(nodes, links, "MULTIPLY", _combine_xyz(nodes, links, d[:3], (x + 520, 500)),
+                      self._tnt_vec(nodes, links, mdata, "EYE_Tint", (0.957, 0.619, 0.384), (x + 520, 650)), (x + 740, 550)).outputs["Vector"]
+        cubes = list(mdata.cube_textures.values())
+        e1 = self._cube_env(nodes, links, bsdf, cubes[-1], (x, 1600)) if cubes else None
+        if e1 is not None:
+            e1 = _scale_color(nodes, links, e1, self._tnt_scalar(nodes, mdata, "CubeMap_Intensity", 3.0, (x + 800, 1400)), (x + 1000, 1600), "Cube map")
+            base = _vmath(nodes, links, "ADD", base, e1, (x + 1200, 900)).outputs["Vector"]
+        base = _scale_color(nodes, links, base, self._facing_dot(nodes, links, bsdf, 2.0, (x + 500, 1200)), (x + 1400, 900), "Facing")
+        e0 = self._cube_env(nodes, links, bsdf, cubes[0], (x, 2000)) if len(cubes) > 1 else None
+        if e0 is not None:
+            c = _math(nodes, links, "SUBTRACT", 1.0, self._facing_pow(nodes, links, None, 0.35, (x, 2300)), (x + 1000, 2300))
+            e0 = _scale_color(nodes, links, _vmath(nodes, links, "MULTIPLY", e0, e0, (x + 800, 2000)).outputs["Vector"],
+                              _math(nodes, links, "MULTIPLY", c, 0.1, (x + 1200, 2300)), (x + 1400, 2000), "Cube map")
+            base = _vmath(nodes, links, "ADD", base, e0, (x + 1600, 900)).outputs["Vector"]
+        spec = self._tnt_scalar(nodes, mdata, "Eye_Specular", 1.0, (x + 520, -100))
+        power = _math(nodes, links, "MAXIMUM", self._tnt_scalar(nodes, mdata, "EYE_Spec_Power", 300.0, (x + 520, -250)), 1e-4, (x + 700, -250))
+        self._phong_spec(bsdf, nodes, links, _combine_xyz(nodes, links, (spec, spec, spec), (x + 700, -100)), power, (x + 900, -250))
+        links.new(base, bsdf.inputs["Base Color"])
+        self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, base, None)
+
     def _build_sal_eye(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
-        """SAL_HED_EYE_MASTER_MAT (the salarian eyes of the first two games), as its pixel shader does it.
+        """SAL_HED_EYE_MASTER_MAT (the salarian eyes of all three games), as its pixel shaders do it.
 
         Spec P, Diff D: albedo P.b D.rgb SAL_HED_EYE_Iris_Vector + (1 - P.b) P.a Pupil_Vector plus
         the reflection (see _eye_cube: 0.1 of the first cube map squared, 0.25 of the second's
-        luminance); white specular at Phong power 100 P.g; emission SAL_HED_EYE_Emis P.r.
+        luminance; the 2012 game's master has no cube maps); white specular at Phong power
+        100 P.g; emission SAL_HED_EYE_Emis P.r.
         """
         x = -2000
         self._normal_map(nodes, links, mdata, "SAL_HED_EYE_Norm", bsdf, (x, -600))
@@ -3934,7 +3978,7 @@ class MaterialBuilder:
         elif root in ("apl__master__mat", "apl__interactive__mat"):
             self._build_apl(mat, mdata, nodes, links, bsdf, out_node)
             mat["me3_material_family"] = "apl"
-        elif root in _FIRST_GAME_MASTERS and pkg.game.number in _MASTER_GAMES.get(_FIRST_GAME_MASTERS[root], (1, 2, 3)):
+        elif root in _FIRST_GAME_MASTERS:
             family = _FIRST_GAME_MASTERS[root]
             self._game = pkg.game.number
             getattr(self, f"_build_{family}")(mat, mdata, nodes, links, bsdf, out_node)

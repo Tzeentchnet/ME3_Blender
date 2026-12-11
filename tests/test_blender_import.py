@@ -278,6 +278,27 @@ def run_blender_tests() -> None:
     assert abs(find_param(hvy.node_tree, "TNT_Colour_01").outputs[0].default_value[0] - 0.289) < 1e-3
     print(f"[PASS] Tint masters: {sorted(tints)}, colours as parameter nodes, the armour's facing term")
 
+    # 3d. The krogan, turian and salarian head and eye masters, translated from this game's shaders
+    # (graphs checked by bake in E:\tests\ME3_Blender_20261210_l5g\check_l5_bake.py). The krogan
+    # head lights with its normal map alone: the Addn layer's normal feeds only the facing term.
+    aliens = {}
+    for pkg_name, mname, fam in (
+        ("BioD_Kro002_650rendezvous", "KRO_HED_PROBASE_MAT_1a", "kro_head"),
+        ("BioD_Kro002_650rendezvous", "KRO_EYE_PROBASE_MAT_1a", "kro_eye"),
+        ("BioD_KroGar_230TowerGate", "TUR_HED_PROBase_MAT_1a", "tur_head"),
+        ("BioH_Garrus_00", "TUR_HED_EYEGarrus_Mat_1a", "tur_eye"),
+        ("BioD_Kro002_padok", "SAL_HED_PROBase_MAT_1a", "sal_head"),
+    ):
+        ap = resolver.get_package(pkg_name)
+        m = mat_builder.get_or_create_material(ap, next(e for e in ap.exports if e.object_name == mname and "MaterialInstance" in e.class_name))
+        assert m.get("me3_material_family") == fam, (mname, m.get("me3_material_family"))
+        aliens[fam] = m
+    kro = aliens["kro_head"].node_tree
+    addn = next(n for n in kro.nodes if n.label == "Addn normal (facing term only)")
+    assert addn.outputs["Normal"].is_linked and kro.nodes["Principled BSDF"].inputs["Normal"].links[0].from_node != addn
+    assert find_param(aliens["tur_eye"].node_tree, "EYE_Spec_Power") is not None
+    print(f"[PASS] Alien heads and eyes: {sorted(aliens)}, the krogan head's Addn normal in its facing term only")
+
     # 4. Test SkeletalMesh + AnimSequence (Blender 5.2 Layered Action)
     asari = resolver.get_package("Asari_Adept_MP")
     sk_exp = asari.find_exports_by_class("SkeletalMesh")[0]
