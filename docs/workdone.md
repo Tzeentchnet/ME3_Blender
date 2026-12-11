@@ -1,6 +1,6 @@
 # Work done: `io_scene_me3`
 
-**Updated:** 2026-12-10 · **Open work:** [ROADMAP.md](ROADMAP.md) · **Builds on:** [AUDIT.md](AUDIT.md)
+**Updated:** 2026-12-11 · **Open work:** [ROADMAP.md](ROADMAP.md) · **Builds on:** [AUDIT.md](AUDIT.md)
 
 This page is the record of finished work. It was split out of the [roadmap](ROADMAP.md), which now lists only what is open. Sections 1 to 4 come from the review of commit `6a65f01` (branch `audit-fixes`, 2026-12-09) and keep its item names: 3.x for [audit](AUDIT.md) items, N1 to N7 for the findings of that review, and the release numbers. Section 5 is the Legendary Edition work. Effort: **S** = under a day, **M** = a few days, **L** = a week or more.
 
@@ -332,6 +332,39 @@ No class is called `BioScene`; the conversation and cutscene rigs are `BioStage`
 
 **Limits.** One idle per character, without the game's gestures and pose changes. The first two games' vignettes (action stations, looping Matinee) and the crowd actors' heads are open (roadmap L15 to L17).
 
+### Mass Effect 2's background characters: lite pawns and looping vignettes (L16)
+
+**Ambient Poses** posed 67 of the second game's placed skeletal actors (animation nodes). A survey of every Legendary second-game package found what drives the rest. The roadmap had assumed looping Matinee and its AnimControl keys; that is the smaller part:
+
+| What | Count (placed, the Legendary second game) | Driven by |
+| --- | --- | --- |
+| Lite pawns (`SFXSkeletalMeshActorMAT`) | 845, of which 801 in design levels; 729 of those reached by no Kismet | The mesh's `AnimTreeTemplate`: 61 `BIOG_AnimTree_LitePawn` trees (`SuperLite_Talking`, `_Dead`, `_Standing`, `_Sitting`, `_Leaning`, `_Specialty`, `_Console`, the volus, hanar, elcor and keeper). The tree is a `BioAnimNodeBlendByAction` whose Posture child is a `BioAnimNodeRandom` ("AmbientTwitches") over the idle (chance 10) and its twitches (chance 1 each), or, for the dead, a lone `AnimNodeSequence` that doesn't play |
+| Looping vignettes (`SeqAct_Interp` with `bLooping`) | 425 in 156 packages, 624 groups | 209 `BioEvtSysTrackGesture`s naming the pose the actor idles in (`nmStartingPoseSet` / `nmStartingPoseAnim`, `m_fStartPoseOffset`): rifles at the ready, asleep, typing, desks, bartenders, sitting on a knee. Only 54 groups have AnimControl keys (a hovering drone, monkeys, corpses, welders) |
+| `BioPawn`s (734) | | Mostly action stations, as in the first game: `BIOG_ActionStation_O`, `m_eDefaultClassification` `BPC_ActionStation` (roadmap L15); 128 are put to work by a vignette |
+
+**Lite pawns.** A skeletal mesh component without an animation node of its own (`Animations` empty; the engine's default is none) plays its `AnimTreeTemplate`'s idle (`tree_idle_node`). From the root, a random node passes on the child it picks most often (`RandomInfo`'s `Chance`), any other node its heaviest child (the template's saved `Weight`). The template's saved state is not a guide for the random node: `Sitting04`'s was playing a twitch. A sequence under a random node loops from a phase taken from the actor's name (every lite pawn of a tree shares the node's `CurrentTime`); a lone node keeps the animation-node rules (the dead hold their pose at `CurrentTime`). Some trees' main loop is a twitch by name (`Sitting03` plays `WI_RecliningTwitch01` with chance 10): that is what the game plays.
+
+**Vignettes.** For each looping `SeqAct_Interp` of a package (`vignettes`, read once per package):
+
+- a gesture track poses the actor its `m_nmFindActor` names: the `SeqAct_Interp`'s variable link of that name with `ActorTrack_UseObjectPinForActor` (113 of 209 use the pin `Owner`), else the actor of that Tag, else the group's own. The idle loops from `m_fStartPoseOffset`. Keyed gestures (`m_aGestures`, 55 tracks) are left out.
+- 116 of the 209 gesture groups get their actor through a `SeqVar_External`: the vignettes are shared sequences (`Sequence_1195`) played by `SequenceReference`s, and the reference's variable link whose `LinkVar` names the external variable (`SeqVar_External_0`) holds the outside variable. The Matinee parser now follows these for every group binding, cutscenes included.
+- an AnimControl group plays its first key, as the Matinee plays it: each pass lasts `InterpLength`, so the importer keys the span of the sequence that pass covers (`loop_clip`: from the key's start offset, `InterpLength` x play rate seconds; past the sequence's end its last frame holds, or a looping key starts over). Matinees under 0.25 s of sequence (0.07 s to 0.09 s in the game: corpses, collapsed weapons, a prop's state) hold the first pose.
+- a keyed Move track on the same group places the actor at its time-0 key (`IMF_World`, or on top of the actor for `IMF_RelativeToInitial`): Samara's meditation 0.94 m below her placement, the Omega garage recruiter 11 m away, the prison beatings at the origin (their sequences carry the world placement).
+- the gesture sequences are cooked as `<set>_<sequence>` (`HMM_WI_Asleep_WI_AsleepIdle`), often in the map's persistent level rather than the design level that plays them: the design level's import of that name leads there. Race copies apply as in the third game.
+
+A vignette comes first, then a gesture module (the third game), then the mesh's node or tree. The armature's `me3_ambient_vignette` names the Kismet sequence; `me3_ambient_source` is `vignette gesture`, `vignette anim control` or `anim tree`.
+
+**Checked** (Blender 5.2.2, 2026-12-11; scripts and renders in `E:\tests\ME3_Blender_20261211_me2loops`):
+
+- The Legendary second game: 1,103 of 3,082 placed skeletal actors posed: 754 lite pawns from their trees, 205 animation nodes, 120 gesture vignettes, 24 AnimControl vignettes, none failing to decode. (The survey now loads each package with its persistent level as a hint, as an import does; loaded alone, as before, packages yield 2,561 actors, 67 of them posed by animation nodes.) 146 of the 147 actors bound to a looping vignette in their own package get its sequence; the miss is the Collector base's hatch (`EndGm2_OpenHatch_part1_2`, not cooked there).
+- The third game: 2,664 of 3,287 (was 2,639): 16 lite pawns (dead krogan in Grunt's mission, a DLC gunship hovering) and 50 vignettes (distant Reapers, the news drones, the AA gun's firing loop, the London survivors, Legion at the orb), of which 25 were posed by their performance before. The first game: 13 vignettes (Kirrahe's salarians on Virmire standing idle, four collapsed weapons in `BIOA_NOR10_11_DS1`), 6,130 still in reference pose.
+- Afterlife (`BioP_OmgHub`, the bar and its art level): 39 posed (38 lite pawns), leaning on the railing, seated at tables with elbows down, the bartender, talking and listening (`overview_bar.png`: posed above, reference pose below; `sheet_iso_bar.png`). Alone, `BioD_OmgHub_220DenBar` adds the 4 vignette pawns (the Eclipse guards' rifles, the bartender, arms crossed) in 6 s.
+- The Normandy: Joker in his chair at the cockpit keyboard, Kelly typing at the yeoman's terminal (`ctx_joker.png`, `ctx_kelly.png`), the cook, Chakwas at her desk. Illium's spaceport with hidden actors: Detective Anaya seated at her desk, feet 6 mm above the floor; Samara in the lotus pose 6.8 cm above it, moved there by the vignette's Move track (`ctx_anaya.png`, `ctx_samara.png`).
+- Reading a package's vignettes takes 8 ms to 130 ms.
+- Tests: 3 unit tests (`tests/unit/test_ambient.py`: a lite pawn tree whose saved weight points at a twitch, and a dead pose; vignettes through a `SequenceReference`'s external variable, a 0.09 s AnimControl Matinee holding its pose where its Move track puts the actor, a cutscene that doesn't loop; `loop_clip`), 212 in all; the Legendary Blender suite checks Afterlife's bar. The Legendary suite and the 2012 game's import and cutscene suites pass.
+
+**Limits.** One pose per actor: a vignette's later Move keys are not followed, so a vignette that walks or runs its actor along a path (the third game's distant Reapers, `AM_RunLoop` on the Normandy tour) loops in place at its start; AnimControl groups play their first key only (3 groups have more). The first vignette binding an actor wins; the game picks between plot variants (Kelly's cabin has several) by Kismet, which is not followed. Vignettes are read per package: one whose actor is in another package of the map is left out, and so are the player and actors spawned at run time. The second game's `BioPawn`s at action stations (most of its 734) stay in reference pose (roadmap L15).
+
 ### Five more of the first game's masters (L5)
 
 Translated from the Legendary Edition's SM5 shader cache like `Opaque_MM` and the APL masters, at time 0 where the shaders animate. They are the first game's most used after the APL masters: 512 of the 2,047 instances in 150 sampled level packages. With the APL masters, 783 of the 2,047 now get their shader's graph.
@@ -487,3 +520,4 @@ What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3)
 24. The first game's masters in the other games (L5 c): limited to the games whose shaders match; the VI holograms and eyes added to the Legendary third game.
 25. Terrain placement checked against the game's collision data, the engine's rotator floor, and foliage: terrain layer foliage and the third game's foliage volumes (L1).
 26. Ambient poses: the third game's characters loop the idle of their ambient performance or default pose; meshes with an animation node play it, in all three games.
+27. The second game's background characters (L16): lite pawns loop their anim tree's idle, and the looping Matinee vignettes of all three games pose and place the characters they drive (Kismet external variables followed).
