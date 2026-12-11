@@ -9,7 +9,7 @@ import numpy as np
 
 from ..me3_io.asset_resolver import AssetResolver
 from ..me3_io.level import TerrainActor
-from ..me3_io.terrain import auto_step, parse_terrain, terrain_geometry
+from ..me3_io.terrain import FOLIAGE_BUDGET, auto_step, parse_terrain, terrain_foliage, terrain_geometry
 
 from .coords import ue3_positions_to_blender
 from .material_builder import MaterialBuilder
@@ -58,3 +58,16 @@ def build_terrain_mesh(t: TerrainActor, resolver: Optional[AssetResolver], mat_b
     if existing is not None:
         existing.add(reuse_key, mesh)
     return mesh
+
+
+def build_terrain_foliage(t: TerrainActor, mesh: bpy.types.Mesh, resolver: Optional[AssetResolver],
+                          full_detail: bool = False):
+    """The terrain's layer foliage (me3_io.terrain.terrain_foliage) standing on `mesh`, the terrain
+    mesh built for it (its me3_terrain_step), and the density kept: all of it with full_detail,
+    else up to FOLIAGE_BUDGET instances."""
+    td = parse_terrain(t.pkg, t.export, resolver)
+    if td is None:
+        return [], 1.0
+    step = int(mesh.get("me3_terrain_step", 1)) if mesh is not None else 1
+    return terrain_foliage(td, t.local_to_world, resolver, step=step,
+                           budget=None if full_detail else FOLIAGE_BUDGET, name=t.name)

@@ -14,6 +14,7 @@ import numpy as np
 
 from .asset_resolver import AssetResolver
 from .diagnostics import note_issue
+from .foliage import TerrainFoliageMesh, terrain_foliage_meshes, weights_from_rgba
 from .package import ExportEntry, ME3Package
 from .properties import PropertyCollection, parse_export_properties
 
@@ -40,6 +41,8 @@ class TerrainMaterialRef:
     # LocalToMapping, applied to a row vector); the height does not enter (XY mapping)
     u_row: Tuple[float, float, float] = (1.0, 0.0, 0.0)
     v_row: Tuple[float, float, float] = (0.0, 1.0, 0.0)
+    # Meshes the engine scatters where this material lies (TerrainMaterial.FoliageMeshes)
+    foliage: List["TerrainFoliageMesh"] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -98,6 +101,7 @@ def weighted_materials(pkg: ME3Package, props: PropertyCollection, resolver: Opt
             rows = _matrix_rows(t_props.get("LocalToMapping"))
             if rows is not None:
                 ref.u_row, ref.v_row = rows
+            ref.foliage = terrain_foliage_meshes(t_pkg, t_props, resolver)
             out.append(ref)
     return out
 
@@ -133,6 +137,33 @@ def parse_terrain(pkg: ME3Package, exp: ExportEntry, resolver: Optional[AssetRes
     except Exception as ex:
         note_issue(resolver, "terrain layers", f"{pkg.name}.{exp.object_name}", ex)
     return td
+
+
+def material_weights(td: TerrainData, resolver: Optional[AssetResolver], wanted: Optional[set] = None) -> dict:
+    """{weighted material index: (num_y, num_x) float32 weights in [0, 1]} decoded from the weight
+    maps, for the indices in `wanted` (all if None). A map that is missing or not grid-sized gives
+    no entries."""
+    from .texture import parse_texture2d
+
+    out = {}
+    decoded = {}
+    for k in range(len(td.materials)):
+        if wanted is not None and k not in wanted:
+            continue
+        mi = k // 4
+        if mi >= len(td.weight_maps):
+            continue
+        if mi not in decoded:
+            wpkg, wexp = td.weight_maps[mi]
+            try:
+                decoded[mi] = parse_texture2d(wpkg, wexp, resolver, max_size=1 << 15, decode=True).rgba
+            except Exception as ex:
+                note_issue(resolver, "terrain weight map", f"{wpkg.name}.{wexp.object_name}", ex)
+                decoded[mi] = None
+        w = weights_from_rgba(decoded[mi], WEIGHT_CHANNELS[k % 4], td.num_x, td.num_y)
+        if w is not None:
+            out[k] = w
+    return out
 
 
 def auto_step(num_x: int, num_y: int, max_vertices: int = 1_100_000) -> int:
@@ -226,3 +257,43 @@ def layer_colour_texture(mdata, fallback):
         if "overlay" not in name and ("diff" in name or name.endswith("_d")):
             return other
     return ref
+
+
+# Scattered foliage instances one terrain gets at most (all its foliage meshes together), unless
+# the import keeps every vertex: Mass Effect 1's uncharted worlds would take up to 6 million rocks
+# each, where the game draws only those within MaxDrawRadius (40 to 80 m) of the viewer.
+FOLIAGE_BUDGET = 1_000_000
+
+
+def terrain_foliage(td: TerrainData, local_to_world, resolver: Optional[AssetResolver], step: int = 1,
+                    budget: Optional[int] = FOLIAGE_BUDGET, name: str = "") -> Tuple[list, float]:
+    """The terrain's layer foliage (me3_io.foliage.scatter_terrain_foliage) as FoliageInstances,
+    standing on the mesh built with `step`, and the density factor used: 1, or less when the
+    whole would pass `budget` (then every mesh is thinned alike)."""
+    from .foliage import FoliageInstances, scatter_terrain_foliage
+
+    wanted = {k for k, m in enumerate(td.materials) if m.foliage}
+    if not wanted:
+        return [], 1.0
+    weights = material_weights(td, resolver, wanted)
+    h = (td.heights.astype(np.float64) - HEIGHT_ZERO) * HEIGHT_SCALE
+    jobs = [(k, j, fm) for k in sorted(weights) for j, fm in enumerate(td.materials[k].foliage)]
+    scale = 1.0
+    if budget:
+        # Expected count at full density: each quad's mean weight x density
+        expected = 0.0
+        for k, _j, fm in jobs:
+            w = weights[k]
+            q = (w[:-1, :-1] + w[:-1, 1:] + w[1:, :-1] + w[1:, 1:]) * 0.25
+            expected += float(q[q >= fm.alpha_threshold].sum()) * fm.density
+        if expected > budget:
+            scale = budget / expected
+    out = []
+    for k, j, fm in jobs:
+        loc, axes = scatter_terrain_foliage(h, td.info, weights[k], fm, local_to_world, seed=(k, j),
+                                            density_scale=scale, step=step)
+        if len(loc):
+            out.append(FoliageInstances(name=fm.mesh[1].object_name, mesh=fm.mesh, material=fm.material,
+                                        locations=loc, axes=axes, source=f"{name}.{td.materials[k].name}",
+                                        exact=False))
+    return out, scale

@@ -195,7 +195,9 @@ def run_game(game: str, case: dict) -> None:
 
 def check_terrain() -> None:
     """ME1's terrain: Therum's layout level (one 257 x 390 terrain, two weight maps, triplanar
-    layers) imports as a mesh with one blended material; the Terrain switch leaves it out."""
+    layers) imports as a mesh with one blended material; the Terrain switch leaves it out. Its
+    layers' foliage (grass and scatter rocks) comes in as Geometry Nodes instances standing on it;
+    the Foliage switch leaves them out."""
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
     props = scene.me3_props
@@ -207,17 +209,22 @@ def check_terrain() -> None:
     props.include_design_levels = True
     bpy.ops.me3.list_sublevels()
 
-    def _import(terrain: bool):
+    def _import(terrain: bool, foliage: bool = True):
         for o in list(bpy.data.objects):
             bpy.data.objects.remove(o)
         for s in props.sublevel_items:
             s.selected = s.name.lower() == "bioa_lav60_00_lay"
         props.import_terrain = terrain
+        props.import_foliage = foliage
         props.max_texture_size = "512"
         assert bpy.ops.me3.import_selected_level() == {"FINISHED"}
         return [o for o in scene.objects if o.type == "MESH" and "me3_terrain_size" in o.data]
 
-    assert _import(False) == []
+    def _foliage():
+        return [o for o in scene.objects if "me3_foliage_count" in o]
+
+    assert _import(False) == [] and _foliage() == []
+    assert len(_import(True, foliage=False)) == 1 and _foliage() == []
     terrains = _import(True)
     assert len(terrains) == 1, terrains
     obj = terrains[0]
@@ -236,6 +243,28 @@ def check_terrain() -> None:
     assert any(lb.endswith(" XZ") for lb in labels), labels  # a triplanar layer
     assert not any("overlay" in (n.image.name.lower()) for n in _image_nodes(mat) if "diffuse" in n.label)
     print(f"[PASS] ME1 terrain: {obj.name}, {len(me.polygons)} triangles, {len(labels)} textures in {mat.name}")
+
+    # Foliage: one object per layer mesh (gravel grass, scatter rocks), instanced on the ground
+    from mathutils import Vector
+    fol = _foliage()
+    names = {o["me3_foliage_mesh"] for o in fol}
+    assert {"JUG40_1GRASSSCATTERA", "LAV70_ROCKNB01_Scatter"} <= names and len(fol) >= 4, names
+    dg = bpy.context.evaluated_depsgraph_get()
+    counts = {}
+    for di in dg.object_instances:
+        if di.is_instance and di.parent is not None and "me3_foliage_count" in di.parent.original:
+            counts[di.parent.original.name] = counts.get(di.parent.original.name, 0) + 1
+    inv = obj.matrix_world.inverted()
+    for o in fol:
+        assert not o["me3_foliage_exact"] and o.modifiers[0].node_group.name.startswith("ME3 Foliage")
+        assert counts.get(o.name) == o["me3_foliage_count"] > 0, (o.name, counts.get(o.name), o["me3_foliage_count"])
+        co = np.empty(3 * len(o.data.vertices), dtype=np.float32)
+        o.data.vertices.foreach_get("co", co)
+        for p in co.reshape(-1, 3)[:: max(1, len(o.data.vertices) // 50)]:
+            a = inv @ Vector((p[0], p[1], p[2] + 1.0))
+            hit, loc, _n, _i = obj.ray_cast(a, (inv @ Vector((p[0], p[1], p[2] - 1.0)) - a).normalized())
+            assert hit and abs((obj.matrix_world @ loc).z - p[2]) < 1e-3, (o.name, tuple(p))
+    print(f"[PASS] ME1 terrain foliage: {len(fol)} meshes, {sum(o['me3_foliage_count'] for o in fol)} instances on the ground")
 
 
 def run_blender_tests() -> None:

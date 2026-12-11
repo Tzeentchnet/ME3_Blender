@@ -41,13 +41,26 @@ def ue3_rotator_to_matrix4x4(rot: Tuple[int, int, int]) -> List[float]:
     ]
 
 
+def engine_rotator(rot: Sequence[int]) -> Tuple[int, int, int]:
+    """The rotator the engine actually turns by. FRotationMatrix reads its sines and cosines from a
+    16384-entry table (GMath.SinTab: index rot >> 2), so each component is floored to a multiple
+    of 4 units. Mass Effect 2's Firewalker terrains at yaw -15359, -4095 and 41473 match their
+    cached collision vertices only so (up to 0.7 m off otherwise)."""
+    return tuple((int(r) >> 2) << 2 for r in rot)  # type: ignore[return-value]
+
+
 def compose_ue3_matrix(
     location: Tuple[float, float, float] = (0.0, 0.0, 0.0),
     rotation: Tuple[int, int, int] = (0, 0, 0),
     scale: float = 1.0,
     scale3d: Tuple[float, float, float] = (1.0, 1.0, 1.0),
 ) -> Tuple[float, ...]:
-    """Compose UE3 row-major 4x4 matrix from Location, Rotator, DrawScale, DrawScale3D."""
+    """Compose UE3 row-major 4x4 matrix from Location, Rotator, DrawScale, DrawScale3D.
+
+    An integer rotator (as properties store them) is floored as the engine does (engine_rotator);
+    a fractional one (Matinee curves, look-at aims) is used as given, so animation stays smooth."""
+    if all(isinstance(r, int) for r in rotation):
+        rotation = engine_rotator(rotation)
     sx = scale * scale3d[0]
     sy = scale * scale3d[1]
     sz = scale * scale3d[2]
@@ -183,6 +196,17 @@ class TerrainActor:
 
 
 @dataclass(slots=True)
+class FoliageComponentRef:
+    """A FoliageFactory's FoliageComponent: stored foliage instances (me3_io.foliage parses them)."""
+
+    name: str  # the factory actor's name
+    pkg: ME3Package
+    export: ExportEntry
+    hidden: bool = False
+    lighting_channels: FrozenSet[str] = frozenset(("Static",))
+
+
+@dataclass(slots=True)
 class LevelData:
     package_name: str
     streaming_levels: List[StreamingLevelRef] = field(default_factory=list)
@@ -190,6 +214,7 @@ class LevelData:
     skeletal_instances: List[SkeletalMeshInstance] = field(default_factory=list)
     lights: List[LightInstance] = field(default_factory=list)
     terrains: List[TerrainActor] = field(default_factory=list)
+    foliage: List[FoliageComponentRef] = field(default_factory=list)
     skipped_characters: int = 0  # character actors left out by ignore_characters
 
 
@@ -751,6 +776,7 @@ def parse_level(
         "SkeletalMeshActor",
         "SkeletalMeshActorMAT",
         "Terrain",
+        "FoliageFactory",
     ):
         for exp in pkg.find_exports_by_class(cls_name):
             if exp.uindex not in seen_uids:
@@ -791,6 +817,27 @@ def parse_level(
                 name=pkg.resolve_object_name(a_exp.uindex), pkg=pkg, export=a_exp,
                 local_to_world=_actor_matrix(aprops, TERRAIN_DEFAULT_SCALE3D), hidden=actor_hidden,
                 lighting_channels=primitive_lighting_channels(aprops.get("LightingChannels"), movable=False)))
+            continue
+
+        if cls == "FoliageFactory":
+            seen_comps: Set[int] = set()
+            for fm in aprops.get("Meshes", []) or []:
+                c_uid = fm.get("Component", 0) if isinstance(fm, PropertyCollection) else 0
+                c_exp = pkg.get_export(c_uid) if isinstance(c_uid, int) and c_uid > 0 and c_uid not in seen_comps else None
+                if c_exp is None:
+                    continue
+                seen_comps.add(c_uid)
+                try:
+                    cprops, _ = parse_export_properties(pkg, c_exp)
+                except Exception as ex:
+                    note_issue(resolver, "component", f"{pkg.name}.{c_exp.object_name}", ex)
+                    continue
+                hidden = actor_hidden or bool(cprops.get("HiddenGame", False))
+                if hidden and not include_hidden:
+                    continue
+                level_data.foliage.append(FoliageComponentRef(
+                    name=pkg.resolve_object_name(a_exp.uindex), pkg=pkg, export=c_exp, hidden=hidden,
+                    lighting_channels=primitive_lighting_channels(cprops.get("LightingChannels"), movable=False)))
             continue
 
         # A. StaticMeshCollectionActor

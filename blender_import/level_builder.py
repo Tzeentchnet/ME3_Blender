@@ -26,7 +26,8 @@ from .coords import UE3_TO_BLENDER_SCALE, ue3_matrix_to_blender
 from .lightmap_builder import LightMapBuilder, exclude_from_light
 from .material_builder import MaterialBuilder
 from .mesh_builder import EmptyMeshError, MeshBuilder
-from .terrain_builder import build_terrain_mesh
+from .foliage_builder import FoliageBuilder
+from .terrain_builder import build_terrain_mesh, build_terrain_foliage
 from .vertex_data import VertexDataStore
 
 
@@ -42,6 +43,10 @@ class LevelImportOptions:
     # every second (or fourth) vertex unless terrain_full_detail.
     import_terrain: bool = True
     terrain_full_detail: bool = False
+    # Foliage: the meshes terrain layers scatter (placed by the game's rules; with
+    # terrain_full_detail all of them, else up to terrain.FOLIAGE_BUDGET per terrain) and the
+    # instances FoliageFactory volumes store (exact). Geometry Nodes instances.
+    import_foliage: bool = True
     # Turn off the viewport eye of point and spot lights (final renders still use them).
     hide_lights: bool = False
     # Name static mesh objects after their mesh rather than their actor (kept in me3_actor).
@@ -72,6 +77,10 @@ class LevelImportStats:
     skeletal_instances: int = 0
     lights: int = 0
     terrains: int = 0
+    foliage_objects: int = 0
+    foliage_instances: int = 0
+    # Terrains whose scattered foliage was thinned to the budget: (name, density kept)
+    foliage_thinned: List[Tuple[str, float]] = field(default_factory=list)
     lightmapped_instances: int = 0
     volumetrics_hidden: int = 0
     lights_hidden: int = 0
@@ -246,6 +255,22 @@ def _import_single_level_data(
 ) -> None:
     hidden_col = _HiddenCollection(target_col, f"{lvl.package_name}_Hidden")
     stage_col = _HiddenCollection(target_col, f"{lvl.package_name}_Stages")
+    proto_col = _HiddenCollection(target_col, f"{lvl.package_name}_FoliageMeshes")
+    foliage = FoliageBuilder(mesh_builder, mat_builder, proto_col.get) if options.import_foliage else None
+
+    def add_foliage(fi, name, hidden, channels) -> None:
+        try:
+            fobj = foliage.build(fi, name, hidden_col.get() if hidden else target_col, offset)
+        except Exception as ex:
+            note_issue(mesh_builder.resolver, "foliage", name, ex)
+            return
+        if fobj is None:
+            return
+        fobj["me3_package"] = lvl.package_name
+        if links is not None:
+            links.add_receiver(fobj, channels)
+        stats.foliage_objects += 1
+        stats.foliage_instances += len(fi.locations)
     if options.import_static_meshes:
         for inst in lvl.static_instances:
             seen_unique_meshes.add(inst.mesh_pkg.canonical_object_key(inst.mesh_export.uindex))
@@ -294,6 +319,27 @@ def _import_single_level_data(
             if links is not None:
                 links.add_receiver(obj, t.lighting_channels)
             stats.terrains += 1
+            if foliage is not None:
+                try:
+                    groups, density = build_terrain_foliage(t, mesh, mesh_builder.resolver, options.terrain_full_detail)
+                except Exception as ex:
+                    note_issue(mesh_builder.resolver, "terrain foliage", f"{lvl.package_name}.{t.name}", ex)
+                    groups, density = [], 1.0
+                if density < 1.0:
+                    stats.foliage_thinned.append((t.name, density))
+                for fi in groups:
+                    add_foliage(fi, f"{t.name}.{fi.name}", t.hidden, t.lighting_channels)
+
+    if foliage is not None:
+        from ..me3_io.foliage import parse_foliage_component
+        for fc in lvl.foliage:
+            try:
+                fi = parse_foliage_component(fc.pkg, fc.export, mesh_builder.resolver)
+            except Exception as ex:
+                note_issue(mesh_builder.resolver, "foliage", f"{lvl.package_name}.{fc.name}", ex)
+                continue
+            if fi is not None:
+                add_foliage(fi, f"{fc.name}.{fi.name}", fc.hidden, fc.lighting_channels)
 
     if options.import_skeletal_meshes and lvl.skeletal_instances:
         ordered_skel = order_skeletal_instances(lvl.skeletal_instances)
@@ -555,11 +601,13 @@ def import_level_package(
     print(
         f"[ME3] Imported {root_pkg.name}: {stats.sublevels_loaded} level(s), {stats.static_instances} static "
         f"({stats.unique_static_meshes} unique, {stats.lightmapped_instances} light-mapped), "
-        f"{stats.skeletal_instances} skeletal, {stats.terrains} terrain(s), {stats.lights} lights ({stats.lights_hidden} hidden, {stats.lights_linked} light-linked), "
+        f"{stats.skeletal_instances} skeletal, {stats.terrains} terrain(s), {stats.foliage_instances} foliage instances in {stats.foliage_objects} object(s), {stats.lights} lights ({stats.lights_hidden} hidden, {stats.lights_linked} light-linked), "
         f"{stats.volumetrics_hidden} volumetric hidden, "
         f"{stats.stages_hidden} stages hidden, {stats.stages_skipped} stages skipped, "
         f"{stats.skipped_characters} characters skipped in {time.perf_counter() - t0:.1f}s"
     )
+    for tname, kept in stats.foliage_thinned:
+        print(f"[ME3]   {tname}: foliage thinned to {kept:.0%} of the game's density (Full Detail keeps all)")
     if stats.missing_packages:
         print(f"[ME3]   Missing streaming packages: {', '.join(stats.missing_packages)}")
     issues.print_report(f"{root_pkg.name} import")
