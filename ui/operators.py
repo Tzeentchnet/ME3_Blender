@@ -21,10 +21,16 @@ from ..blender_import.cutscene_builder import (
     build_cutscene_lights,
     save_player_faces,
 )
+from ..blender_import.conversation_builder import (
+    ConversationLineOptions,
+    import_conversation_line,
+    import_conversation_path,
+)
 from ..blender_import.level_builder import LevelImportOptions, exclude_from_view_layer, import_level_package
 from ..blender_import.material_builder import MaterialBuilder
 from ..blender_import.mesh_builder import EmptyMeshError, MeshBuilder
 from ..me3_io.animation import list_anim_sets, parse_anim_set
+from ..me3_io.conversation import find_conversation, list_start_conversations, parse_conversation
 from ..me3_io.asset_resolver import AssetResolver
 from ..me3_io import oodle
 from ..me3_io.diagnostics import IssueLog, note_issue
@@ -781,29 +787,106 @@ class IMPORT_SCENE_OT_me3_animset(bpy.types.Operator, ImportHelper):
         return {"FINISHED"}
 
 
-class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
-    bl_idname = "import_scene.me3_cutscene"
-    bl_label = "Import Mass Effect Cutscene (.pcc)"
-    bl_description = (
-        "Import a Matinee cutscene from a .pcc: animated cameras with their field of view and depth of field, the director's "
-        "cuts as camera markers on the timeline, the animated characters and props, the characters' light rigs, "
-        "the ships, props and emitters the cutscene moves, shows and switches, and the material parameters and "
-        "level lights it keys"
-    )
-    bl_options = {"REGISTER", "UNDO"}
+def _save_faces(op, resolver, mesh_builder):
+    """The player stand-in's faces from the save the options name (save_player_faces), or None."""
+    if not op.player_save.strip() or op.player == "NONE":
+        return None
+    save = bpy.path.abspath(op.player_save.strip())
+    faces = save_player_faces(save, resolver, mesh_builder)
+    want = "HMF" if op.player == "FEMALE" else "HMM"
+    if faces and want not in faces:
+        note_issue(
+            resolver, "save morph head", os.path.basename(save),
+            ValueError(f"the save's Shepard is {'female' if 'HMF' in faces else 'male'}: the stand-in keeps the default face"),
+        )
+    return faces
 
-    filename_ext = ".pcc"
-    filter_glob: StringProperty(default="*.pcc", options={"HIDDEN"})
 
-    cutscene: StringProperty(
-        name="Cutscene",
-        description=(
-            "Name (or part of it) of the cutscene to import, e.g. ANIMCUTSCENE_proear_trial_reapers. "
-            "Leave empty when the package has a single cutscene with cameras. "
-            "The System Console lists the package's cutscenes"
-        ),
-        default="",
-    )
+def _cinematic_message(name, stats, actors, effects, lights, keyed) -> str:
+    """The one-line report of a cinematic import; the details go to the System Console."""
+    msg = f"Imported {name}: {stats.cameras} cameras, {stats.markers} cuts, {stats.frames} frames"
+    if stats.dof_keys:
+        msg += f", {stats.dof_keys} depth-of-field keys"
+        if stats.dof_tracks_left_out:
+            print(f"    {stats.dof_tracks_left_out} more depth-of-field tracks left out: the cameras follow the first")
+    if actors is not None:
+        msg += f", {len(actors.characters) + len(actors.stand_ins)} characters, {len(actors.props)} props"
+        for group, source in actors.player_faces.items():
+            print(f"    {group.rstrip('_')}'s face: {source}")
+        for label, names in (
+            ("stand-in", actors.stand_ins),
+            ("in their reference pose (the game picks their gestures at runtime)", actors.posed),
+            ("plot variants left out", actors.alternates),
+            ("not found", actors.missing),
+            ("spawned by the game at runtime (not in the map's packages)", actors.runtime),
+        ):
+            if names:
+                print(f"    {label}: {', '.join(names)}")
+    if effects is not None:
+        if effects.meshes:
+            msg += f", {len(effects.meshes)} moved meshes"
+            print(f"    moved meshes: {', '.join(effects.meshes)}")
+        n_empties = len(effects.emitters) + len(effects.flares)
+        if n_empties:
+            msg += f", {n_empties} emitters"
+            print(f"    emitters and lens flares as empties: {', '.join(effects.emitters + effects.flares)}")
+        if effects.attached:
+            print(f"    {effects.attached} attached actors follow the ones the cutscene moves")
+        if effects.toggled or effects.shown:
+            print(f"    keyed: {effects.toggled} toggle tracks, {effects.shown} visibility tracks")
+        for label, names in (
+            ("spawned by the game at runtime (not in the map's packages)", effects.runtime),
+            ("given to the cutscene at runtime", effects.unbound),
+        ):
+            if names:
+                print(f"    {label}: {', '.join(names)}")
+        if effects.other:
+            print("    nothing to build for: " + ", ".join(f"{n} {c}" for c, n in sorted(effects.other.items())))
+    hidden = (actors.level_copies_hidden if actors is not None else 0) + (effects.level_copies_hidden if effects is not None else 0)
+    if hidden:
+        print(f"    {hidden} level objects hidden: the cutscene has its own copies of those actors")
+    if lights is not None and lights.rigs:
+        msg += f", {len(lights.rigs)} light rigs"
+        print(f"    light rigs: {lights.lights} lights on {', '.join(n.rstrip('_') for n in lights.rigs)}; {lights.keys} lighting keys")
+        if lights.level_lights_excluded:
+            print(f"    {lights.level_lights_excluded} level lights no longer light the rig-lit characters")
+        for label, n in (("keys that light from the level (rim light only)", lights.level_keys),
+                         ("camera-relative rim lights placed from the key light", lights.camera_rims)):
+            if n:
+                print(f"    {n} {label}")
+        if lights.missing_rigs:
+            print(f"    light rigs not found: {', '.join(lights.missing_rigs)}")
+    if keyed is not None:
+        if keyed.params:
+            msg += f", {len(keyed.params)} keyed material parameters"
+            print(f"    material parameters keyed on {keyed.materials} materials: {', '.join(keyed.params)}")
+        if keyed.unwired:
+            print(f"    keyed onto a node the material graph doesn't use (wire it by hand): {', '.join(keyed.unwired)}")
+        if keyed.lights:
+            msg += f", {len(keyed.lights)} keyed lights"
+            print(f"    level lights keyed ({keyed.light_objects} objects): {', '.join(keyed.lights)}")
+        for label, names in (
+            ("material instances no material in the file uses (import the level first)", keyed.missing_materials),
+            ("lights not in the scene (import the level first)", keyed.missing_lights),
+            ("keyed actors spawned by the game at runtime", keyed.runtime),
+            ("keyed actors given to the cutscene at runtime", keyed.unbound),
+        ):
+            if names:
+                print(f"    {label}: {', '.join(names)}")
+        if keyed.other:
+            print("    tracks not keyed: " + ", ".join(f"{n} {c}" for c, n in sorted(keyed.other.items())))
+    if stats.gameplay_cuts:
+        print(f"    {stats.gameplay_cuts} cuts back to the gameplay camera (no marker; the previous camera stays live)")
+    if stats.skipped_cameras:
+        msg += f"; {len(stats.skipped_cameras)} cameras left out (see System Console)"
+        for s in stats.skipped_cameras:
+            print(f"    camera left out: {s}")
+    return msg
+
+
+class _CinematicOptions:
+    """The options of a cinematic import, shared by cutscenes and conversations."""
+
     fit_scene_range: BoolProperty(
         name="Fit Scene Frame Range",
         description="Set the scene's frame range to the cutscene. The scene frame rate is never changed",
@@ -908,6 +991,31 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
     )
     import_materials: BoolProperty(name="Materials & Textures", default=True)
     max_texture_size: EnumProperty(name="Max Texture Size", items=TEX_SIZE_ITEMS, default="1024")
+
+
+class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper, _CinematicOptions):
+    bl_idname = "import_scene.me3_cutscene"
+    bl_label = "Import Mass Effect Cutscene (.pcc)"
+    bl_description = (
+        "Import a Matinee cutscene from a .pcc: animated cameras with their field of view and depth of field, the director's "
+        "cuts as camera markers on the timeline, the animated characters and props, the characters' light rigs, "
+        "the ships, props and emitters the cutscene moves, shows and switches, and the material parameters and "
+        "level lights it keys"
+    )
+    bl_options = {"REGISTER", "UNDO"}
+
+    filename_ext = ".pcc"
+    filter_glob: StringProperty(default="*.pcc", options={"HIDDEN"})
+
+    cutscene: StringProperty(
+        name="Cutscene",
+        description=(
+            "Name (or part of it) of the cutscene to import, e.g. ANIMCUTSCENE_proear_trial_reapers. "
+            "Leave empty when the package has a single cutscene with cameras. "
+            "The System Console lists the package's cutscenes"
+        ),
+        default="",
+    )
     # Set by the sidebar's cutscene list, which has already picked the package and the cutscene:
     # show the options in a dialog instead of the file browser
     from_sidebar: BoolProperty(default=False, options={"HIDDEN", "SKIP_SAVE"})
@@ -961,16 +1069,7 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
                 )
                 mesh_builder = MeshBuilder(resolver=resolver, mat_builder=mat_builder)
                 if want_actors:
-                    faces = None
-                    if self.player_save.strip() and self.player != "NONE":
-                        save = bpy.path.abspath(self.player_save.strip())
-                        faces = save_player_faces(save, resolver, mesh_builder)
-                        want = "HMF" if self.player == "FEMALE" else "HMM"
-                        if faces and want not in faces:
-                            note_issue(
-                                resolver, "save morph head", os.path.basename(save),
-                                ValueError(f"the save's Shepard is {'female' if 'HMF' in faces else 'male'}: the stand-in keeps the default face"),
-                            )
+                    faces = _save_faces(self, resolver, mesh_builder)
                     actors = build_cutscene_actors(
                         pkg, cs, resolver, mesh_builder,
                         collection=stats.collection, scene=context.scene,
@@ -998,85 +1097,280 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper):
                     materials=self.keyed_materials, lights=self.keyed_lights, finder=finder,
                 )
         issues.print_report(f"{pkg.name} cutscene import")
-        msg = f"Imported {cs.name}: {stats.cameras} cameras, {stats.markers} cuts, {stats.frames} frames"
-        if stats.dof_keys:
-            msg += f", {stats.dof_keys} depth-of-field keys"
-            if stats.dof_tracks_left_out:
-                print(f"    {stats.dof_tracks_left_out} more depth-of-field tracks left out: the cameras follow the first")
-        if actors is not None:
-            msg += f", {len(actors.characters) + len(actors.stand_ins)} characters, {len(actors.props)} props"
-            for group, source in actors.player_faces.items():
-                print(f"    {group.rstrip('_')}'s face: {source}")
-            for label, names in (
-                ("stand-in", actors.stand_ins),
-                ("in their reference pose (the game picks their gestures at runtime)", actors.posed),
-                ("plot variants left out", actors.alternates),
-                ("not found", actors.missing),
-                ("spawned by the game at runtime (not in the map's packages)", actors.runtime),
-            ):
-                if names:
-                    print(f"    {label}: {', '.join(names)}")
-        if effects is not None:
-            if effects.meshes:
-                msg += f", {len(effects.meshes)} moved meshes"
-                print(f"    moved meshes: {', '.join(effects.meshes)}")
-            n_empties = len(effects.emitters) + len(effects.flares)
-            if n_empties:
-                msg += f", {n_empties} emitters"
-                print(f"    emitters and lens flares as empties: {', '.join(effects.emitters + effects.flares)}")
-            if effects.attached:
-                print(f"    {effects.attached} attached actors follow the ones the cutscene moves")
-            if effects.toggled or effects.shown:
-                print(f"    keyed: {effects.toggled} toggle tracks, {effects.shown} visibility tracks")
-            for label, names in (
-                ("spawned by the game at runtime (not in the map's packages)", effects.runtime),
-                ("given to the cutscene at runtime", effects.unbound),
-            ):
-                if names:
-                    print(f"    {label}: {', '.join(names)}")
-            if effects.other:
-                print("    nothing to build for: " + ", ".join(f"{n} {c}" for c, n in sorted(effects.other.items())))
-        hidden = (actors.level_copies_hidden if actors is not None else 0) + (effects.level_copies_hidden if effects is not None else 0)
-        if hidden:
-            print(f"    {hidden} level objects hidden: the cutscene has its own copies of those actors")
-        if lights is not None and lights.rigs:
-            msg += f", {len(lights.rigs)} light rigs"
-            print(f"    light rigs: {lights.lights} lights on {', '.join(n.rstrip('_') for n in lights.rigs)}; {lights.keys} lighting keys")
-            if lights.level_lights_excluded:
-                print(f"    {lights.level_lights_excluded} level lights no longer light the rig-lit characters")
-            for label, n in (("keys that light from the level (rim light only)", lights.level_keys),
-                             ("camera-relative rim lights placed from the key light", lights.camera_rims)):
-                if n:
-                    print(f"    {n} {label}")
-            if lights.missing_rigs:
-                print(f"    light rigs not found: {', '.join(lights.missing_rigs)}")
-        if keyed is not None:
-            if keyed.params:
-                msg += f", {len(keyed.params)} keyed material parameters"
-                print(f"    material parameters keyed on {keyed.materials} materials: {', '.join(keyed.params)}")
-            if keyed.unwired:
-                print(f"    keyed onto a node the material graph doesn't use (wire it by hand): {', '.join(keyed.unwired)}")
-            if keyed.lights:
-                msg += f", {len(keyed.lights)} keyed lights"
-                print(f"    level lights keyed ({keyed.light_objects} objects): {', '.join(keyed.lights)}")
-            for label, names in (
-                ("material instances no material in the file uses (import the level first)", keyed.missing_materials),
-                ("lights not in the scene (import the level first)", keyed.missing_lights),
-                ("keyed actors spawned by the game at runtime", keyed.runtime),
-                ("keyed actors given to the cutscene at runtime", keyed.unbound),
-            ):
-                if names:
-                    print(f"    {label}: {', '.join(names)}")
-            if keyed.other:
-                print("    tracks not keyed: " + ", ".join(f"{n} {c}" for c, n in sorted(keyed.other.items())))
-        if stats.gameplay_cuts:
-            print(f"    {stats.gameplay_cuts} cuts back to the gameplay camera (no marker; the previous camera stays live)")
-        if stats.skipped_cameras:
-            msg += f"; {len(stats.skipped_cameras)} cameras left out (see System Console)"
-            for s in stats.skipped_cameras:
-                print(f"    camera left out: {s}")
+        msg = _cinematic_message(cs.name, stats, actors, effects, lights, keyed)
         _report_result(self, msg, issues)
         return {"FINISHED"}
+
+
+def pick_start(starts, query: str):
+    """The start action a conversation query names: a conversation name (exact, case ignored) or
+    a start action's path, else a unique substring of either; an empty query takes the only
+    conversation played on a stage. Several starts of one conversation: the first with a stage.
+    Returns (start or None, candidates)."""
+    q = query.strip().lower()
+    staged = [s for s in starts if s.stage.actors or s.stage.tags]
+    if not q:
+        cands = staged
+    else:
+        cands = [s for s in starts if q in (s.conv_name.lower(), s.name.lower())]
+        if not cands:
+            cands = [s for s in starts if q in s.conv_path.lower() or q in s.name.lower()]
+    convs = {s.conv_path.lower() for s in cands}
+    if len(convs) == 1:
+        best = next((s for s in cands if s.stage.actors or s.stage.tags), cands[0])
+        return best, cands
+    return None, cands
+
+
+class IMPORT_SCENE_OT_me3_conversation(bpy.types.Operator, ImportHelper, _CinematicOptions):
+    bl_idname = "import_scene.me3_conversation"
+    bl_label = "Import Mass Effect Conversation (.pcc)"
+    bl_description = (
+        "Import a conversation from a level package: one line, or the conversation played through, on the stage "
+        "it plays on, with the stage's cameras, the line's own cameras and cuts, the actors on the stage's marks "
+        "in their starting poses, and the characters, props, lights and materials the line keys"
+    )
+    bl_options = {"REGISTER", "UNDO"}
+
+    filename_ext = ".pcc"
+    filter_glob: StringProperty(default="*.pcc", options={"HIDDEN"})
+
+    conversation: StringProperty(
+        name="Conversation",
+        description=(
+            "Name (or part of it) of the conversation, e.g. cat002_shuttle_ride_m_dlg, or of the Kismet action that "
+            "starts it. Leave empty when the level starts a single conversation on a stage. The System Console lists "
+            "the level's conversations"
+        ),
+        default="",
+    )
+    line: StringProperty(
+        name="Line",
+        description="The line to import: E<n> for entry n, R<n> for reply n. Empty: the conversation's first line",
+        default="",
+    )
+    play_through: BoolProperty(
+        name="Play Through",
+        description=(
+            "Import the conversation played through instead of one line: from its first line, taking the first "
+            "branch at every choice (the game picks them by plot and by the player), lines back to back, each "
+            "line's actors shown while it plays"
+        ),
+        default=False,
+    )
+    performers: BoolProperty(
+        name="Actors on Marks",
+        description=(
+            "Stand the actors the conversation puts on the stage's marks (Node1 ...) on their mark, the player "
+            "among them, when the line doesn't move them itself"
+        ),
+        default=True,
+    )
+    starting_poses: BoolProperty(
+        name="Starting Poses",
+        description=(
+            "Hold each actor in the starting pose the line's gesture tracks give it (seated, holding a rail, arms "
+            "crossed). The gestures the game plays during the line are left out"
+        ),
+        default=True,
+    )
+    from_sidebar: BoolProperty(default=False, options={"HIDDEN", "SKIP_SAVE"})
+
+    def invoke(self, context, event):
+        if self.from_sidebar:
+            what = self.conversation + (f" {self.line}" if self.line and not self.play_through else "")
+            return context.window_manager.invoke_props_dialog(
+                self, width=420, title=f"Import {what}", confirm_text="Import", translate=False,
+            )
+        return ImportHelper.invoke(self, context, event)
+
+    def execute(self, context):
+        return _run_guarded(self, f"Importing {os.path.basename(self.filepath)}", lambda: self._import(context))
+
+    def _options(self) -> ConversationLineOptions:
+        return ConversationLineOptions(
+            depth_of_field=self.depth_of_field, camera_markers=self.camera_markers, fit_scene_range=self.fit_scene_range,
+            characters=self.characters, props=self.props, player=self.player, moved_actors=self.moved_actors,
+            effects=self.effects, hide_level_copies=self.hide_level_copies, light_rigs=self.light_rigs,
+            keyed_materials=self.keyed_materials, keyed_lights=self.keyed_lights, performers=self.performers,
+            starting_poses=self.starting_poses,
+        )
+
+    def _import(self, context) -> set:
+        resolver = resolver_for_file(context, self.filepath)
+        pkg = resolver.get_package(self.filepath)
+        if pkg is None:
+            self.report({"ERROR"}, f"Failed to open {self.filepath}")
+            return {"CANCELLED"}
+        starts = list_start_conversations(pkg)
+        print(f"[ME3] {pkg.name}: {len(starts)} conversations started")
+        for s in starts:
+            stage = ", ".join(s.stage.tags) or ("bound" if s.stage.actors else "none")
+            print(f"    {s.conv_name} (stage: {stage}) from {s.name}")
+        start, cands = pick_start(starts, self.conversation)
+        if start is None:
+            if not cands:
+                what = f"matches '{self.conversation}'" if self.conversation.strip() else "plays on a stage"
+                self.report({"ERROR"}, f"No conversation of {pkg.name} {what}. See System Console for the list.")
+            else:
+                names = sorted({c.conv_name for c in cands})
+                shown = ", ".join(names[:5]) + (", ..." if len(names) > 5 else "")
+                self.report({"ERROR"}, f"{len(names)} conversations match; type one in Conversation: {shown}")
+            return {"CANCELLED"}
+        hit = find_conversation(resolver, pkg, start)
+        if hit is None:
+            self.report({"ERROR"}, f"{start.conv_path} not found (it should be in {pkg.name}_LOC_INT)")
+            return {"CANCELLED"}
+        conv_pkg, conv_exp = hit
+        conv = parse_conversation(conv_pkg, conv_exp)
+        path = conv.default_path()
+        if self.play_through:
+            nodes = path
+        else:
+            node = conv.node(self.line) if self.line.strip() else next((n for n in path if n.interp_uindex), None)
+            if node is None and not self.line.strip():
+                node = next(iter(conv.lines()), None)
+            if node is None or not node.interp_uindex:
+                why = f"{self.line} has no Matinee" if node is not None else (f"no line {self.line}" if self.line.strip() else "no line has a Matinee")
+                self.report({"ERROR"}, f"{conv.name}: {why}")
+                return {"CANCELLED"}
+            nodes = [node]
+        opt = self._options()
+        with resolver.collect_issues() as issues, resolver.large_cache():
+            mesh_builder = None
+            if self.characters or self.props or self.moved_actors or self.effects:
+                mat_builder = (
+                    MaterialBuilder(resolver=resolver, max_texture_size=int(self.max_texture_size), import_textures=True)
+                    if self.import_materials
+                    else None
+                )
+                mesh_builder = MeshBuilder(resolver=resolver, mat_builder=mat_builder)
+            faces = _save_faces(self, resolver, mesh_builder) if mesh_builder is not None and (self.characters or self.props) else None
+            if self.play_through:
+                result = import_conversation_path(pkg, start, conv_pkg, conv, nodes, resolver, mesh_builder,
+                                                  scene=context.scene, options=opt, player_faces=faces)
+                lines = result.lines
+            else:
+                lines = [import_conversation_line(pkg, start, conv_pkg, conv, nodes[0], resolver, mesh_builder,
+                                                  scene=context.scene, options=opt, player_faces=faces)]
+        issues.print_report(f"{pkg.name} conversation import")
+        for st in lines:
+            print(f"[ME3] {st.cutscene.name} ({conv.speaker_name(conv.node(st.cutscene.name.rsplit('.', 1)[-1]))}, {st.cutscene.length:.1f} s)")
+            msg = _conversation_line_message(st)
+        if self.play_through:
+            msg = f"Imported {conv.name} played through: {len(lines)} lines, {result.frames} frames"
+            if not lines:
+                msg += " (no line on the path has a Matinee)"
+        _report_result(self, msg, issues)
+        return {"FINISHED"}
+
+
+def _conversation_line_message(st) -> str:
+    """The report of one conversation line (details to the System Console)."""
+    msg = _cinematic_message(st.cutscene.name, st.cameras, st.actors, st.effects, st.lights, st.keyed)
+    if st.stage:
+        print(f"    stage {st.stage}: {st.cameras.stage_cameras} stage cameras")
+    elif st.stage_missing:
+        print(f"    no stage: {st.stage_missing}")
+    if st.cameras.missing_stage_cameras:
+        print(f"    stage cameras the stage doesn't have (the previous camera stays live): {', '.join(st.cameras.missing_stage_cameras)}")
+    p = st.performers
+    if p is not None:
+        on_marks = p.characters + p.stand_ins + p.props
+        if on_marks:
+            msg += f", {len(on_marks)} on the stage's marks"
+            print(f"    on the stage's marks: {', '.join(on_marks)}")
+        if p.runtime or p.missing:
+            print(f"    performers given at runtime (squad mates) or not found: {', '.join(p.runtime + p.missing)}")
+    if st.posed:
+        msg += f", {st.posed} starting poses"
+    if st.poses_missing:
+        print(f"    starting poses not found: {', '.join(st.poses_missing)}")
+    return msg
+
+
+class ME3_OT_list_conversations(bpy.types.Operator):
+    bl_idname = "me3.list_conversations"
+    bl_label = "List Conversations"
+    bl_description = "List the conversations the chosen level starts, with the stage they play on and their lines"
+
+    def execute(self, context):
+        return _run_guarded(self, "Listing conversations", lambda: self._list(context))
+
+    def _list(self, context) -> set:
+        props = context.scene.me3_props
+        src = bpy.path.abspath(props.conversation_package.strip())
+        if not src:
+            self.report({"ERROR"}, "Choose a level package (.pcc path or package name) first.")
+            return {"CANCELLED"}
+        resolver, pkg = _open_package(context, src)
+        if pkg is None:
+            self.report({"ERROR"}, f"Package not found: {src}")
+            return {"CANCELLED"}
+        starts = list_start_conversations(pkg)
+        props.conversation_items.clear()
+        props.conv_line_items.clear()
+        seen = set()
+        for s in starts:
+            key = (s.conv_path.lower(), tuple(s.stage.actors), tuple(s.stage.tags))
+            if key in seen:
+                continue
+            seen.add(key)
+            it = props.conversation_items.add()
+            it.name = s.conv_name
+            it.start = s.name
+            if s.stage.tags:
+                it.stage = s.stage.tags[0]
+            elif s.stage.actors:
+                exp = pkg.get_export(s.stage.actors[0]) if s.stage.actors[0] > 0 else None
+                it.stage = (f"{exp.object_name}_{exp.object_number - 1}" if exp.object_number > 0 else exp.object_name) if exp else "bound"
+            try:
+                hit = find_conversation(resolver, pkg, s)
+                if hit is not None:
+                    conv = parse_conversation(*hit)
+                    it.lines = len(conv.lines())
+                    it.path_lines = sum(1 for n in conv.default_path() if n.interp_uindex)
+            except Exception as ex:
+                note_issue(resolver, "conversation", s.conv_path, ex)
+        props.conversation_package_loaded = src if os.path.isfile(src) else (pkg.path if os.path.isfile(pkg.path) else pkg.name)
+        items = props.conversation_items
+        first = next((i for i, it in enumerate(items) if it.stage and it.lines), 0)
+        props.active_conversation_index = first  # fills the line list
+        staged = sum(1 for it in items if it.stage)
+        self.report({"INFO"}, f"{pkg.name}: {len(items)} conversations, {staged} on a stage")
+        return {"FINISHED"}
+
+
+def refresh_conversation_lines(context) -> None:
+    """Fill the line list with the picked conversation's lines (speaker, length, on the default path)."""
+    props = context.scene.me3_props
+    props.conv_line_items.clear()
+    i = props.active_conversation_index
+    if not (0 <= i < len(props.conversation_items)) or not props.conversation_package_loaded:
+        return
+    item = props.conversation_items[i]
+    resolver, pkg = _open_package(context, props.conversation_package_loaded)
+    if pkg is None:
+        return
+    start = next((s for s in list_start_conversations(pkg) if s.name == item.start), None)
+    hit = find_conversation(resolver, pkg, start) if start is not None else None
+    if hit is None:
+        return
+    c_pkg = hit[0]
+    conv = parse_conversation(*hit)
+    on_path = {(n.kind, n.index) for n in conv.default_path()}
+    from ..me3_io.properties import parse_export_properties
+
+    for n in conv.lines():
+        it = props.conv_line_items.add()
+        it.name = n.label
+        it.speaker = conv.speaker_name(n)
+        it.on_path = (n.kind, n.index) in on_path
+        try:
+            it.length = float(parse_export_properties(c_pkg, c_pkg.get_export(n.interp_uindex))[0].get("InterpLength", 0.0) or 0.0)
+        except Exception:
+            it.length = 0.0
+    props.active_conv_line_index = 0
 
 
 class ME3_OT_list_anim_sequences(bpy.types.Operator):

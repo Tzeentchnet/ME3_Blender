@@ -22,6 +22,7 @@ from .operators import (
     PERSISTENT_KINDS,
     PUSH_TO_NLA_DESC,
     TEX_SIZE_ITEMS,
+    refresh_conversation_lines,
     refresh_sublevel_list,
 )
 
@@ -75,6 +76,32 @@ class ME3CutsceneItem(bpy.types.PropertyGroup):
     groups: IntProperty(name="Groups")
     cameras: IntProperty(name="Cameras")
     cuts: IntProperty(name="Cuts")
+
+
+class ME3ConversationItem(bpy.types.PropertyGroup):
+    name: StringProperty(name="Conversation")  # the BioConversation's name
+    start: StringProperty(name="Start Action")  # the Kismet path of the action that starts it (unique)
+    stage: StringProperty(name="Stage")  # the stage's tag or actor name; "" for none
+    lines: IntProperty(name="Lines")
+    path_lines: IntProperty(name="Lines Played Through")
+
+
+class ME3ConvLineItem(bpy.types.PropertyGroup):
+    name: StringProperty(name="Line")  # E<n> / R<n>
+    speaker: StringProperty(name="Speaker")
+    length: FloatProperty(name="Length", subtype="TIME_ABSOLUTE", unit="TIME_ABSOLUTE")
+    on_path: BoolProperty(name="Played Through")
+
+
+def conversation_item_shown(item, props) -> bool:
+    return anim_item_shown(item, props.conversation_filter) and (bool(item.stage) or not props.conversation_stage_only)
+
+
+def _on_conversation_picked(self, context):
+    try:
+        refresh_conversation_lines(context)
+    except Exception as ex:  # a list callback has nowhere to report
+        print(f"[ME3] conversation lines: {ex}")
 
 
 class ME3SceneProperties(bpy.types.PropertyGroup):
@@ -175,6 +202,31 @@ class ME3SceneProperties(bpy.types.PropertyGroup):
         default="",
         options={"TEXTEDIT_UPDATE"},
     )
+    conversation_package: StringProperty(
+        name="Level",
+        description="Level package whose conversations to list: a .pcc file, or a package name from the game folder "
+        "(e.g. BioA_Cat002_050Shuttle). Its conversations are in the level's _LOC_INT package",
+        subtype="FILE_PATH",
+        default="",
+    )
+    conversation_package_loaded: StringProperty(name="Listed Level", default="")
+    conversation_items: CollectionProperty(type=ME3ConversationItem)
+    active_conversation_index: IntProperty(name="Active Conversation", default=0, update=_on_conversation_picked)
+    conversation_filter: StringProperty(
+        name="Filter",
+        description="Show only conversations whose name contains this text (case ignored)",
+        default="",
+        options={"TEXTEDIT_UPDATE"},
+    )
+    conversation_stage_only: BoolProperty(
+        name="On a Stage Only",
+        description="Show only the conversations that play on a stage. The others are barks and ambient lines "
+        "without cameras",
+        default=True,
+    )
+    conv_line_items: CollectionProperty(type=ME3ConvLineItem)
+    active_conv_line_index: IntProperty(name="Active Line", default=0)
+
     cutscene_cameras_only: BoolProperty(
         name="With Cameras Only",
         description="Show only the cutscenes that have a camera. The others move actors without one and can "
@@ -254,6 +306,37 @@ class ME3_UL_cutscene_list(bpy.types.UIList):
         sub = row.row()
         sub.alignment = "RIGHT"
         sub.label(text=f"{item.length:.1f} s  {item.cameras} cam  {item.cuts} cuts")
+
+
+class ME3_UL_conversation_list(bpy.types.UIList):
+    """A level's conversations with the stage they play on and their lines."""
+
+    def filter_items(self, context, data, propname):
+        items = getattr(data, propname)
+        return [self.bitflag_filter_item if conversation_item_shown(it, data) else 0 for it in items], []
+
+    def draw_filter(self, context, layout):
+        pass
+
+    def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
+        row = layout.row(align=True)
+        row.active = bool(item.stage)
+        row.label(text=item.name, icon="OUTLINER_OB_SPEAKER")
+        sub = row.row()
+        sub.alignment = "RIGHT"
+        sub.label(text=f"{item.lines} lines")
+
+
+class ME3_UL_conv_line_list(bpy.types.UIList):
+    """The picked conversation's lines: label, speaker, length; lines off the played-through path dimmed."""
+
+    def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
+        row = layout.row(align=True)
+        row.active = item.on_path
+        row.label(text=f"{item.name}  {item.speaker}", icon="REC" if item.on_path else "DOT")
+        sub = row.row()
+        sub.alignment = "RIGHT"
+        sub.label(text=f"{item.length:.1f} s")
 
 
 class VIEW3D_PT_me3_importer(bpy.types.Panel):
@@ -414,3 +497,54 @@ class VIEW3D_PT_me3_cutscenes(bpy.types.Panel):
         op.filepath = props.cutscene_package_loaded
         op.cutscene = item.name
         op.from_sidebar = True
+
+
+class VIEW3D_PT_me3_conversations(bpy.types.Panel):
+    bl_label = "Conversations"
+    bl_idname = "VIEW3D_PT_me3_conversations"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "Mass Explorer"
+    bl_parent_id = "VIEW3D_PT_me3_importer"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        layout = self.layout
+        props = context.scene.me3_props
+        layout.prop(props, "conversation_package")
+        layout.operator("me3.list_conversations", icon="FILE_REFRESH")
+        items = props.conversation_items
+        if not items:
+            return
+        row = layout.row(align=True)
+        row.prop(props, "conversation_filter", text="", icon="VIEWZOOM")
+        row.prop(props, "conversation_stage_only", text="", icon="OUTLINER_OB_ARMATURE")
+        layout.template_list("ME3_UL_conversation_list", "", props, "conversation_items", props,
+                             "active_conversation_index", rows=4)
+        i = props.active_conversation_index
+        item = items[i] if 0 <= i < len(items) and conversation_item_shown(items[i], props) else None
+        if item is None:
+            layout.label(text="Pick a conversation in the list", icon="INFO")
+            return
+        col = layout.column(align=True)
+        col.label(text=f"Stage: {item.stage or 'none'}; {item.lines} lines, {item.path_lines} played through")
+        if props.conv_line_items:
+            layout.template_list("ME3_UL_conv_line_list", "", props, "conv_line_items", props, "active_conv_line_index", rows=5)
+        j = props.active_conv_line_index
+        line = props.conv_line_items[j] if 0 <= j < len(props.conv_line_items) else None
+        row = layout.row(align=True)
+        sub = row.row(align=True)
+        sub.enabled = line is not None
+        op = sub.operator("import_scene.me3_conversation", text="Import Line", icon="IMPORT")
+        op.filepath = props.conversation_package_loaded
+        op.conversation = item.start
+        op.line = line.name if line is not None else ""
+        op.play_through = False
+        op.from_sidebar = True
+        op = row.operator("import_scene.me3_conversation", text="Play Through", icon="PLAY")
+        op.filepath = props.conversation_package_loaded
+        op.conversation = item.start
+        op.line = ""
+        op.play_through = True
+        op.from_sidebar = True
+        layout.label(text="Import the level first: the lines play in it", icon="INFO")

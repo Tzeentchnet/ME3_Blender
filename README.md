@@ -8,6 +8,7 @@
 - **Animations**: AnimSets/AnimSequences converted into Blender 5 layered Actions (one action per sequence), picked from a list in the sidebar or imported in bulk
 - **Levels**: `BioP_*` persistent levels with their `BioA_*`/`BioD_*` streaming sub-levels, mesh instances, collection actors, skeletal actors and lights, organised into collections. Characters are left out by default. The first game names its levels differently (`BIOA_NOR00` with `_ART`, `_LAY` and `_DSG` sub-levels); see [Games](#games)
 - **Cutscenes**: a Matinee cutscene's cameras (animated with their field of view and depth of field, whether they ride an imported camera boom or are keyframed in Matinee, the director's cuts as camera markers on the timeline), the characters and props it animates, playing their sequences on NLA strips, the characters' cinematic light rigs, the ships, props and emitters it moves, shows and switches, and the material parameters and level lights it keys; picked from a list in the sidebar or by name
+- **Conversations**: a stage conversation's lines, one at a time or played through back to back, with the stage's cameras cut to as the line names them, the line's own cameras and actors, the player stand-in and the characters on their marks in their starting poses; picked from a list in the sidebar or by name
 
 Everything is parsed in pure Python and NumPy. You don't need any external tools, converters or ME3Explorer/Legendary Explorer exports.
 
@@ -177,6 +178,7 @@ Then adjust to taste:
 | Mass Effect Models (.pcc) | `import_scene.me3_models` | Every `StaticMesh` and/or `SkeletalMesh` in the package, into a `<package>_Models` collection |
 | Mass Effect Animations (.pcc) | `import_scene.me3_animset` | Every `AnimSequence` in the package's AnimSets, as Actions on the **active armature** |
 | Mass Effect Cutscene (.pcc) | `import_scene.me3_cutscene` | A Matinee cutscene's cameras, camera cuts, characters, props, light rigs, moved actors, emitters, keyed materials and lights (see below) |
+| Mass Effect Conversation (.pcc) | `import_scene.me3_conversation` | A stage conversation's lines from a level package, with the stage's cameras and the performers on their marks (see below) |
 
 Each entry reads the picked file with the game install it lies in (base game, DLC and texture caches of that game), so a Legendary Edition Mass Effect 1 package imports correctly while the sidebar is set to another game. A `.pcc` outside any install is read with the configured game directory when it holds that file's game.
 
@@ -213,6 +215,14 @@ Each entry reads the picked file with the game install it lies in (base game, DL
 
 Cameras and actors are in the level's own coordinates, so they line up with the level imported with the sidebar: for the Earth trial, import `BioA_ProEar_200` and `BioA_ProEar_210` (and `BioD_ProEar_130Trial` for the room's props). The split of a rig into key and fill light is rebuilt from the rig's data, not read from the game's code, and the rig's faint ambient rest is left out (see [file formats](docs/file-formats.md) 3.8), so expect the look to be close, not exact. Not imported yet: facial animation (FaceFX); gestures, so characters that only play them stand in their reference pose; actors the game spawns at runtime (the shuttles and husks in the Normandy's arrival), so some shots still frame empty sky; the particles of emitters; material parameters of instances the game hands the cutscene at runtime (the Geth Consensus), and lights' moves, fog, bloom and other post-process tracks; sound and subtitles. Moved actors far from any level light (the Normandy in the sky) render dark: the game lights them with a light environment that isn't rebuilt for them. The import reports how many cameras it left out.
 
+**Conversation options:** the cutscene options above, plus *Conversation*, *Line*, *Play Through*, *Performers* and *Starting Poses*. Pick the **level** package that starts the conversation, for example `BioA_Cat002_050Shuttle` (the shuttle in the third game) or `BioD_Nor_141aJacob` (Jacob on the second game's Normandy); the lines themselves are read from its `_LOC_INT` package. The System Console lists the level's conversations with their stage. *Conversation* takes a conversation's name (`cat002_shuttle_ride_m_dlg`) or part of it; leave it empty when the level has a single conversation on a stage. *Line* takes a node of the tree, `E0` for entry 0 or `R3` for reply 3; leave it empty for the first line. *Play Through* imports the conversation's default path instead (each line's first choice, until the tree ends or comes back to a line), back to back on the timeline.
+
+- Each line is a small cutscene and imports like one, into a collection named `<conversation>.<line>` (`cat002_shuttle_ride_m_dlg.R0`). Lines play on the conversation's stage, so **import the level first** to see the room.
+- A line picks its shots in two ways: it cuts to the stage's own cameras, which become cameras named `<stage>_<camera>` (`BioStage_104_cam1_2_2`) with the stage's field of view, near plane and focus, or to cameras it keys itself, which import as a cutscene's do. The markers cut between both. A camera the line names but the stage lacks is listed in the console.
+- **Performers** (on by default): the characters the conversation puts on the stage's marks (`Node1`, `Node2` …), the player included, stand on their mark facing the way it does, unless the line moves them itself. Squad mates are handed to the conversation while the game runs, are in no package and are left out; the console lists them.
+- **Starting Poses** (on by default): each character a line gives gestures takes their starting pose (seated, arms crossed, holding a rifle), held on an NLA track *Starting pose*. The gestures themselves are not imported.
+- With *Play Through*, the lines go under one collection named after the conversation, each starting where the last one ended. Each line's cameras, actors and effects show only during its own frames; the stage cameras are shared.
+
 ### 3. Pick animations (Mass Explorer sidebar tab → Animations)
 
 To choose individual sequences instead of importing a whole package:
@@ -228,6 +238,13 @@ To choose individual sequences instead of importing a whole package:
 2. Open the **Cutscenes** sub-panel and set **Package** to a `.pcc` file, or type a package name from the scanned install (for example `BioD_ProEar_140Invasion` or `BioD_Cat002_100Intro`).
 3. Click **List Cutscenes**. Each cutscene is listed with its length, cameras and cuts. Many packages also hold Matinee sequences without a camera (the shuttle prefabs in `BioD_Cat002_100Intro`, Anderson's moves in `BioD_ProEar_400`); the camera button next to the search field hides them, and is on by default. Type in the search field to narrow the list.
 4. Pick one and click **Import Cutscene**. A dialog shows the options of the File → Import entry; **Import** brings that cutscene in.
+
+### 5. Pick a conversation (Mass Explorer sidebar tab → Conversations)
+
+1. Import the level first.
+2. Open the **Conversations** sub-panel, set **Package** to the level package that starts the conversations (for example `BioA_Cat002_050Shuttle`) and click **List Conversations**. Each conversation is listed with its stage and its line count; conversations without a stage (barks, ambient chatter) are greyed out and hidden by the stage button next to the search field.
+3. Pick one: its lines are listed below with their speaker and length, those off the default path dimmed.
+4. Click **Import Line** for the picked line, or **Play Through** for the default path. A dialog shows the options of the File → Import entry.
 
 ### Typical character workflow
 
@@ -249,6 +266,7 @@ To choose individual sequences instead of importing a whole package:
 - Ambient poses (see **Ambient Poses**) cover Mass Effect 3's characters, Mass Effect 2's lite pawns, the characters the looping Matinee vignettes of the three games put to work, and the meshes the three games pose with an animation node. Characters at action stations (most of Mass Effect 1's and Mass Effect 2's `BioPawn`s) stay in their reference pose. A vignette that walks its actor along a path loops in place where the path starts. The heads of Mass Effect 3's crowd actors (`SFXSkeletalMeshActor`) are missing: the game picks them at run time.
 - Morph targets are not imported as shape keys. Morph heads (`BioMorphFace`) are applied to the head mesh itself, so a face can't be blended back to the base head.
 - The original 2007 and 2010 PC releases of Mass Effect 1 and 2 are not read, only their Legendary Edition versions. Legendary Edition needs Windows, for the game's Oodle DLL.
+- Conversations: squad mates, the gestures characters play while they talk, lip sync, voice and subtitles are not imported, and the stage cameras' height adjustments are not applied. Depth of field on stage cameras looks softer than in the game (see *Depth of Field* above). In the second game the speakers are listed by number.
 - Cutscenes were built and checked against Mass Effect 3. In the first two games they import their cameras and the actors placed in the level, but more of their characters are handed to the cutscene while the game runs, and those are missing.
 - Light intensities are rough conversions; expect to re-balance lighting. Each light keeps its UE3 `me3_brightness`, `me3_radius` and `me3_falloff_exponent` as custom properties. Lights end at their UE3 radius in EEVEE (*Custom Distance*). Cycles ignores that setting. For the in-game look, use **Light-Maps** instead of re-balancing (see [Getting the in-game look](#getting-the-in-game-look)).
 - Light-maps add no specular highlight, and their overall brightness hasn't been checked against the game (see [ROADMAP.md](docs/ROADMAP.md), N7).
@@ -290,7 +308,7 @@ $env:LE_ROOT = "D:\Games\Mass Effect Legendary Edition"
 # Parsers: packages, textures, meshes, materials, animations, levels and cutscenes of all three games
 python tests\test_legendary_parsers.py
 
-# In Blender: scan, level import with light-maps, BC5/BC7 textures, models, animations and a cutscene per game
+# In Blender: scan, level import with light-maps, BC5/BC7 textures, models, animations, a cutscene per game, stage cameras and a conversation per game
 & "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" -b --factory-startup --python tests\test_blender_legendary.py
 ```
 

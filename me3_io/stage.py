@@ -18,9 +18,10 @@ See docs/file-formats.md 3.14.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from .asset_resolver import AssetResolver
 from .package import ExportEntry, ME3Package
@@ -153,3 +154,42 @@ def stage_cameras(
     cams = [c for c in (_camera(e, "sCameraTag") for e in type_props.get("m_CameraList") or []) if c is not None]
     custom = {str(c.get("m_sCameraName", "")).lower(): c for c in (found.get("m_CameraCustomList", (None, []))[1] or [])}
     return [_customised(c, custom[c.tag.lower()]) if c.tag.lower() in custom else c for c in cams]
+
+
+# ---------------------------------------------------------------------------
+# The stage's bones in the world (conversation import)
+# ---------------------------------------------------------------------------
+
+Matrix = Tuple[float, ...]  # UE3 row-major 4x4: a point p maps to p * M
+
+
+def _bone_local(position: Sequence[float], q: Sequence[float]) -> Matrix:
+    x, y, z, w = q
+    # Rows are the rotated axes (the transpose of the column-vector rotation matrix)
+    return (
+        1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w), 0.0,
+        2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w), 0.0,
+        2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y), 0.0,
+        float(position[0]), float(position[1]), float(position[2]), 1.0,
+    )
+
+
+def ref_bone_frames(bones) -> Dict[str, Tuple[str, Matrix]]:
+    """Each bone of a skeletal mesh's reference pose in mesh space, as UE3 row matrices, by
+    lower-cased name: (bone name, matrix). `bones` are RefBones (name, parent_index, position,
+    orientation as x, y, z, w), parents first, as the mesh builder reads them."""
+    from .level import mul_ue3_row_matrices
+
+    world: List[Matrix] = []
+    for i, b in enumerate(bones):
+        m = _bone_local(b.position, b.orientation)
+        p = b.parent_index
+        world.append(mul_ue3_row_matrices(m, world[p]) if i > 0 and 0 <= p < i else m)
+    return {b.name.lower(): (b.name, world[i]) for i, b in enumerate(bones)}
+
+
+def mark_placement(world: Matrix) -> Tuple[Tuple[float, float, float], float]:
+    """A performer mark's world matrix as (location, yaw in degrees): where an actor on it stands
+    and the way its +X faces, level with the floor."""
+    yaw = math.degrees(math.atan2(world[1], world[0]))
+    return (world[12], world[13], world[14]), yaw

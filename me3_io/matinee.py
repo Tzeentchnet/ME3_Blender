@@ -195,6 +195,18 @@ class SwitchKey:
 
 
 @dataclass(slots=True)
+class StageCameraKey:
+    """One BioEvtSysTrackSwitchCamera key: from `time`, the conversation's stage camera is the one
+    tagged `tag` (a camera of the BioStage the conversation plays on; see me3_io.stage).
+
+    The track keeps its cameras (m_aCameras, nmStageSpecificCam) and their times (m_aTrackKeys)
+    in two lists, paired by index."""
+
+    time: float
+    tag: str
+
+
+@dataclass(slots=True)
 class DofKey:
     """One BioEvtSysTrackDOF key: a BioDOFTrackData paired with its m_aTrackKeys time.
 
@@ -290,6 +302,8 @@ class InterpTrack:
     lighting_keys: List[LightingKey] = field(default_factory=list)
     # BioEvtSysTrackDOF
     dof_keys: List[DofKey] = field(default_factory=list)
+    # BioEvtSysTrackSwitchCamera: the stage camera a conversation line switches to
+    stage_camera_keys: List[StageCameraKey] = field(default_factory=list)
     # InterpTrackToggle (particle systems on and off) / InterpTrackVisibility (the actor's bHidden)
     toggle_keys: List[SwitchKey] = field(default_factory=list)
     visibility_keys: List[SwitchKey] = field(default_factory=list)
@@ -498,6 +512,10 @@ class Cutscene:
     looping: bool = False  # the SeqAct_Interp's bLooping: a vignette that plays over and over
     # The SeqAct_Interp's Anchor link: what IMF_AnchorObject Move tracks are keyed relative to
     anchor: GroupBinding = field(default_factory=GroupBinding)
+    # Set by the caller when the anchor is known some other way: a conversation line's empty
+    # Anchor link stands for the conversation's stage, in the level package (UE3 row matrix, name)
+    anchor_world: Optional[Tuple[float, ...]] = None
+    anchor_name: str = ""
 
     def group(self, name: str) -> Optional[InterpGroup]:
         low = name.lower()
@@ -517,6 +535,16 @@ class Cutscene:
             if not t.disabled:
                 out.extend(t.cuts)
         return sorted(out, key=lambda c: c.time)
+
+    def stage_camera_keys(self) -> List[StageCameraKey]:
+        """Every BioEvtSysTrackSwitchCamera key of the line, by time (most sit on the group named
+        Conversation; see conversation.view_cuts)."""
+        out: List[StageCameraKey] = []
+        for g in self.groups:
+            for t in g.tracks:
+                if not t.disabled:
+                    out.extend(t.stage_camera_keys)
+        return sorted(out, key=lambda k: k.time)
 
     def dof_tracks(self) -> List[InterpTrack]:
         """Every keyed BioEvtSysTrackDOF, the director's first. 290 of the 293 in the BioD_ packages
@@ -731,6 +759,20 @@ def group_toggle(group: "InterpGroup", auto_activate: bool = True, pulse: float 
     return switch_states(track.toggle_keys, auto_activate and not one_shot, pulse)
 
 
+def _stage_camera_keys(props: PropertyCollection) -> List[StageCameraKey]:
+    """BioEvtSysTrackSwitchCamera keys: m_aCameras[i] from m_aTrackKeys[i].fTime, by time."""
+    out: List[StageCameraKey] = []
+    for cam, key in zip(props.get("m_aCameras") or [], props.get("m_aTrackKeys") or []):
+        if not isinstance(cam, PropertyCollection) or not isinstance(key, PropertyCollection):
+            continue
+        tag = cam.get("nmStageSpecificCam")
+        if tag is None or str(tag) in ("", "None"):
+            continue
+        out.append(StageCameraKey(float(key.get("fTime", 0.0) or 0.0), str(tag)))
+    out.sort(key=lambda k: k.time)
+    return out
+
+
 def _dof_keys(props: PropertyCollection) -> List[DofKey]:
     """BioEvtSysTrackDOF keys: m_aDOFData paired with m_aTrackKeys' times by index, sorted by time.
     The game's packages spell out every field; vFocusPosition is zero in all 1,419 keys, so the
@@ -789,6 +831,8 @@ def parse_track(pkg: ME3Package, exp: ExportEntry) -> InterpTrack:
         tr.lighting_keys = parse_lighting_keys(props)
     if "m_aDOFData" in props:
         tr.dof_keys = _dof_keys(props)
+    if "m_aCameras" in props:
+        tr.stage_camera_keys = _stage_camera_keys(props)
     tr.toggle_keys = _switch_keys(props.get("ToggleTrack"), "ToggleAction", "ETTA_Off")
     tr.visibility_keys = _switch_keys(props.get("VisibilityTrack"), "Action", "EVTA_Hide")
     if "nmStartingPoseAnim" in props:
@@ -1169,6 +1213,8 @@ def _move_matrix(track: InterpTrack, t: float, base: Optional[Tuple[float, ...]]
 def anchor_matrix(pkg: ME3Package, cs: Cutscene) -> Tuple[Optional[Tuple[float, ...]], str, str]:
     """The SeqAct_Interp's Anchor actor, which IMF_AnchorObject Move tracks are keyed on top of:
     (its UE3 matrix or None, its name, why it is unknown or "")."""
+    if cs.anchor_world is not None:
+        return cs.anchor_world, cs.anchor_name, ""
     a = cs.anchor
     if a.player:
         return None, "", "keyed relative to the player"

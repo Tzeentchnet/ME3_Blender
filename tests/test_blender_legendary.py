@@ -444,6 +444,100 @@ def check_stage_cameras() -> None:
               f"aimed within {statistics.median(aims):.0f} deg (median) of a mark")
 
 
+def check_conversations() -> None:
+    """Conversations in each game. The third game: the sidebar lists the shuttle level's
+    conversation and its lines; a line's stage camera sits where the level import's stage camera
+    does, its view cuts become markers (to the line's own cameras, then the stage's), and the
+    player's stand-in stands on the stage's Node1 mark in the line's starting pose. The second
+    game: a conversation played through, lines back to back, each line's objects shown only while
+    it plays, the stage cameras shared. The first game: a line on a stage of a stage type."""
+    import math
+
+    level_builder = _sub("blender_import.level_builder")
+
+    def setup(game):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        props = bpy.context.scene.me3_props
+        props.me3_root = LE_ROOT
+        props.game = game
+        assert bpy.ops.me3.scan_install() == {"FINISHED"}
+        return props
+
+    # The third game, with the level imported first (stages hidden: their cameras and marks)
+    package = "BioA_Cat002_050Shuttle"
+    props = setup("ME3")
+    scene = bpy.context.scene
+    assert bpy.ops.import_scene.me3_level(
+        filepath=_cooked("ME3", package), import_streaming_levels=False, import_materials=False,
+        import_lights=False, import_static_meshes=False,
+    ) == {"FINISHED"}
+    props.conversation_package = package
+    assert bpy.ops.me3.list_conversations() == {"FINISHED"}
+    (item,) = [it for it in props.conversation_items if it.stage]
+    assert item.name == "cat002_shuttle_ride_m_dlg" and item.lines == 47, (item.name, item.lines)
+    lines = {it.name: it for it in props.conv_line_items}
+    assert len(lines) == 47 and lines["R0"].on_path and abs(lines["R0"].length - 10.08) < 0.01
+    assert bpy.ops.import_scene.me3_conversation(
+        filepath=_cooked("ME3", package), conversation=item.start, line="R0", import_materials=False,
+    ) == {"FINISHED"}
+    col = bpy.data.collections["cat002_shuttle_ride_m_dlg.R0"]
+    assert col["me3_line"] == "R0"
+    stage_col = bpy.data.collections[f"{package}_Stages"]
+    level_builder._find_layer_collection(bpy.context.view_layer.layer_collection, stage_col).exclude = False
+    scene.frame_set(0)
+    level_cams = {o["me3_stage_camera"]: o for o in stage_col.objects if "me3_stage_camera" in o}
+    line_cams = [o for o in col.objects if "me3_stage_camera" in o]
+    assert [o["me3_stage_camera"] for o in line_cams] == ["cam1_2_2"], [o.name for o in line_cams]
+    a, b = line_cams[0].matrix_world, level_cams["cam1_2_2"].matrix_world
+    turn = math.degrees(a.to_quaternion().rotation_difference(b.to_quaternion()).angle)
+    assert (a.translation - b.translation).length < 1e-3 and turn < 0.01, ((a.translation - b.translation).length, turn)
+    markers = sorted(scene.timeline_markers, key=lambda m: m.frame)
+    assert [m.camera.name for m in markers][-1] == line_cams[0].name and len(markers) == 4, [(m.frame, m.camera.name) for m in markers]
+    (player,) = [o for o in col.all_objects if o.type == "ARMATURE" and o.get("me3_stage_mark") == "Node1"]
+    assert player.get("me3_stand_in") and player["me3_starting_pose"] == "HMM_DL_StandingDefault.DL_Idle"
+    assert [t.name for t in player.animation_data.nla_tracks] == ["Starting pose"], [t.name for t in player.animation_data.nla_tracks]
+    mark = next(o for o in stage_col.objects if o.get("me3_stage_mark") == "Node1")
+    off = (player.matrix_world.translation - mark.matrix_world.translation).length
+    assert off < 0.01, off
+    print(f"[PASS] ME3 conversation line {col.name}: {len(markers)} cuts, stage camera on the level's within "
+          f"{(a.translation - b.translation).length * 100:.2f} cm and {turn:.3f} deg, the player on Node1 in its starting pose")
+
+    # The second game: played through
+    props = setup("ME2")
+    scene = bpy.context.scene
+    assert bpy.ops.import_scene.me3_conversation(
+        filepath=_cooked("ME2", "BioD_Nor_141aJacob"), conversation="norlm_relationship_00_dlg", play_through=True,
+        import_materials=False,
+    ) == {"FINISHED"}
+    parent = bpy.data.collections["norlm_relationship_00_dlg"]
+    line_cols = sorted(parent.children, key=lambda c: c["me3_frame_start"])
+    assert len(line_cols) == 11, [c.name for c in line_cols]
+    assert scene.frame_start == 0 and scene.frame_end > line_cols[-1]["me3_frame_start"]
+    stage_cams = [o for o in bpy.data.objects if "me3_stage_camera" in o]
+    tags = {o["me3_stage_camera"] for o in stage_cams}
+    assert len(stage_cams) == len(tags) >= 3, sorted(o.name for o in stage_cams)
+    second = line_cols[1]
+    shown = [o for o in second.all_objects if o.type in ("ARMATURE", "MESH")]
+    assert shown, second.name
+    f0, f1 = line_cols[1]["me3_frame_start"], line_cols[2]["me3_frame_start"]
+    for f, hidden in ((0, True), (f0, False), (f1 - 1, False), (f1 + 1, True)):
+        scene.frame_set(f)
+        assert shown[0].hide_render == hidden, (second.name, shown[0].name, f, hidden)
+    print(f"[PASS] ME2 conversation played through: {len(line_cols)} lines in {scene.frame_end + 1} frames, "
+          f"{len(stage_cams)} stage cameras shared, each line's actors shown while it plays")
+
+    # The first game: a stage whose cameras come from its stage type
+    setup("ME1")
+    scene = bpy.context.scene
+    assert bpy.ops.import_scene.me3_conversation(
+        filepath=_cooked("ME1", "BIOA_NOR10_06locker_DSG"), conversation="", line="E0", import_materials=False,
+    ) == {"FINISHED"}
+    col = bpy.data.collections["nor20_empty_locker_dlg.E0"]
+    cams = [o for o in col.objects if "me3_stage_camera" in o]
+    assert [o["me3_stage_camera"] for o in cams] == ["Cam2_0_3"] and scene.camera == cams[0]
+    print(f"[PASS] ME1 conversation line {col.name}: stage camera {cams[0].name}")
+
+
 def run_blender_tests() -> None:
     ext.register()
     for game, case in CASES.items():
@@ -453,6 +547,7 @@ def run_blender_tests() -> None:
     check_me2_vignettes()
     check_material_graphs()
     check_stage_cameras()
+    check_conversations()
     # The original game's kind of error for the 2007 / 2010 releases is clear, not a crash
     game_mod = _sub("me3_io.game")
     try:

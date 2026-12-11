@@ -58,6 +58,10 @@ class AmbientPoser:
             return None
         if pose is None:
             return None
+        return self.apply_pose(arm_obj, pose)
+
+    def apply_pose(self, arm_obj: bpy.types.Object, pose: AmbientPose) -> Optional[AmbientPose]:
+        """Key `pose` on `arm_obj` (see apply); None when its sequence can't be decoded."""
         amb = self._load(pose)
         if amb is None or not amb.seq.tracks:
             self.unposed.append(arm_obj.name)

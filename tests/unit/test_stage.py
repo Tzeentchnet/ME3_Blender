@@ -87,3 +87,30 @@ def test_mark_bones():
         assert is_mark_bone(name), name
     for name in ("cam1_2_1", "dummy1", "Nodes", "StageBoundingPlane", "puppet", "ST_1P"):
         assert not is_mark_bone(name), name
+
+
+def test_ref_bone_frames_and_marks():
+    """Bone frames compose child onto parent (row matrices); a mark faces its bone's +X."""
+    import math
+    from types import SimpleNamespace as Bone
+
+    from me3_io.level import mul_ue3_row_matrices
+    from me3_io.stage import mark_placement, ref_bone_frames
+
+    s = math.sin(math.radians(45.0))
+    bones = [
+        Bone(name="Root", parent_index=0, position=(10.0, 0.0, 0.0), orientation=(0.0, 0.0, s, s)),  # 90 deg about Z
+        Bone(name="Node1", parent_index=0, position=(100.0, 0.0, 5.0), orientation=(0.0, 0.0, 0.0, 1.0)),
+    ]
+    frames = ref_bone_frames(bones)
+    name, node = frames["node1"]
+    assert name == "Node1"
+    # The child's offset turns with the parent: +X becomes +Y
+    assert node[12:15] == pytest.approx((10.0, 100.0, 5.0), abs=1e-6)
+    loc, yaw = mark_placement(node)
+    assert loc == pytest.approx((10.0, 100.0, 5.0), abs=1e-6) and yaw == pytest.approx(90.0)
+    # Placed in the world: a stage turned another 90 degrees and moved
+    c = 0.0
+    stage = (c, 1.0, 0.0, 0.0, -1.0, c, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 500.0, 0.0, 0.0, 1.0)
+    loc, yaw = mark_placement(mul_ue3_row_matrices(node, stage))
+    assert loc == pytest.approx((400.0, 10.0, 5.0), abs=1e-6) and abs(yaw) == pytest.approx(180.0)

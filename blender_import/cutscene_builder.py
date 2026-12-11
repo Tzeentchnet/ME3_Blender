@@ -69,6 +69,7 @@ from ..me3_io.morph_face import (
     read_save_morph_head,
 )
 from ..me3_io.package import ME3Package
+from ..me3_io.stage import StageCamera
 from .anim_builder import _sample_positions, _sample_rotations, build_action_on_armature
 from .coords import UE3_TO_BLENDER_SCALE, ue3_matrix_to_blender, ue3_quat_to_blender, ue3_vec_to_blender
 from .level_builder import _apply_material_overrides, order_skeletal_instances
@@ -173,6 +174,32 @@ class CutsceneImportStats:
     camera_objects: List[bpy.types.Object] = field(default_factory=list)
     dof_keys: int = 0  # keys of the depth-of-field track the cameras follow
     dof_tracks_left_out: int = 0  # other groups' depth-of-field tracks
+    stage_cameras: int = 0  # of `cameras`, a conversation stage's (StageShots)
+    missing_stage_cameras: List[str] = field(default_factory=list)  # tags the stage has no camera for
+
+
+@dataclass
+class StageShots:
+    """A conversation line's view (see me3_io.conversation.view_cuts) and the stage cameras it
+    cuts to: tag (lower-cased) -> (the camera object's Blender world matrix, the stage's camera).
+    `objects` keeps the stage cameras built, by tag, so lines played back to back share them."""
+
+    cuts: list
+    cameras: Dict[str, Tuple[mathutils.Matrix, StageCamera]]
+    stage_name: str = ""
+    objects: Dict[str, bpy.types.Object] = field(default_factory=dict)
+
+
+def stage_dof(state: Optional[DofState], cam: StageCamera) -> Optional[DofState]:
+    """A conversation line's depth of field on a stage camera. Lines key the blur but mostly leave
+    the focus distance at 0, which reads as the stage camera's own focus (its tDOFData; none: no
+    depth of field), and an in-focus radius of 0 as the camera's."""
+    if state is None or state.focus_distance > 0.0:
+        return state
+    if cam.focus_distance <= 0.0:
+        return None
+    radius = state.inner_radius if state.inner_radius > 0.0 else cam.focus_radius
+    return DofState(cam.focus_distance, radius, state.near_blur, state.far_blur, state.kernel)
 
 
 @dataclass
@@ -340,11 +367,17 @@ def build_cutscene_cameras(
     fit_scene_range: bool = True,
     add_markers: bool = True,
     depth_of_field: bool = True,
+    stage: Optional[StageShots] = None,
 ) -> CutsceneImportStats:
     """Create `cs`'s cameras in a new collection named after the cutscene and bind the cuts to markers.
 
     With `depth_of_field`, every camera follows the cutscene's BioEvtSysTrackDOF (see dof_fstop):
-    the director's keys apply to whichever camera is live."""
+    the director's keys apply to whichever camera is live.
+
+    A conversation line passes its `stage`: the stage cameras it cuts to are built too (fixed, on
+    their bones, with their field of view and near plane; stage_dof for the focus), and the
+    markers follow its view cuts instead of the director's. A depth-of-field key without a focus
+    distance leaves the line's own cameras unfocused."""
     scene = scene or bpy.context.scene
     fps = scene.render.fps / scene.render.fps_base
     n_frames = int(math.ceil(cs.length * fps - 1e-4)) + 1
@@ -417,14 +450,23 @@ def build_cutscene_cameras(
         })
         _bake(cam, "CAMERA", f"{cs.name}.{rig.name}.Lens", frames, {("lens", 0): [fov_to_lens(f) for f in fovs]})
         if dof_states:
-            _key_dof(cam, frames, dof_states, fovs)
+            states = dof_states if stage is None else [st if st is None or st.focus_distance > 0.0 else None for st in dof_states]
+            _key_dof(cam, frames, states, fovs)
         cam_objs[rig.camera_group.name.lower()] = obj
         stats.camera_objects.append(obj)
         stats.cameras += 1
 
+    if stage is not None:
+        _build_stage_cameras(cs, stage, col, frames, times, dof_states, resolver, stats)
+
     if add_markers:
         by_frame: Dict[int, Tuple[str, bpy.types.Object]] = {}
-        for cut in cs.cuts:
+        if stage is not None:
+            for vc in stage.cuts:
+                obj = stage.objects.get(vc.stage_camera.lower()) if vc.stage_camera else cam_objs.get(vc.group.lower())
+                if obj is not None:
+                    by_frame[cut_frame(vc.time, fps, frame_start)] = (vc.stage_camera or vc.group, obj)
+        for cut in (cs.cuts if stage is None else ()):
             if cs.is_gameplay_cut(cut):
                 stats.gameplay_cuts += 1
             obj = cam_objs.get(cut.target_group.lower())
@@ -444,6 +486,54 @@ def build_cutscene_cameras(
         scene.frame_start = frame_start
         scene.frame_end = frame_start + n_frames - 1
     return stats
+
+
+def _build_stage_cameras(
+    cs: Cutscene,
+    stage: StageShots,
+    col: bpy.types.Collection,
+    frames: Sequence[int],
+    times: Sequence[float],
+    dof_states: Sequence[Optional[DofState]],
+    resolver: Optional[AssetResolver],
+    stats: CutsceneImportStats,
+) -> None:
+    """The stage cameras `stage.cuts` shows, built once each into `stage.objects` (the first line
+    that uses one keys its depth of field)."""
+    for tag in dict.fromkeys(vc.stage_camera for vc in stage.cuts if vc.stage_camera):
+        key = tag.lower()
+        if key in stage.objects:
+            continue
+        hit = stage.cameras.get(key)
+        if hit is None:
+            stats.missing_stage_cameras.append(tag)
+            note_issue(resolver, "stage camera", f"{cs.name}.{tag}", LookupError(f"stage {stage.stage_name} has no camera {tag}"))
+            continue
+        matrix, scam = hit
+        name = f"{stage.stage_name}_{scam.tag}" if stage.stage_name else scam.tag
+        cam = bpy.data.cameras.new(name)
+        cam.sensor_fit = "HORIZONTAL"
+        cam.sensor_width = SENSOR_WIDTH
+        cam.lens = fov_to_lens(scam.fov)
+        cam.clip_start = max(0.01, scam.near_plane * UE3_TO_BLENDER_SCALE)
+        cam.clip_end = CLIP_END
+        cam.dof.use_dof = False
+        if scam.focus_distance > 0.0:
+            cam.dof.focus_distance = scam.focus_distance * UE3_TO_BLENDER_SCALE
+        obj = bpy.data.objects.new(name, cam)
+        obj.matrix_world = matrix
+        obj["me3_stage_camera"] = scam.tag
+        obj["me3_fov"] = scam.fov
+        obj["me3_dof_enabled"] = scam.dof_enabled
+        if stage.stage_name:
+            obj["me3_stage"] = stage.stage_name
+        col.objects.link(obj)
+        if dof_states:
+            _key_dof(cam, frames, [stage_dof(st, scam) for st in dof_states], [scam.fov] * len(frames))
+        stage.objects[key] = obj
+        stats.camera_objects.append(obj)
+        stats.cameras += 1
+        stats.stage_cameras += 1
 
 
 # ---------------------------------------------------------------------------
@@ -769,13 +859,25 @@ class ActorFinder:
     Levels are parsed once each, hidden actors and characters included.
     """
 
-    def __init__(self, pkg: ME3Package, resolver: Optional[AssetResolver], search_map: bool = True) -> None:
+    def __init__(
+        self,
+        pkg: ME3Package,
+        resolver: Optional[AssetResolver],
+        search_map: bool = True,
+        *,
+        map_names: Optional[List[str]] = None,
+        bindings: Optional[Dict[str, Tuple[ME3Package, int]]] = None,
+    ) -> None:
+        """`map_names`: the packages to look for tagged actors in, in order (default: the map of
+        `pkg`). `bindings`: actors given by name (lower-cased), which a group whose Tag is that
+        name drives: a conversation's Owner and Node1 ... from its start action."""
         self.pkg = pkg
         self.resolver = resolver
         self.search_map = search_map
+        self.bindings = dict(bindings or {})
         self._levels: Dict[str, LevelData] = {}
         self._located: Dict[int, Optional[Tuple[ME3Package, int]]] = {}
-        self._map_names: Optional[List[str]] = None
+        self._map_names: Optional[List[str]] = list(map_names) if map_names is not None else None
         self._scene_actors: Optional[Dict[str, List[bpy.types.Object]]] = None
 
     def _map_packages(self) -> Iterator[ME3Package]:
@@ -792,7 +894,10 @@ class ActorFinder:
         """(package, actor export uindex) of the group's actor, or None (the player, or an actor the
         game spawns at runtime)."""
         if group.uindex not in self._located:
-            hit = None
+            hit = self.bindings.get(group.tag.lower()) if group.tag and not group.binding.actors else None
+            if hit is not None:
+                self._located[group.uindex] = hit
+                return hit
             try:
                 hit = locate_group_actor(self.pkg, group, self._map_packages())
             except Exception as ex:
@@ -897,6 +1002,7 @@ def build_cutscene_actors(
     hide_level_copies: bool = True,
     finder: Optional[ActorFinder] = None,
     player_faces: Optional[Dict[str, MorphFace]] = None,
+    groups: Optional[Sequence[Tuple[InterpGroup, bool]]] = None,
 ) -> CutsceneActorStats:
     """Build the skeletal actors `cs` drives and play their Matinee keys.
 
@@ -913,6 +1019,9 @@ def build_cutscene_actors(
     which stand in their reference pose. A Visibility track keys the visibility of the actor's
     objects. With `hide_level_copies`, objects a level import already made for the same actors
     are hidden. Static meshes and emitters are build_cutscene_effects' job.
+
+    `groups` ((group, animated) pairs) builds those groups instead of the cutscene's: a
+    conversation's performers, the player among them, standing on the stage's marks.
     """
     scene = scene or bpy.context.scene
     fps = scene.render.fps / scene.render.fps_base
@@ -930,9 +1039,10 @@ def build_cutscene_actors(
     driven: Dict[Tuple[str, int], str] = {}
     action_cache: Dict[Tuple[str, str, str], bpy.types.Action] = {}
     mat_builder = mesh_builder.mat_builder
-    groups = [(g, True) for g in cs.actor_groups()]
-    if placed:
-        groups += [(g, False) for g in cs.placed_groups()]
+    if groups is None:
+        groups = [(g, True) for g in cs.actor_groups()]
+        if placed:
+            groups += [(g, False) for g in cs.placed_groups()]
     for group, animated in groups:
         name = _display_name(group)
         comp_local = None
