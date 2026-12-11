@@ -50,8 +50,8 @@ _TRANSMISSION_SCALAR_NAMES = ("TMis_Scalar", "HED_TMis_Scalar")
 # (Club_HardsurfacesFlicker_MM), Emiss_Intensity (LD_Hardsurfaces_MM_DUP). Cutscenes key them to
 # flicker and switch lights.
 _EMISSIVE_SCALE_NAMES = ("Flicker_Club", "LightOpac", "Emiss_Intensity")
-# The first game's masters translated from its shaders (lower-case master name -> family, whose
-# builder is MaterialBuilder._build_<family>).
+# The first game's masters translated from its shaders, two of them (cargo containers, hats) shared
+# with the second (lower-case master name -> family, whose builder is MaterialBuilder._build_<family>).
 _FIRST_GAME_MASTERS = {
     "hmm_arm_master_mat": "hmm_arm",
     "blank": "holo_card",
@@ -67,6 +67,12 @@ _FIRST_GAME_MASTERS = {
     "cbt_trt_master_mat": "turret",
     "kro_arm_master_mat": "kro_arm",
     "tur_arm_master_mat": "tur_arm",
+    "cargo_container_02_master_mat": "cargo_container",
+    "crate_sm_mat": "crate",
+    "ore_mat": "ore",
+    "hmn_hat_master_mat": "hmn_hat",
+    "cbt_rad_master_mat": "rachni_worker",
+    "rbt_hdr_master_mat": "geth_drone",
 }
 _EMISSIVE_VEC_NAMES = ("Emissive_color", "Emis_Color", "Emissive", "QRN_ARM_ALL_Emis_Colour_Vector")
 _ALPHA_FORMATS = ("PF_DXT5", "PF_DXT3", "PF_A8R8G8B8")
@@ -74,7 +80,7 @@ _ALPHA_FORMATS = ("PF_DXT5", "PF_DXT3", "PF_A8R8G8B8")
 _ADDRESS_EXTENSION = {"TA_Wrap": "REPEAT", "TA_Clamp": "EXTEND", "TA_Mirror": "MIRROR"}
 # Bump when material graphs change: it is part of the reuse key of materials and meshes, so
 # a new import into an older .blend builds the new graphs instead of reusing the old ones.
-MATERIAL_GRAPH_VERSION = 15
+MATERIAL_GRAPH_VERSION = 16
 
 # Parameters a cutscene may key (emissive colours, tints, a glow's colour and opacity) are
 # built as Value / RGB nodes named PARAM_NODE_PREFIX + the parameter's name, holding the
@@ -1476,9 +1482,20 @@ class MaterialBuilder:
         (R the view reflected about the shading normal; the cube map as an environment image).
         Returns base unchanged when the material samples no cube map."""
         cube_ref = next(iter(mdata.cube_textures.values()), None)
-        cube_img = self.get_or_create_cube_image(cube_ref) if cube_ref is not None else None
-        if cube_img is None:
+        env = self._cube_env(nodes, links, bsdf, cube_ref, loc) if cube_ref is not None else None
+        if env is None:
             return base
+        x, y = loc
+        k = _math(nodes, links, "MULTIPLY", mask, self._tnt_scalar(nodes, mdata, intensity_name, 0.0, (x + 600, y - 200)), (x + 880, y - 200))
+        return _vmath(nodes, links, "ADD", base, _scale_color(nodes, links, env, k, (x + 1080, y - 100), "Cube map"),
+                      (x + 1280, y - 300)).outputs["Vector"]
+
+    def _cube_env(self, nodes, links, bsdf, cube_ref: TextureRef, loc):
+        """The cube map's colour along R, the view reflected about the shading normal (the cube map as
+        an environment image), or None when it can't be read."""
+        cube_img = self.get_or_create_cube_image(cube_ref)
+        if cube_img is None:
+            return None
         x, y = loc
         geo = nodes.new("ShaderNodeNewGeometry")
         geo.location = (x, y)
@@ -1489,15 +1506,24 @@ class MaterialBuilder:
         env.label = cube_ref.export.object_name
         env.location = (x + 600, y)
         links.new(refl, env.inputs["Vector"])
-        k = _math(nodes, links, "MULTIPLY", mask, self._tnt_scalar(nodes, mdata, intensity_name, 0.0, (x + 600, y - 200)), (x + 880, y - 200))
-        return _vmath(nodes, links, "ADD", base, _scale_color(nodes, links, env.outputs["Color"], k, (x + 1080, y - 100), "Cube map"),
-                      (x + 1280, y - 300)).outputs["Vector"]
+        return env.outputs["Color"]
 
-    def _rim(self, nodes, links, mdata: MaterialData, normal, defaults, loc):
+    @staticmethod
+    def _facing_pow(nodes, links, normal, power: float, loc):
+        """(1 - sat(N . V))^power, the shaders' Fresnel-like rim factor (N a normal socket)."""
+        x, y = loc
+        geo = nodes.new("ShaderNodeNewGeometry")
+        geo.location = (x, y)
+        n_v = _vmath(nodes, links, "DOT_PRODUCT", normal if normal is not None else geo.outputs["Normal"], geo.outputs["Incoming"],
+                     (x + 200, y)).outputs["Value"]
+        f = _math(nodes, links, "SUBTRACT", 1.0, _math(nodes, links, "MAXIMUM", n_v, 0.0, (x + 400, y), clamp=True), (x + 580, y))
+        return _math(nodes, links, "POWER", _math(nodes, links, "MAXIMUM", f, 1e-4, (x + 760, y)), power, (x + 940, y))
+
+    def _rim(self, nodes, links, mdata: MaterialData, normal, defaults, loc, power: float = 9.0):
         """The rim term the alien armour and clothing masters add to their albedo:
-        Rim_Control_Scalar Rim_Vector (1 - sat(N_r . V))^9, with N_r the normal map's normal pulled
-        towards the surface's own by Rim_Scalar (lerp(N, normal, Rim_Scalar)).
-        `defaults` = (Rim_Vector grey, Rim_Scalar, Rim_Control_Scalar)."""
+        Rim_Control_Scalar Rim_Vector (1 - sat(N_r . V))^power, with N_r the normal map's normal
+        pulled towards the surface's own by Rim_Scalar (lerp(N, normal, Rim_Scalar)).
+        `defaults` = (Rim_Vector, as a grey or an RGB tuple, Rim_Scalar, Rim_Control_Scalar)."""
         x, y = loc
         geo = nodes.new("ShaderNodeNewGeometry")
         geo.location = (x, y)
@@ -1507,12 +1533,11 @@ class MaterialBuilder:
             pull = _scale_color(nodes, links, pull.outputs["Vector"], self._tnt_scalar(nodes, mdata, "Rim_Scalar", defaults[1], (x + 200, y - 180)),
                                 (x + 400, y))
             n_r = _vmath(nodes, links, "ADD", geo.outputs["Normal"], pull, (x + 600, y)).outputs["Vector"]
-        n_v = _vmath(nodes, links, "DOT_PRODUCT", n_r, geo.outputs["Incoming"], (x + 800, y)).outputs["Value"]
-        f = _math(nodes, links, "SUBTRACT", 1.0, _math(nodes, links, "MAXIMUM", n_v, 0.0, (x + 1000, y), clamp=True), (x + 1180, y))
-        f = _math(nodes, links, "POWER", _math(nodes, links, "MAXIMUM", f, 1e-4, (x + 1360, y)), 9.0, (x + 1540, y))
+        f = self._facing_pow(nodes, links, n_r, power, (x + 600, y + 300))
         f = _math(nodes, links, "MULTIPLY", f, self._tnt_scalar(nodes, mdata, "Rim_Control_Scalar", defaults[2], (x + 1360, y - 180)),
                   (x + 1720, y))
-        rim_col = self._tnt_vec(nodes, links, mdata, "Rim_Vector", (defaults[0],) * 3, (x + 1720, y - 180))
+        rim_default = defaults[0] if isinstance(defaults[0], tuple) else (defaults[0],) * 3
+        rim_col = self._tnt_vec(nodes, links, mdata, "Rim_Vector", rim_default, (x + 1720, y - 180))
         return _scale_color(nodes, links, rim_col, f, (x + 1900, y), "Rim")
 
     def _phong_spec(self, bsdf, nodes, links, colour, power, loc):
@@ -2073,6 +2098,269 @@ class MaterialBuilder:
         spec = _math(nodes, links, "POWER", d[0], 0.45, (x + 520, -200))
         power = _math(nodes, links, "MULTIPLY", _math(nodes, links, "POWER", d[2], 0.45, (x + 520, -400)), 100.0, (x + 700, -400))
         self._phong_spec(bsdf, nodes, links, _combine_xyz(nodes, links, (spec, spec, spec), (x + 760, -200)), power, (x + 900, -400))
+        links.new(base, bsdf.inputs["Base Color"])
+        self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, base, None)
+
+    def _damage(self, nodes, links, mdata: MaterialData, spec_names, loc):
+        """The Damaged layer of the first two games' crate and container masters: a darkening k and a
+        detail normal, both from the Damaged texture T (its alpha the mask). With a speckle texture
+        S (the first game's): k = Damaged T(4 uv).a 1.5 lum(S(2 uv)); without (the second's):
+        k = 0.75 Damaged T(uv).a. Returns (k, T's colour), or None where Damaged is 0."""
+        hit = _named_scalar(mdata, "Damaged")
+        dref = _get_tex_ci(mdata, "Damaged")
+        if hit is None or hit[1] == 0.0 or dref is None:
+            return None
+        x, y = loc
+        sref = _get_tex_ci(mdata, *spec_names)
+        tc = nodes.new("ShaderNodeTexCoord")
+        tc.location = (x - 800, y)
+        uv = tc.outputs["UV"]
+        tile = 4.0 if sref is not None else 1.0
+        dmg = self._add_tex_node(nodes, links, dref, (x, y), f"Damaged ({tile:g} uv)", force_non_color=True,
+                                 uv_socket=_game_uv(nodes, links, uv, (tile, tile), (0.0, 0.0), (x - 500, y)))
+        if dmg is None:
+            return None
+        k = _math(nodes, links, "MULTIPLY", dmg.outputs["Alpha"], self._tnt_scalar(nodes, mdata, "Damaged", 0.0, (x + 300, y - 200)), (x + 500, y))
+        if sref is None:
+            return _math(nodes, links, "MULTIPLY", k, 0.75, (x + 700, y)), dmg.outputs["Color"]
+        spec = self._add_tex_node(nodes, links, sref, (x, y - 400), "Damage speckle (2 uv)",
+                                  uv_socket=_game_uv(nodes, links, uv, (2.0, 2.0), (0.0, 0.0), (x - 500, y - 400)))
+        if spec is not None:
+            lum = _vmath(nodes, links, "DOT_PRODUCT", spec.outputs["Color"], (0.45, 0.885, 0.165), (x + 300, y - 400)).outputs["Value"]
+            k = _math(nodes, links, "MULTIPLY", k, lum, (x + 700, y))
+        return k, dmg.outputs["Color"]
+
+    def _damaged_normal(self, nodes, links, ref: Optional[TextureRef], bsdf, damage, loc):
+        """The normal map on the BSDF, with the Damaged layer's detail normal added as the shaders do
+        it: normalize(N + k (2 T - 1)), here N + k (T - 0.5) in colour space (the Normal Map node
+        normalizes). Both are green-flipped alike on import. Returns the normal texture's node."""
+        norm = self._add_tex_node(nodes, links, ref, loc, "Normal", force_non_color=True)
+        if norm is None or damage is None:
+            self._add_normal_chain(nodes, links, norm, bsdf)
+            return norm
+        k, t = damage
+        x, y = loc
+        off = _scale_color(nodes, links, _vmath(nodes, links, "SUBTRACT", t, (0.5, 0.5, 0.5), (x + 300, y - 250)).outputs["Vector"], k,
+                           (x + 500, y - 250), "Damage normal")
+        col = _vmath(nodes, links, "ADD", norm.outputs["Color"], off, (x + 700, y - 100)).outputs["Vector"]
+        nmap = nodes.new("ShaderNodeNormalMap")
+        nmap.location = (-120, -260)
+        links.new(col, nmap.inputs["Color"])
+        links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+        return norm
+
+    def _build_cargo_container(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """Cargo_Container_02_MASTER_MAT (cargo containers in the first two games), as its pixel
+        shaders do it at time 0.
+
+        Diffuse D (fixed in the master): albedo lerp(D.g PLC_Diffuse_Vector, Diffuse_Color,
+        min(D.r, Diffuse_Override_Opacity)) (1 - k), with k the Damaged layer (see _damage);
+        specular colour D.b Specular, Phong power 20. The first game's adds emission
+        E(uv).r E(0.1 uv).g (4, 4, 6) (E the emissive map; its panner stands still at time 0)
+        + (1 - sat(N . V))^3 albedo (0.05, 0.1, 0.125).
+        """
+        x = -1600
+        damage = self._damage(nodes, links, mdata, ("JUG00_WALLCONC01_SPEC", "_SPEC"), (x - 400, 1500))
+        self._damaged_normal(nodes, links, _get_tex_ci(mdata, "Cargo_Container_Norm", "_Norm"), bsdf, damage, (x, -1300))
+        _, d = self._tnt_tex(nodes, links, mdata, "Cargo_Container_Diff", (x, 500))
+        if d is None:
+            return
+        shade = _scale_color(nodes, links, self._tnt_vec(nodes, links, mdata, "PLC_Diffuse_Vector", (0.851, 0.774, 0.694), (x + 520, 700)), d[1],
+                             (x + 760, 700), "Diff G")
+        m = _math(nodes, links, "MINIMUM", d[0], self._tnt_scalar(nodes, mdata, "Diffuse_Override_Opacity", 1.0, (x + 520, 400)), (x + 760, 450))
+        base = _lerp_color(nodes, links, shade, self._tnt_vec(nodes, links, mdata, "Diffuse_Color", (0.243, 0.198, 0.122), (x + 760, 550)), m,
+                           (x + 1000, 600), "Diffuse_Color (Diff R)")
+        if damage is not None:
+            base = _scale_color(nodes, links, base, _math(nodes, links, "SUBTRACT", 1.0, damage[0], (x + 1000, 900)), (x + 1240, 650), "Damage")
+        spec = _scale_color(nodes, links, self._tnt_vec(nodes, links, mdata, "Specular", (6.0, 6.0, 6.0), (x + 520, 100)), d[2], (x + 760, 100))
+        self._phong_spec(bsdf, nodes, links, spec, 20.0, (x + 760, -100))
+        eref = _get_tex_ci(mdata, "Cargo_Container_Emis", "_Emis")
+        if eref is not None:
+            tc = nodes.new("ShaderNodeTexCoord")
+            tc.location = (x - 800, -600)
+            e = self._add_tex_node(nodes, links, eref, (x, -500), "Emissive", uv_socket=tc.outputs["UV"])
+            e2 = self._add_tex_node(nodes, links, eref, (x, -800), "Emissive (0.1 uv)",
+                                    uv_socket=_game_uv(nodes, links, tc.outputs["UV"], (0.1, 0.1), (0.0, 0.0), (x - 500, -800)))
+            glow = None
+            if e is not None and e2 is not None:
+                r = nodes.new("ShaderNodeSeparateColor")
+                r.location = (x + 280, -500)
+                links.new(e.outputs["Color"], r.inputs["Color"])
+                g = nodes.new("ShaderNodeSeparateColor")
+                g.location = (x + 280, -800)
+                links.new(e2.outputs["Color"], g.inputs["Color"])
+                glow = _scale_color(nodes, links, (4.0, 4.0, 6.0), _math(nodes, links, "MULTIPLY", r.outputs["Red"], g.outputs["Green"], (x + 520, -650)),
+                                    (x + 760, -650), "Lights")
+            rim = _vmath(nodes, links, "MULTIPLY", base, (0.05, 0.1, 0.125), (x + 1240, -900)).outputs["Vector"]
+            rim = _scale_color(nodes, links, rim, self._facing_pow(nodes, links, self._normal_source(nodes, bsdf), 3.0, (x + 300, -1050)),
+                               (x + 1440, -900), "Rim")
+            self._glow(bsdf, nodes, links, rim if glow is None else _vmath(nodes, links, "ADD", glow, rim, (x + 1640, -750)).outputs["Vector"])
+        links.new(base, bsdf.inputs["Base Color"])
+        self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, base, None)
+
+    def _build_crate(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """Crate_SM_Mat (the first game's large crates), as its pixel shader does it.
+
+        Diffuse D, normal map N and emissive map E, fixed in the master. Albedo
+        lerp(D.rgb Diffuse_Multiplier, Diffuse_Color, min(N.a, Diffuse_Override_Opacity)) (1 - k),
+        with k the Damaged layer (see _damage); specular colour D.a Specular, Phong power 20;
+        emission (7 E.r, 0, 0). Every instance seen sets Diffuse_Multiplier to about 0.07, which
+        leaves the crates nearly black outside the red N.a marks.
+        """
+        x = -1600
+        damage = self._damage(nodes, links, mdata, ("JUG00_WALLCONC01_SPEC", "_SPEC"), (x - 400, 1500))
+        norm = self._damaged_normal(nodes, links, _get_tex_ci(mdata, "Crate_SM_Norm", "_Norm"), bsdf, damage, (x, -1300))
+        _, d = self._tnt_tex(nodes, links, mdata, "Crate_SM_Diff", (x, 500))
+        if d is None:
+            return
+        shade = _vmath(nodes, links, "MULTIPLY", _combine_xyz(nodes, links, d[:3], (x + 520, 700)),
+                       self._tnt_vec(nodes, links, mdata, "Diffuse_Multiplier", (1.0, 1.0, 1.0), (x + 520, 850)), (x + 760, 750)).outputs["Vector"]
+        base = shade
+        if norm is not None:
+            m = _math(nodes, links, "MINIMUM", norm.outputs["Alpha"], self._tnt_scalar(nodes, mdata, "Diffuse_Override_Opacity", 0.0, (x + 520, 400)),
+                      (x + 760, 450))
+            base = _lerp_color(nodes, links, shade, self._tnt_vec(nodes, links, mdata, "Diffuse_Color", (0.828, 0.0, 0.0), (x + 760, 550)), m,
+                               (x + 1000, 600), "Diffuse_Color (Norm A)")
+        if damage is not None:
+            base = _scale_color(nodes, links, base, _math(nodes, links, "SUBTRACT", 1.0, damage[0], (x + 1000, 900)), (x + 1240, 650), "Damage")
+        spec = _scale_color(nodes, links, self._tnt_vec(nodes, links, mdata, "Specular", (4.0, 4.0, 4.0), (x + 520, 100)), d[3], (x + 760, 100))
+        self._phong_spec(bsdf, nodes, links, spec, 20.0, (x + 760, -100))
+        _, e = self._tnt_tex(nodes, links, mdata, "Crate_SM_Emis", (x, -500))
+        if e is not None:
+            self._glow(bsdf, nodes, links, _scale_color(nodes, links, (7.0, 0.0, 0.0), e[0], (x + 520, -500), "Lights"))
+        links.new(base, bsdf.inputs["Base Color"])
+        self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, base, None)
+
+    def _build_ore(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """Ore_Mat (the first game's mineral deposits), as its pixel shader does it.
+
+        The albedo is a reflection: with C = the sum of the master's three cube maps along R times
+        Reflection_Color, and D the diffuse map, c = C lerp(ColorBase, ColorSecond, D.b)
+        (1 + 9 (1 - sat(N . V))^3), albedo lerp(c, 10 C, Diffuse_Reflection_Blend) and emission
+        0.1 albedo. Specular colour 4 D.r SpecColor, Phong power SpecPower.
+        """
+        x = -1600
+        normal = self._normal_map(nodes, links, mdata, "_Norm", bsdf, (x, -1300))
+        _, d = self._tnt_tex(nodes, links, mdata, "Ore_Diff", (x, 0))
+        if d is None:
+            _, d = self._tnt_tex(nodes, links, mdata, "_Diff", (x, 0))
+        cube = None
+        for i, ref in enumerate(mdata.cube_textures.values()):
+            env = self._cube_env(nodes, links, bsdf, ref, (x - 400, 1600 - 300 * i))
+            if env is not None:
+                cube = env if cube is None else _vmath(nodes, links, "ADD", cube, env, (x + 400, 1500 - 300 * i)).outputs["Vector"]
+        col = self._tnt_vec(nodes, links, mdata, "ColorBase", (0.0, 0.0, 0.0), (x + 520, 600))
+        if d is not None:
+            col = _lerp_color(nodes, links, col, self._tnt_vec(nodes, links, mdata, "ColorSecond", (0.0, 0.0, 0.0), (x + 520, 450)), d[2],
+                              (x + 760, 550), "ColorSecond (Diff B)")
+        base = col
+        if cube is not None:
+            cube = _vmath(nodes, links, "MULTIPLY", cube, self._tnt_vec(nodes, links, mdata, "Reflection_Color", (1.0, 1.0, 1.0), (x + 600, 1000)),
+                          (x + 800, 1100)).outputs["Vector"]
+            f = _math(nodes, links, "MULTIPLY_ADD", self._facing_pow(nodes, links, normal, 3.0, (x - 200, 800)), 9.0, (x + 800, 800))
+            f.node.inputs[2].default_value = 1.0
+            base = _scale_color(nodes, links, _vmath(nodes, links, "MULTIPLY", cube, col, (x + 1000, 900)).outputs["Vector"], f, (x + 1200, 850),
+                                "Reflection")
+            base = _lerp_color(nodes, links, base, _scale_color(nodes, links, cube, 10.0, (x + 1200, 1100)),
+                               self._tnt_scalar(nodes, mdata, "Diffuse_Reflection_Blend", 0.0, (x + 1200, 650)), (x + 1440, 900),
+                               "Diffuse_Reflection_Blend")
+            self._glow(bsdf, nodes, links, _scale_color(nodes, links, base, 0.1, (x + 1640, 700), "Emissive"))
+        if d is not None:
+            spec = _scale_color(nodes, links, self._tnt_vec(nodes, links, mdata, "SpecColor", (0.0, 0.0, 0.0), (x + 520, -200)),
+                                _math(nodes, links, "MULTIPLY", d[0], 4.0, (x + 520, -350)), (x + 760, -250), "SpecColor")
+            self._phong_spec(bsdf, nodes, links, spec, self._tnt_scalar(nodes, mdata, "SpecPower", 10.0, (x + 760, -450)), (x + 1000, -450))
+        links.new(base, bsdf.inputs["Base Color"])
+        self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, base, None)
+
+    def _build_hmn_hat(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """HMN_HAT_MASTER_MAT (caps, visors and hats in the first two games, which share its shader),
+        as its pixel shader does it.
+
+        HMN_HAT_Diff D: albedo D.a lerp(HMN_HAT_Tint2_Vector, HMN_HAT_Tint1_Vector, D.b)
+        + CubeMap(R) D.g CubeMap_Intensity_Scalar; specular colour D.g HMN_HAT_Spec_Colour_Vector,
+        Phong power 100 D.r^0.45.
+        """
+        x = -1500
+        self._normal_map(nodes, links, mdata, "HMN_HAT_Norm", bsdf, (x, -1300))
+        _, d = self._tnt_tex(nodes, links, mdata, "HMN_HAT_Diff", (x, 300))
+        if d is None:
+            return
+        tint = _lerp_color(nodes, links, self._tnt_vec(nodes, links, mdata, "HMN_HAT_Tint2_Vector", (0.045, 0.043, 0.078), (x + 520, 600)),
+                           self._tnt_vec(nodes, links, mdata, "HMN_HAT_Tint1_Vector", (0.32, 0.096, 0.028), (x + 520, 450)), d[2],
+                           (x + 760, 550), "Tint1 (Diff B)")
+        base = _scale_color(nodes, links, tint, d[3], (x + 1000, 500), "Diff A")
+        base = self._add_cube_reflection(nodes, links, mdata, bsdf, base, d[1], "CubeMap_Intensity_Scalar", (x + 600, 1200))
+        spec = _scale_color(nodes, links, self._tnt_vec(nodes, links, mdata, "HMN_HAT_Spec_Colour_Vector", (0.752, 0.745, 0.828), (x + 520, 0)),
+                            d[1], (x + 760, 0))
+        power = _math(nodes, links, "MULTIPLY", _math(nodes, links, "POWER", d[0], 0.45, (x + 520, -200)), 100.0, (x + 700, -200))
+        self._phong_spec(bsdf, nodes, links, spec, power, (x + 900, -200))
+        links.new(base, bsdf.inputs["Base Color"])
+        self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, base, None)
+
+    def _build_rachni_worker(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """CBT_RAD_MASTER_MAT (the first game's rachni workers), as its pixel shader does it at time 0.
+
+        RAD_Diff_Stack S: albedo S.a RAD_Diff_Vector; specular colour 4 S.b S.g RAD_Spec_Vector,
+        Phong power 100 S.r^0.45. Emission: the rim term (see _rim, cubed here) plus
+        Charge (X + 0.008) (3, 0.1, 0) with X the electricity texture (its panner stands still at
+        time 0; Charge is 0 on every instance seen). Left out: the wrap lighting
+        (SkinLightScattering where S.g is low), a transmission term.
+        """
+        x = -1500
+        normal = self._normal_map(nodes, links, mdata, "_Norm_Stack", bsdf, (x, -1300))
+        _, s = self._tnt_tex(nodes, links, mdata, "RAD_Diff_Stack", (x, 300))
+        if s is None:
+            return
+        base = _scale_color(nodes, links, self._tnt_vec(nodes, links, mdata, "RAD_Diff_Vector", (0.723, 0.18, 0.025), (x + 520, 500)), s[3],
+                            (x + 760, 500), "Stack A")
+        k = _math(nodes, links, "MULTIPLY", _math(nodes, links, "MULTIPLY", s[2], s[1], (x + 520, 100)), 4.0, (x + 700, 100))
+        spec = _scale_color(nodes, links, self._tnt_vec(nodes, links, mdata, "RAD_Spec_Vector", (0.966, 0.505, 0.267), (x + 700, -50)), k,
+                            (x + 900, 50))
+        power = _math(nodes, links, "MULTIPLY", _math(nodes, links, "POWER", s[0], 0.45, (x + 520, -200)), 100.0, (x + 700, -200))
+        self._phong_spec(bsdf, nodes, links, spec, power, (x + 900, -200))
+        glow = self._rim(nodes, links, mdata, normal, ((0.966, 0.302, 0.139), 0.5, 0.1), (x - 600, 1300), power=3.0)
+        _, e = self._tnt_tex(nodes, links, mdata, "fx_elec", (x, -600))
+        if e is not None:
+            elec = _vmath(nodes, links, "MULTIPLY", _vmath(nodes, links, "ADD", _combine_xyz(nodes, links, e[:3], (x + 520, -600)),
+                                                           (0.008, 0.008, 0.008), (x + 700, -600)).outputs["Vector"], (3.0, 0.1, 0.0),
+                          (x + 900, -600)).outputs["Vector"]
+            elec = _scale_color(nodes, links, elec, self._tnt_scalar(nodes, mdata, "Charge", 0.0, (x + 900, -800)), (x + 1100, -650), "Charge")
+            glow = _vmath(nodes, links, "ADD", glow, elec, (x + 1500, -300)).outputs["Vector"]
+        self._glow(bsdf, nodes, links, glow)
+        links.new(base, bsdf.inputs["Base Color"])
+        self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, base, None)
+
+    def _build_geth_drone(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """RBT_HDR_MASTER_MAT (the first game's geth assault and rocket drones), as its pixel shader does
+        it at time 0.
+
+        SPwr stack S: albedo RBT_DRO_Diff_Vector S.a RBT_DRO_Phong_Vector + CubeMap(R) S.g
+        CubeMap_Intensity_Scalar; specular colour S.g RBT_DRO_Spec_Colour_Vector, Phong power
+        100 S.r; emission S.b Dead pulse RBT_DRO_Colour_Vector, with the pulse max(sin(0.739 t), 0.55)
+        0.55 at time 0. Left out: an albedo highlight RBT_DRO_Diff_Vector S.g
+        RBT_DRO_Spec_Colour_Vector sat(V . reflect(L, N))^5 along the dominant light L, which a
+        material can't see, and the transmission term (S.b RBT_DRO_Tmis_Scalar; S.b is near 0).
+        """
+        x = -1500
+        norm = self._add_tex_node(nodes, links, _get_tex_ci(mdata, "RBT_HDR_NKDa_Abl_Norm_Stack", "_Norm_Stack"), (x, -1300), "Normal",
+                                  force_non_color=True)
+        self._add_normal_chain(nodes, links, norm, bsdf)
+        _, s = self._tnt_tex(nodes, links, mdata, "RBT_HDR_NKDa_Abl_SPwr_Stack", (x, 300))
+        if s is None:
+            _, s = self._tnt_tex(nodes, links, mdata, "_SPwr_Stack", (x, 300))
+        if s is None:
+            return
+        base = _vmath(nodes, links, "MULTIPLY", self._tnt_vec(nodes, links, mdata, "RBT_DRO_Diff_Vector", (0.104, 0.19, 0.715), (x + 520, 700)),
+                      self._tnt_vec(nodes, links, mdata, "RBT_DRO_Phong_Vector", (0.511, 0.374, 0.154), (x + 520, 550)), (x + 760, 600)).outputs["Vector"]
+        base = _scale_color(nodes, links, base, s[3], (x + 1000, 550), "Stack A")
+        base = self._add_cube_reflection(nodes, links, mdata, bsdf, base, s[1], "CubeMap_Intensity_Scalar", (x + 600, 1200))
+        spec = _scale_color(nodes, links, self._tnt_vec(nodes, links, mdata, "RBT_DRO_Spec_Colour_Vector", (0.949, 0.974, 0.694), (x + 520, 0)),
+                            s[1], (x + 760, 0))
+        self._phong_spec(bsdf, nodes, links, spec, _math(nodes, links, "MULTIPLY", s[0], 100.0, (x + 520, -200)), (x + 760, -200))
+        k = _math(nodes, links, "MULTIPLY", s[2], self._tnt_scalar(nodes, mdata, "Dead", 1.0, (x + 520, -500)), (x + 760, -500))
+        self._glow(bsdf, nodes, links, _scale_color(nodes, links, self._tnt_vec(nodes, links, mdata, "RBT_DRO_Colour_Vector", (0.73, 0.916, 5.0),
+                                                                                (x + 760, -650)),
+                                                     _math(nodes, links, "MULTIPLY", k, 0.55, (x + 960, -500)), (x + 1160, -550), "Emissive"))
         links.new(base, bsdf.inputs["Base Color"])
         self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, base, None)
 
