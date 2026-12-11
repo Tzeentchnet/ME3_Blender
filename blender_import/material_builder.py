@@ -50,8 +50,8 @@ _TRANSMISSION_SCALAR_NAMES = ("TMis_Scalar", "HED_TMis_Scalar")
 # (Club_HardsurfacesFlicker_MM), Emiss_Intensity (LD_Hardsurfaces_MM_DUP). Cutscenes key them to
 # flicker and switch lights.
 _EMISSIVE_SCALE_NAMES = ("Flicker_Club", "LightOpac", "Emiss_Intensity")
-# The first game's masters translated from its shaders, two of them (cargo containers, hats) shared
-# with the second (lower-case master name -> family, whose builder is MaterialBuilder._build_<family>).
+# The first game's masters translated from its shaders, three of them (cargo containers, hats, cap
+# badges) shared with the second (lower-case master name -> family, whose builder is MaterialBuilder._build_<family>).
 _FIRST_GAME_MASTERS = {
     "hmm_arm_master_mat": "hmm_arm",
     "blank": "holo_card",
@@ -69,10 +69,14 @@ _FIRST_GAME_MASTERS = {
     "tur_arm_master_mat": "tur_arm",
     "cargo_container_02_master_mat": "cargo_container",
     "crate_sm_mat": "crate",
+    "crate_lg_mat": "crate",
     "ore_mat": "ore",
     "hmn_hat_master_mat": "hmn_hat",
     "cbt_rad_master_mat": "rachni_worker",
     "rbt_hdr_master_mat": "geth_drone",
+    "cbt_rac_master_mat": "rachni_soldier",
+    "hmm_hat_cap_decal_master_mat": "cap_decal",
+    "wi_mat": "wi_marker",
 }
 _EMISSIVE_VEC_NAMES = ("Emissive_color", "Emis_Color", "Emissive", "QRN_ARM_ALL_Emis_Colour_Vector")
 _ALPHA_FORMATS = ("PF_DXT5", "PF_DXT3", "PF_A8R8G8B8")
@@ -2199,18 +2203,20 @@ class MaterialBuilder:
         self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, base, None)
 
     def _build_crate(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
-        """Crate_SM_Mat (the first game's large crates), as its pixel shader does it.
+        """Crate_SM_Mat and Crate_LG_Mat (the first game's large and extra-large crates), as their
+        pixel shaders do it; they differ only in Crate_LG_Mat having no emissive map.
 
         Diffuse D, normal map N and emissive map E, fixed in the master. Albedo
         lerp(D.rgb Diffuse_Multiplier, Diffuse_Color, min(N.a, Diffuse_Override_Opacity)) (1 - k),
         with k the Damaged layer (see _damage); specular colour D.a Specular, Phong power 20;
         emission (7 E.r, 0, 0). Every instance seen sets Diffuse_Multiplier to about 0.07, which
-        leaves the crates nearly black outside the red N.a marks.
+        leaves the crates nearly black outside the N.a marks.
         """
         x = -1600
+        prefix = "Crate_LG" if mdata.root_material.lower() == "crate_lg_mat" else "Crate_SM"
         damage = self._damage(nodes, links, mdata, ("JUG00_WALLCONC01_SPEC", "_SPEC"), (x - 400, 1500))
-        norm = self._damaged_normal(nodes, links, _get_tex_ci(mdata, "Crate_SM_Norm", "_Norm"), bsdf, damage, (x, -1300))
-        _, d = self._tnt_tex(nodes, links, mdata, "Crate_SM_Diff", (x, 500))
+        norm = self._damaged_normal(nodes, links, _get_tex_ci(mdata, f"{prefix}_Norm", "_Norm"), bsdf, damage, (x, -1300))
+        _, d = self._tnt_tex(nodes, links, mdata, f"{prefix}_Diff", (x, 500))
         if d is None:
             return
         shade = _vmath(nodes, links, "MULTIPLY", _combine_xyz(nodes, links, d[:3], (x + 520, 700)),
@@ -2225,7 +2231,7 @@ class MaterialBuilder:
             base = _scale_color(nodes, links, base, _math(nodes, links, "SUBTRACT", 1.0, damage[0], (x + 1000, 900)), (x + 1240, 650), "Damage")
         spec = _scale_color(nodes, links, self._tnt_vec(nodes, links, mdata, "Specular", (4.0, 4.0, 4.0), (x + 520, 100)), d[3], (x + 760, 100))
         self._phong_spec(bsdf, nodes, links, spec, 20.0, (x + 760, -100))
-        _, e = self._tnt_tex(nodes, links, mdata, "Crate_SM_Emis", (x, -500))
+        _, e = self._tnt_tex(nodes, links, mdata, f"{prefix}_Emis", (x, -500))
         if e is not None:
             self._glow(bsdf, nodes, links, _scale_color(nodes, links, (7.0, 0.0, 0.0), e[0], (x + 520, -500), "Lights"))
         links.new(base, bsdf.inputs["Base Color"])
@@ -2363,6 +2369,63 @@ class MaterialBuilder:
                                                      _math(nodes, links, "MULTIPLY", k, 0.55, (x + 960, -500)), (x + 1160, -550), "Emissive"))
         links.new(base, bsdf.inputs["Base Color"])
         self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, base, None)
+
+    def _build_rachni_soldier(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """CBT_RAC_MASTER_MAT (the first game's rachni soldiers), as its pixel shader does it.
+
+        Diff_Stack D, Spec_Stack S. Albedo D.rgb RAC_Diff_Colour_Vector plus the rim term (see _rim,
+        here to the 10th), which this master lights rather than adds as a glow. Specular colour
+        S.rgb Rim_Vector, Phong power 100. Left out: the wrap lighting (SkinLightScattering where
+        S.g is low), a transmission term, and the share 1.2 S.g D of the albedo that the shader
+        lights evenly, not by the light's direction.
+        """
+        x = -1500
+        normal = self._normal_map(nodes, links, mdata, "_Norm_Stack", bsdf, (x, -1300))
+        _, d = self._tnt_tex(nodes, links, mdata, "_Diff_Stack", (x, 400))
+        if d is None:
+            return
+        base = _vmath(nodes, links, "MULTIPLY", _combine_xyz(nodes, links, d[:3], (x + 520, 500)),
+                      self._tnt_vec(nodes, links, mdata, "RAC_Diff_Colour_Vector", (0.82, 0.272, 0.167), (x + 520, 650)), (x + 760, 550)).outputs["Vector"]
+        rim = self._rim(nodes, links, mdata, normal, ((0.949, 0.932, 0.701), 1.0, 0.25), (x - 600, 1300), power=10.0)
+        base = _vmath(nodes, links, "ADD", base, rim, (x + 1500, 700)).outputs["Vector"]
+        _, s = self._tnt_tex(nodes, links, mdata, "_Spec_Stack", (x, -200))
+        if s is not None:
+            spec = _vmath(nodes, links, "MULTIPLY", _combine_xyz(nodes, links, s[:3], (x + 520, -200)),
+                          self._tnt_vec(nodes, links, mdata, "Rim_Vector", (0.949, 0.932, 0.701), (x + 520, -350)), (x + 760, -250)).outputs["Vector"]
+            self._phong_spec(bsdf, nodes, links, spec, 100.0, (x + 760, -450))
+        links.new(base, bsdf.inputs["Base Color"])
+        self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, base, None)
+
+    def _build_cap_decal(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """HMM_HAT_Cap_Decal_MASTER_MAT (the badges on the caps' fronts in the first two games, which
+        share its shader), as its pixel shader does it.
+
+        Cap_Diff D: albedo D.r (grey), specular colour D.g (grey), Phong power 100 D.b; masked by
+        D.a Cap_Opac_Scalar.
+        """
+        x = -1500
+        self._normal_map(nodes, links, mdata, "Cap_Norm", bsdf, (x, -1300))
+        _, d = self._tnt_tex(nodes, links, mdata, "Cap_Diff", (x, 300))
+        if d is None:
+            return
+        base = _combine_xyz(nodes, links, (d[0], d[0], d[0]), (x + 520, 400))
+        self._phong_spec(bsdf, nodes, links, _combine_xyz(nodes, links, (d[1], d[1], d[1]), (x + 520, 0)),
+                         _math(nodes, links, "MULTIPLY", d[2], 100.0, (x + 520, -200)), (x + 760, -200))
+        alpha = _math(nodes, links, "MULTIPLY", d[3], self._tnt_scalar(nodes, mdata, "Cap_Opac_Scalar", 1.0, (x + 520, 700)), (x + 760, 700))
+        links.new(base, bsdf.inputs["Base Color"])
+        self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, base, alpha)
+
+    def _build_wi_marker(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """WI_Mat (the first game's world-interaction marker, WI_Lying_MDL), as its pixel shader does it:
+        a flat blue, albedo (0, 0.2, 1), emission (0, 0.1, 0.5), specular colour (0, 0.2, 1) at Phong
+        power 15, masked by 1 - Invisible."""
+        bsdf.inputs["Base Color"].default_value = (0.0, 0.2, 1.0, 1.0)
+        bsdf.inputs["Specular Tint"].default_value = (0.0, 0.2, 1.0, 1.0)
+        links.new(_power_to_roughness(nodes, links, 15.0, (-600, -300)), bsdf.inputs["Roughness"])
+        bsdf.inputs["Emission Color"].default_value = (0.0, 0.1, 0.5, 1.0)
+        bsdf.inputs["Emission Strength"].default_value = 1.0
+        alpha = _math(nodes, links, "SUBTRACT", 1.0, self._tnt_scalar(nodes, mdata, "Invisible", 0.0, (-800, 500)), (-600, 500))
+        self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, None, alpha)
 
     def _build_snow_pile(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
         s_tile = _get_scalar_ci(mdata, "Snow_Diff_Tile", default=1.0) or 1.0
