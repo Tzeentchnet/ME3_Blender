@@ -300,6 +300,38 @@ Each foliage mesh becomes one object of Geometry Nodes instances (a point per in
 
 **Limits.** Terrain foliage is a new draw, not the game's pattern. The scale rule (a uniform scale, the product of the two ranges) is an assumption: the struct's documentation could not be reached. The game's draw distances (`MaxDrawRadius`, thinning), wind sway (`SwayScale`) and the instances' stored lighting are not used. Eden Prime's grass blades render dark, and on the crash site the level's own plant cards show solid green with or without the foliage: material matters, not placement; not looked into.
 
+### Ambient poses
+
+Before this work a level imported with its characters (**Ignore Characters** off) stood every one of them in its reference pose, a T-pose. **Ambient Poses** (on by default; [`me3_io/ambient.py`](../me3_io/ambient.py), [`blender_import/ambient_builder.py`](../blender_import/ambient_builder.py); format in [file formats](file-formats.md) 3.12) gives each placed skeletal actor the pose the game gives it.
+
+**What poses them.** A survey of every package of the three Legendary games looked for what drives the characters standing about a level:
+
+| Game | Placed characters | Driven by |
+| --- | --- | --- |
+| 3 | `SFXStuntActor` (1,739 in the levels), pawns | Ambient performances (`SFXAmbPerfGameData`, 550 in 112 packages), named by the actor's gesture module; Kismet changes them at run time (`SFXSeqAct_SetAmbientPerformance`, 1,929) |
+| 3 | `SFXSkeletalMeshActor` (873: the Citadel's crowds) | The mesh's animation node (`AnimNodeSequence`: sequence, start time, rate, play and loop flags) |
+| 2 | `SFXSkeletalMeshActorMAT` (674), `BioPawn` (567), `SkeletalMeshActor` (778) | Mostly looping Matinee (425 looping `SeqAct_Interp`s); a few animation nodes |
+| 1 | `BioPawn` (2,769) | Action stations (`BPC_ActionStation`, prefabs such as `PF_AS_WI_ElbowTableTalk_ChairComfy02`); no ambient performances |
+
+No class is called `BioScene`; the conversation and cutscene rigs are `BioStage`s (**Cinematic Stages**).
+
+**How a pose is chosen.** A performance is a list of poses, each an idle loop with gestures and transitions. The importer takes one idle per actor from the data alone: the performance's pose whose idle is the actor's own default pose (a console worker whose performance starts standing types, as its default says), else the start pose, else the first one (start -1: the game picks). A character with no performance takes its gesture module's default pose. An actor without a gesture module plays its mesh's animation node, from the node's `CurrentTime`, at its `Rate`, looping when `bLooping`; a node that doesn't play holds its pose at `CurrentTime`. The game's random gestures and pose changes are left out.
+
+**Findings.**
+
+- The generic standing idle (`HMM_DL_StandingDefault` `DL_Idle`) is cooked into few maps (none of the Hollows' 57 packages has it). The game keeps it in `GesturesConfig.pcc`, which holds only that sequence; the importer reads it from there first (searching the map for it cost 4.5 s on the Citadel dock).
+- The gesture sets are human male (`HMM_`) for every body. The game has race copies of a few (`HMF_`, the husks' `HSK_` copies of `HMM_2P`), cooked as `<RACE>_<set>_<sequence>`; the importer plays a copy when the package has one. There is no turian, krogan or salarian copy of the standing idle anywhere in the game, and the krogans' own default-pose set names the human sequence: the game plays human idles on other skeletons by bone name. Renders of krogan and husks in `DL_Idle` show them standing naturally.
+- An armature in an excluded collection (hidden actors, stages) has no pose until Blender evaluates it, and assigning an action slot to it crashes Blender 5.2 (`foreach_action_slot_use_with_references`). `ensure_poses` links such armatures to the scene for one update first.
+
+**Checked** (Blender 5.2.2, 2026-12-11; scripts and renders in `E:\tests\ME3_Blender_20261210_vignettes`):
+
+- The Legendary third game: 2,619 of 3,277 placed skeletal actors in 446 packages get a pose, no errors: 1,719 of 1,739 stunt actors, 829 of 873 crowd actors, every pawn. By source: 1,599 default poses, 837 animation nodes, 153 start poses, 13 own default poses, 17 first poses; 1,134 take the idle from `GesturesConfig`. Left as they were: cutscene-only `SkeletalMeshCinematicActor`s (283, Matinee drives them), doors and props with anim trees. The second game: 67 of 2,561 (animation nodes). The first game: none.
+- The Cerberus facility's `BioD_CerJcb_350FacilAmbs`: 12 characters (arms crossed, omni-tool scans, conspiring, crouching, urgent talk, standing); the same 12 in the 2012 game. Every posed rig leaves its reference pose and repeats exactly over its key range. Kro002's Hollows: 37 (husks and krogan). The Citadel dock with its art levels: 50, seated on the waiting-area chairs and leaning on counters (`overview_dock.png`, posed above, reference pose below).
+- Time: posing adds about 50 ms a character (the Citadel dock's 40 in 2.3 s, the Hollows' 37 in 1.9 s). Characters with the same rig and idle share one build, copied with its keys moved.
+- Tests: 7 unit tests (`tests/unit/test_ambient.py`: the pose choice, race codes, a synthetic performance with its start pose, own default pose and race copy, a synthetic animation node, the held pose), 209 in all; the Legendary Blender suite checks the facility's 12 characters, their loops, and the switch. The Legendary suite and the 2012 game's import and cutscene suites pass.
+
+**Limits.** One idle per character, without the game's gestures and pose changes. The first two games' vignettes (action stations, looping Matinee) and the crowd actors' heads are open (roadmap L15 to L17).
+
 ### Five more of the first game's masters (L5)
 
 Translated from the Legendary Edition's SM5 shader cache like `Opaque_MM` and the APL masters, at time 0 where the shaders animate. They are the first game's most used after the APL masters: 512 of the 2,047 instances in 150 sampled level packages. With the APL masters, 783 of the 2,047 now get their shader's graph.
@@ -454,3 +486,4 @@ What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3)
 23. All three games: the krogan, turian and salarian heads and eyes in the second and third games (L5 b).
 24. The first game's masters in the other games (L5 c): limited to the games whose shaders match; the VI holograms and eyes added to the Legendary third game.
 25. Terrain placement checked against the game's collision data, the engine's rotator floor, and foliage: terrain layer foliage and the third game's foliage volumes (L1).
+26. Ambient poses: the third game's characters loop the idle of their ambient performance or default pose; meshes with an animation node play it, in all three games.
