@@ -9,7 +9,9 @@ from me3_io.ambient import (
     choose_pose,
     held_sequence,
     is_ambient_actor_class,
+    loop_clip,
     race_of_mesh,
+    vignettes,
 )
 from me3_io.animation import AnimSequenceData, BoneTrack
 from me3_io.package import ME3Package
@@ -151,3 +153,154 @@ def test_held_sequence():
     assert held.tracks[1].pos_keys == [] and held.tracks[1].rot_keys == [(0.0, q0)]
     # Past the end: clamped to the last frame (29), between the keys
     assert math.isclose(held_sequence(seq, 5.0).tracks[0].pos_keys[0][1][0], 29.0)
+
+
+def _child(b, name, anim, weight):
+    return Props(b).name("Name", name).object("Anim", anim).float("Weight", weight).end()
+
+
+def _lite_pawn_package(dead: bool = False):
+    """A lite pawn (SFXSkeletalMeshActorMAT): no animation node of its own, its mesh's AnimTree a
+    BioAnimNodeBlendByAction whose Posture child is a BioAnimNodeRandom over a twitch and the idle
+    (or, `dead`, a lone sequence node that doesn't play)."""
+    b = PccBuilder()
+    cls = {c: b.add_import("Engine", "Class", c) for c in (
+        "AnimSequence", "BioDynamicAnimSet", "AnimTree", "BioAnimNodeBlendByAction", "BioAnimNodeRandom",
+        "BioAnimNodeSequence", "AnimNodeSequence", "SkeletalMeshComponent", "SFXSkeletalMeshActorMAT")}
+    idle = b.add_export(cls["AnimSequence"], "HMM_WI_Railing_WI_RailingIdle", NET + Props(b).name("SequenceName", "WI_RailingIdle").end())
+    twitch = b.add_export(cls["AnimSequence"], "HMM_WI_Railing_WI_RailingTwitch00",
+                          NET + Props(b).name("SequenceName", "WI_RailingTwitch00").end())
+    aset = b.add_export(cls["BioDynamicAnimSet"], "BioDynamicAnimSet", NET + Props(b).name("m_nmOrigSetName", "HMM_WI_Railing")
+                        .array("Sequences", 2, _objects(idle, twitch)).end())
+    if dead:
+        posture = b.add_export(cls["AnimNodeSequence"], "AnimNodeSequence", NET + Props(b).name("AnimSeqName", "WI_RailingTwitch00")
+                               .float("CurrentTime", 1.5).end())
+    else:
+        n_twitch = b.add_export(cls["AnimNodeSequence"], "AnimNodeSequence", NET + Props(b).name("AnimSeqName", "WI_RailingTwitch00").end())
+        n_idle = b.add_export(cls["BioAnimNodeSequence"], "BioAnimNodeSequence", NET + Props(b).name("AnimSeqName", "WI_RailingIdle")
+                              .float("CurrentTime", 5.0).end())
+        info = [Props(b).float("Chance", c).end() for c in (1.0, 10.0)]
+        # The template saved the twitch playing: the chance, not the saved weight, picks the idle
+        posture = b.add_export(cls["BioAnimNodeRandom"], "BioAnimNodeRandom", NET + Props(b)
+                               .array("Children", 2, _child(b, "Child1", n_twitch, 1.0) + _child(b, "Child2", n_idle, 0.0))
+                               .array("RandomInfo", 2, b"".join(info)).end())
+    action = b.add_export(cls["BioAnimNodeBlendByAction"], "BioAnimNodeBlendByAction", NET + Props(b).array(
+        "Children", 3, _child(b, "Posture", posture, 1.0) + _child(b, "Mount", 0, 0.0) + _child(b, "DEAD!", 0, 0.0)).end())
+    tree = b.add_export(cls["AnimTree"], "BIOG_SuperLitePawn_O_Leaning01", NET + Props(b).array("Children", 1, _child(b, "Child", action, 1.0)).end())
+    comp = b.add_export(cls["SkeletalMeshComponent"], "SkeletalMeshComponent0", struct.pack("<ii", 0, 0)
+                        + Props(b).object("AnimTreeTemplate", tree).array("AnimSets", 1, _objects(aset)).end())
+    actor = b.add_export(cls["SFXSkeletalMeshActorMAT"], "SFXSkeletalMeshActorMAT", NET + Props(b).object("SkeletalMeshComponent", comp).end())
+    pkg = ME3Package("Synth.pcc", raw_bytes=b.build())
+    return pkg, pkg.get_export(actor)
+
+
+def test_lite_pawn_tree():
+    pose = ambient_pose(*_lite_pawn_package(), race="TUR")
+    assert pose is not None and pose.source == "anim tree"
+    assert (pose.anim_set, pose.sequence) == ("HMM_WI_Railing", "WI_RailingIdle")
+    # The random node plays its pick over and over; the phase is the builder's (start_time None)
+    assert pose.playing and pose.looping and pose.start_time is None
+    # A lone sequence node that doesn't play holds its pose at CurrentTime (the dead)
+    pose = ambient_pose(*_lite_pawn_package(dead=True))
+    assert pose.sequence == "WI_RailingTwitch00" and not pose.playing and pose.start_time == 1.5
+
+
+def _vignette_package():
+    """Looping Matinee vignettes: a shared sequence (played by a SequenceReference) whose gesture
+    track poses the pawn its Owner pin gets through a SeqVar_External; a looping AnimControl group
+    that moves its skeletal mesh actor (IMF_World) and only lasts 0.09 s; a cutscene that doesn't
+    loop."""
+    b = PccBuilder()
+    cls = {c: b.add_import("Engine", "Class", c) for c in (
+        "Level", "BioPawn", "SkeletalMeshActor", "Sequence", "SequenceReference", "SeqVar_Object", "SeqVar_External",
+        "SeqAct_Interp", "InterpData", "InterpGroup", "BioEvtSysTrackGesture", "InterpTrackAnimControl",
+        "InterpTrackMove", "AnimSequence", "AnimSet")}
+
+    def export(c, name, props, outer=0):
+        return b.add_export(cls[c], name, NET + props, outer=outer)
+
+    def link(desc, *uids, var=""):
+        p = Props(b).str("LinkDesc", desc).array("LinkedVariables", len(uids), _objects(*uids))
+        if var:
+            p.name("LinkVar", var)
+        return p.end()
+
+    def vec_curve(v):
+        point = Props(b).float("InVal", 0.0).struct("OutVal", "Vector", struct.pack("<3f", *v)).end()
+        return Props(b).array("Points", 1, point).end()
+
+    level = export("Level", "PersistentLevel", Props(b).end())
+    pawn = export("BioPawn", "BioPawn", Props(b).struct("Location", "Vector", struct.pack("<3f", 10.0, 20.0, 30.0)).end(), outer=level)
+    mech = export("SkeletalMeshActor", "SkeletalMeshActor", Props(b).end(), outer=level)
+    other = export("SkeletalMeshActor", "SkeletalMeshActor_1", Props(b).end(), outer=level)
+    main = export("Sequence", "Main_Sequence", Props(b).end())
+    # The shared sequence: the reference's link names the external variable (LinkVar)
+    sub = export("Sequence", "Sequence_1", Props(b).array("VariableLinks", 1, link("Geth", var="SeqVar_External")).end(), outer=main)
+    var = export("SeqVar_Object", "SeqVar_Object", Props(b).object("ObjValue", pawn).end(), outer=main)
+    export("SequenceReference", "SequenceReference", Props(b).object("oSequenceReference", sub)
+           .array("VariableLinks", 1, link("Geth", var, var="SeqVar_External")).end(), outer=main)
+    ext = export("SeqVar_External", "SeqVar_External", Props(b).object("ParentSequence", sub).str("VariableLabel", "Geth").end(), outer=sub)
+    asleep = export("AnimSequence", "HMM_WI_Asleep_WI_AsleepIdle", Props(b).name("SequenceName", "WI_AsleepIdle").end())
+    gesture = export("BioEvtSysTrackGesture", "BioEvtSysTrackGesture", Props(b).name("nmStartingPoseSet", "HMM_WI_Asleep")
+                     .name("nmStartingPoseAnim", "WI_AsleepIdle").float("m_fStartPoseOffset", 0.54).name("m_nmFindActor", "Owner")
+                     .enum("m_eFindActorMode", "EActorTrackFindActorMode", "ActorTrack_UseObjectPinForActor").end())
+    group = export("InterpGroup", "InterpGroup", Props(b).name("GroupName", "Geth").array("InterpTracks", 1, _objects(gesture)).end())
+    data = export("InterpData", "InterpData", Props(b).array("InterpGroups", 1, _objects(group)).float("InterpLength", 8.7).end(), outer=sub)
+    export("SeqAct_Interp", "SeqAct_Interp", Props(b).bool("bLooping", True).array("VariableLinks", 3, link("Data", data)
+           + link("Geth") + link("Owner", ext)).end(), outer=sub)
+    # A corpse's pose, set by a Matinee too short to play anything, where its Move track puts it
+    dead = export("AnimSequence", "DeadPose01", Props(b).name("SequenceName", "DeadPose01").end())
+    aset = export("AnimSet", "MCH_AnimSet", Props(b).array("Sequences", 1, _objects(dead)).end())
+    anim = export("InterpTrackAnimControl", "InterpTrackAnimControl", Props(b).array("AnimSeqs", 1, Props(b)
+                  .name("AnimSeqName", "DeadPose01").float("AnimStartOffset", 0.2).end()).end())
+    move = export("InterpTrackMove", "InterpTrackMove", Props(b).struct("PosTrack", "InterpCurveVector", vec_curve((500.0, 0.0, -88.0)))
+                  .struct("EulerTrack", "InterpCurveVector", vec_curve((0.0, 0.0, 90.0))).end())
+    mgroup = export("InterpGroup", "InterpGroup_1", Props(b).name("GroupName", "Mech").array("InterpTracks", 2, _objects(anim, move))
+                    .array("GroupAnimSets", 1, _objects(aset)).end())
+    mdata = export("InterpData", "InterpData_1", Props(b).array("InterpGroups", 1, _objects(mgroup)).float("InterpLength", 0.09).end(), outer=main)
+    mvar = export("SeqVar_Object", "SeqVar_Object_1", Props(b).object("ObjValue", mech).end(), outer=main)
+    export("SeqAct_Interp", "SeqAct_Interp_1", Props(b).bool("bLooping", True).array("VariableLinks", 2, link("Data", mdata)
+           + link("Mech", mvar)).end(), outer=main)
+    # A cutscene that plays once: not a vignette
+    ogroup = export("InterpGroup", "InterpGroup_2", Props(b).name("GroupName", "Other").array("InterpTracks", 1, _objects(anim))
+                    .array("GroupAnimSets", 1, _objects(aset)).end())
+    odata = export("InterpData", "InterpData_2", Props(b).array("InterpGroups", 1, _objects(ogroup)).float("InterpLength", 3.0).end(), outer=main)
+    ovar = export("SeqVar_Object", "SeqVar_Object_2", Props(b).object("ObjValue", other).end(), outer=main)
+    export("SeqAct_Interp", "SeqAct_Interp_2", Props(b).array("VariableLinks", 2, link("Data", odata) + link("Other", ovar)).end(), outer=main)
+    pkg = ME3Package("Synth.pcc", raw_bytes=b.build())
+    return pkg, pkg.get_export(pawn), pkg.get_export(mech), pkg.get_export(other), asleep
+
+
+def test_vignettes():
+    pkg, pawn, mech, other, asleep = _vignette_package()
+    assert set(vignettes(pkg)) == {pawn.uindex, mech.uindex}
+    # The pawn: the gesture track's starting pose, through the reference's external variable
+    pose = ambient_pose(pkg, pawn)
+    assert pose.source == "vignette gesture" and pose.vignette == "Sequence_1"
+    assert (pose.anim_set, pose.sequence) == ("HMM_WI_Asleep", "WI_AsleepIdle") and pose.sequence_ref[1].uindex == asleep
+    assert pose.playing and pose.looping and math.isclose(pose.start_time, 0.54, rel_tol=1e-6)
+    assert pose.actor_matrix is None  # no Move track: the pawn stays where the level puts it
+    # The corpse: 0.09 s of Matinee holds the key's first pose, where the Move track puts the actor
+    pose = ambient_pose(pkg, mech)
+    assert pose.source == "vignette anim control" and pose.sequence == "DeadPose01" and pose.anim_set == "MCH_AnimSet"
+    assert not pose.playing and math.isclose(pose.start_time, 0.2, rel_tol=1e-6) and pose.span is None
+    m = pose.actor_matrix
+    assert [round(x, 3) for x in m[12:15]] == [500.0, 0.0, -88.0]
+    assert [round(x, 3) for x in m[0:3]] == [0.0, 1.0, 0.0]  # yawed 90 degrees: +X turns to +Y
+    assert ambient_pose(pkg, other) is None
+
+
+def test_loop_clip():
+    # 30 frames a second, the Root's X the source frame
+    seq = AnimSequenceData("S", "S", 1.0, 30, 1.0, [
+        BoneTrack("Root", [(float(f), (float(f), 0.0, 0.0)) for f in range(30)], [(0.0, (0.0, 0.0, 0.0, 1.0))]),
+    ])
+    # A second of Matinee from 0.5 s in: 15 frames of sequence, then its last frame holds
+    clip = loop_clip(seq, 0.5, 1.0)
+    xs = [v[0] for _t, v in clip.tracks[0].pos_keys]
+    assert clip.num_frames == 31 and clip.rate_scale == 1.0 and math.isclose(clip.length, 31 / 30)
+    assert xs[:15] == [15.0 + k for k in range(15)] and xs[15:] == [29.0] * 16
+    assert clip.tracks[0].rot_keys[0] == (0.0, (0.0, 0.0, 0.0, 1.0)) and len(clip.tracks[0].rot_keys) == 31
+    # A looping key starts over from its start offset when the sequence ends
+    xs = [v[0] for _t, v in loop_clip(seq, 0.5, 1.0, wraps=True).tracks[0].pos_keys]
+    assert xs[:15] == [15.0 + k for k in range(15)] and xs[15] == 15.0 and xs[30] == 15.0

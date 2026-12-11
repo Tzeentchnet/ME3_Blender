@@ -16,6 +16,7 @@ from ..me3_io.diagnostics import IssueLog, note_issue
 from ..me3_io.level import (
     LevelData,
     SkeletalMeshInstance,
+    mul_ue3_row_matrices,
     parse_level,
     parse_streaming_levels,
     select_streaming_levels,
@@ -405,7 +406,13 @@ def _import_single_level_data(
                 actor = lvl_pkg.get_export(s_inst.actor_uid) if lvl_pkg is not None else None
                 if actor is None:
                     continue
-                poser.apply(arm_obj, lvl_pkg, actor, race_of_mesh(s_inst.mesh_export.object_name))
+                pose = poser.apply(arm_obj, lvl_pkg, actor, race_of_mesh(s_inst.mesh_export.object_name))
+                if pose is not None and pose.actor_matrix is not None:
+                    # A vignette that moves its actor: component offset on top of the new place
+                    m = pose.actor_matrix
+                    if s_inst.component_local is not None:
+                        m = mul_ue3_row_matrices(s_inst.component_local, m)
+                    arm_obj.matrix_world = ue3_matrix_to_blender(_offset_ue3_matrix(m, offset))
 
     if options.import_lights and lvl.lights:
         light_col = _get_or_create_collection(f"{lvl.package_name}_Lights", target_col)

@@ -311,12 +311,45 @@ def check_ambient_poses() -> None:
     print(f"[PASS] ME3 ambient poses: {len(posed)} characters loop {len(poses)} idles")
 
 
+def check_me2_vignettes() -> None:
+    """ME2's background characters: Afterlife's bar imported alone poses its lite pawns
+    (SFXSkeletalMeshActorMAT) from their anim trees' idles, and the pawns its looping Matinee
+    vignettes put to work (the Eclipse guards' rifles, the bartender) in the vignette's starting
+    pose; each loops and leaves its reference pose."""
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    props = scene.me3_props
+    props.me3_root = LE_ROOT
+    props.game = "ME2"
+    assert bpy.ops.me3.scan_install() == {"FINISHED"}
+    assert bpy.ops.import_scene.me3_level(
+        filepath=_cooked("ME2", "BioD_OmgHub_220DenBar"), import_streaming_levels=False, ignore_characters=False,
+        import_materials=False, import_lights=False,
+    ) == {"FINISHED"}
+    posed = [o for o in scene.objects if o.type == "ARMATURE" and "me3_ambient_pose" in o]
+    tree = [o for o in posed if o["me3_ambient_source"] == "anim tree"]
+    vig = {o["me3_ambient_pose"] for o in posed if o["me3_ambient_source"] == "vignette gesture"}
+    assert len(tree) >= 30, len(tree)
+    assert {"HMM_DP_Rifle.DP_RifleIdle", "HMM_WI_Bartender.WI_BartenderIdle"} <= vig, vig
+    assert all(o.get("me3_ambient_vignette") for o in posed if o["me3_ambient_source"].startswith("vignette"))
+    scene.frame_set(7)
+    for o in posed:
+        fcs = [fc for layer in o.animation_data.action.layers for strip in layer.strips
+               for bag in strip.channelbags for fc in bag.fcurves]
+        loops = o["me3_ambient_source"] in ("anim tree", "vignette gesture")  # a mesh's node may hold its pose
+        assert fcs and (not loops or all(any(m.type == "CYCLES" for m in fc.modifiers) for fc in fcs)), o.name
+        moved = max((pb.head - pb.bone.head_local).length for pb in o.pose.bones)
+        assert moved > 0.05, (o.name, moved)
+    print(f"[PASS] ME2 ambient poses: {len(tree)} lite pawns, {len(posed) - len(tree)} others ({len(vig)} vignette idles)")
+
+
 def run_blender_tests() -> None:
     ext.register()
     for game, case in CASES.items():
         run_game(game, case)
     check_terrain()
     check_ambient_poses()
+    check_me2_vignettes()
     # The original game's kind of error for the 2007 / 2010 releases is clear, not a crash
     game_mod = _sub("me3_io.game")
     try:

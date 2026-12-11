@@ -293,6 +293,16 @@ class InterpTrack:
     # InterpTrackToggle (particle systems on and off) / InterpTrackVisibility (the actor's bHidden)
     toggle_keys: List[SwitchKey] = field(default_factory=list)
     visibility_keys: List[SwitchKey] = field(default_factory=list)
+    # BioEvtSysTrackGesture: the pose the actor idles in (nmStartingPoseSet / nmStartingPoseAnim,
+    # m_fStartPoseOffset seconds in), and the actor it drives: m_nmFindActor names the
+    # SeqAct_Interp's variable link (find_by_pin, ActorTrack_UseObjectPinForActor) or else a Tag;
+    # binding is that actor (the group's when no name is given). The keyed gestures are not read.
+    pose_set: str = ""
+    pose_anim: str = ""
+    pose_offset: float = 0.0
+    find_actor: str = ""
+    find_by_pin: bool = False
+    binding: Optional["GroupBinding"] = None
 
     @property
     def is_anim_control(self) -> bool:
@@ -485,6 +495,7 @@ class Cutscene:
     seq_act_uindex: int
     length: float
     groups: List[InterpGroup] = field(default_factory=list)
+    looping: bool = False  # the SeqAct_Interp's bLooping: a vignette that plays over and over
     # The SeqAct_Interp's Anchor link: what IMF_AnchorObject Move tracks are keyed relative to
     anchor: GroupBinding = field(default_factory=GroupBinding)
 
@@ -780,6 +791,13 @@ def parse_track(pkg: ME3Package, exp: ExportEntry) -> InterpTrack:
         tr.dof_keys = _dof_keys(props)
     tr.toggle_keys = _switch_keys(props.get("ToggleTrack"), "ToggleAction", "ETTA_Off")
     tr.visibility_keys = _switch_keys(props.get("VisibilityTrack"), "Action", "EVTA_Hide")
+    if "nmStartingPoseAnim" in props:
+        name = lambda v: "" if v is None or str(v) == "None" else str(v)  # noqa: E731
+        tr.pose_set = name(props.get("nmStartingPoseSet"))
+        tr.pose_anim = name(props.get("nmStartingPoseAnim"))
+        tr.pose_offset = float(props.get("m_fStartPoseOffset", 0.0) or 0.0)
+        tr.find_actor = name(props.get("m_nmFindActor"))
+        tr.find_by_pin = str(props.get("m_eFindActorMode", "")).endswith("UseObjectPinForActor")
     if exp.class_name == "InterpTrackFade" and not tr.property_name:
         tr.property_name = "Fade"
     for c in props.get("CutTrack", []) or []:
@@ -857,6 +875,10 @@ def _variable_binding(pkg: ME3Package, var_uids: Sequence[int], set_sources: Opt
             b.player = True
             continue
         vprops, _ = parse_export_properties(pkg, v_exp)
+        if cls == "SeqVar_External":
+            # A sequence's input: what its holder links to the variable outside
+            todo.extend(_external_sources(pkg, v_exp, vprops))
+            continue
         obj = vprops.get("ObjValue", 0)
         tag = vprops.get("m_sObjectTagToFind")
         if isinstance(obj, int) and obj != 0:
@@ -870,9 +892,46 @@ def _variable_binding(pkg: ME3Package, var_uids: Sequence[int], set_sources: Opt
     return b
 
 
-def _seq_act_links(pkg: ME3Package) -> Dict[int, Tuple[int, Dict[str, List[int]]]]:
-    """InterpData uindex -> (SeqAct_Interp uindex, {lower-cased link name: variable uindices})."""
-    out: Dict[int, Tuple[int, Dict[str, List[int]]]] = {}
+def _external_sources(pkg: ME3Package, ext: ExportEntry, props: PropertyCollection) -> List[int]:
+    """The variables a SeqVar_External stands for: those its sequence's holder links to it.
+
+    A Kismet sequence takes an outside variable through a SeqVar_External; the variable link
+    naming it (LinkVar: SeqVar_External_0) is on the sequence itself or, for a shared sequence
+    (the second game's prefab-like vignettes), on the SequenceReference that plays it."""
+    seq_uid = props.get("ParentSequence", 0) or ext.outer_index
+    if not isinstance(seq_uid, int) or seq_uid <= 0:
+        return []
+    refs = pkg.memo.get("sequence_references")
+    if refs is None:
+        refs = {}
+        for e in pkg.find_exports_by_class("SequenceReference"):
+            try:
+                target = parse_export_properties(pkg, e)[0].get("oSequenceReference", 0)
+            except Exception:
+                continue
+            if isinstance(target, int) and target > 0:
+                refs.setdefault(target, []).append(e.uindex)
+        pkg.memo["sequence_references"] = refs
+    want = _obj_name(ext).lower()
+    out: List[int] = []
+    for holder in [seq_uid] + list(refs.get(seq_uid, ())):
+        h_exp = pkg.get_export(holder)
+        if h_exp is None:
+            continue
+        try:
+            h_props = parse_export_properties(pkg, h_exp)[0]
+        except Exception:
+            continue
+        for vl in h_props.get("VariableLinks", []) or []:
+            if isinstance(vl, PropertyCollection) and str(vl.get("LinkVar", "")).lower() == want:
+                out.extend(_uids(vl.get("LinkedVariables")))
+    return out
+
+
+def _seq_act_links(pkg: ME3Package) -> Dict[int, Tuple[int, Dict[str, List[int]], bool]]:
+    """InterpData uindex -> (SeqAct_Interp uindex, {lower-cased link name: variable uindices},
+    the action's bLooping)."""
+    out: Dict[int, Tuple[int, Dict[str, List[int]], bool]] = {}
     for exp in pkg.exports:
         if not exp.class_name.endswith("SeqAct_Interp"):
             continue
@@ -890,7 +949,7 @@ def _seq_act_links(pkg: ME3Package) -> Dict[int, Tuple[int, Dict[str, List[int]]
                     data_uid = u
             links.setdefault(desc.lower(), []).extend(uids)
         if data_uid and data_uid not in out:
-            out[data_uid] = (exp.uindex, links)
+            out[data_uid] = (exp.uindex, links, bool(props.get("bLooping", False)))
     return out
 
 
@@ -945,13 +1004,14 @@ def parse_cutscene(pkg: ME3Package, interp_data: Union[int, ExportEntry], _links
     props, _ = parse_export_properties(pkg, exp)
     links = _links if _links is not None else _seq_act_links(pkg)
     names = _names if _names is not None else _cutscene_names(pkg, pkg.find_exports_by_class("InterpData"))
-    seq_act, var_links = links.get(exp.uindex, (0, {}))
+    seq_act, var_links, looping = links.get(exp.uindex, (0, {}, False))
     set_sources = _set_object_sources(pkg) if var_links else {}
     cs = Cutscene(
         name=names.get(exp.uindex, _obj_name(exp)),
         interp_uindex=exp.uindex,
         seq_act_uindex=seq_act,
         length=float(props.get("InterpLength", 0.0) or 0.0),
+        looping=looping,
     )
     for uid in _uids(props.get("InterpGroups")):
         g_exp = pkg.get_export(uid) if uid > 0 else None
@@ -960,6 +1020,16 @@ def parse_cutscene(pkg: ME3Package, interp_data: Union[int, ExportEntry], _links
         grp = parse_group(pkg, g_exp)
         if grp.name.lower() in var_links:
             grp.binding = _variable_binding(pkg, var_links[grp.name.lower()], set_sources)
+        for tr in grp.tracks:
+            if not tr.pose_anim:
+                continue
+            if tr.find_by_pin and tr.find_actor:
+                tr.binding = _variable_binding(pkg, var_links.get(tr.find_actor.lower(), []), set_sources)
+            elif tr.find_actor:
+                tr.binding = GroupBinding(player=tr.find_actor.lower() == "player",
+                                          tags=[] if tr.find_actor.lower() == "player" else [tr.find_actor])
+            else:
+                tr.binding = grp.binding
         cs.groups.append(grp)
     if "anchor" in var_links and cs.group("anchor") is None:
         cs.anchor = _variable_binding(pkg, var_links["anchor"], set_sources)

@@ -208,8 +208,9 @@ IGNORE_CHARACTERS_DESC = (
 AMBIENT_POSES_DESC = (
     "Loop the idle each placed character plays in the game instead of its reference pose: the pose "
     "of its ambient performance (arms crossed, typing at a console, an omni-tool scan) or its default "
-    "pose. The third game; the idle must be cooked into the map. Also closes shuttle doors and "
-    "settles other skeletal props that have a default pose"
+    "pose in the third game, a lite pawn's anim tree idle in the second, the pose a looping Matinee "
+    "vignette gives it (crew at their stations, guards at the ready) in any. The idle must be cooked "
+    "into the map. Also closes shuttle doors and settles other skeletal props that have a default pose"
 )
 CINEMATIC_STAGES_DESC = (
     "Cinematic BioStage rigs (the armatures cutscenes play on) and anything attached to them"

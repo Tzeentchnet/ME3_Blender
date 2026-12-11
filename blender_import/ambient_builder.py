@@ -11,7 +11,7 @@ from typing import Dict, List, Optional, Tuple
 import bpy
 import numpy as np
 
-from ..me3_io.ambient import AmbientPose, AmbientSequence, ambient_pose, held_sequence, load_ambient_sequence
+from ..me3_io.ambient import AmbientPose, AmbientSequence, ambient_pose, held_sequence, load_ambient_sequence, loop_clip
 from ..me3_io.diagnostics import note_issue
 from ..me3_io.package import ExportEntry, ME3Package
 
@@ -64,18 +64,24 @@ class AmbientPoser:
             return None
         scene = bpy.context.scene
         fps = scene.render.fps / scene.render.fps_base
-        seq = amb.seq if pose.playing else held_sequence(amb.seq, pose.start_time or 0.0)
+        if not pose.playing:
+            seq = held_sequence(amb.seq, pose.start_time or 0.0)
+        elif pose.span is not None:  # a looping Matinee's pass over its AnimControl key
+            seq = loop_clip(amb.seq, pose.start_time or 0.0, pose.span, pose.span_wraps)
+        else:
+            seq = amb.seq
         play_fps = fps / pose.rate  # keys at `fps` / rate: the sequence plays `rate` times as fast
         _frames, length = sequence_timing(seq, play_fps)  # RateScale applies, as in the game
-        if not pose.playing:
-            phase = 0.0
+        if not pose.playing or pose.span is not None:
+            phase = 0.0  # a held pose; a Matinee pass starts with the level
         elif pose.start_time is not None:
             phase = pose.start_time * fps / pose.rate  # the node's CurrentTime
         else:  # a gesture idle: a phase from the name, so neighbours are not in step
             phase = float(zlib.crc32(arm_obj.name.encode("utf-8")) % max(1, int(length)))
         start = -float(round(phase))
         s_pkg, s_exp = pose.sequence_ref
-        key = (s_pkg.name.lower(), s_exp.uindex, play_fps, pose.playing, pose.start_time if not pose.playing else None,
+        key = (s_pkg.name.lower(), s_exp.uindex, play_fps, pose.playing,
+               pose.start_time if not pose.playing or pose.span is not None else None, pose.span, pose.span_wraps,
                _rig_signature(arm_obj))
         cached = self._actions.get(key)
         if cached is not None:
@@ -94,6 +100,8 @@ class AmbientPoser:
         arm_obj["me3_ambient_pose"] = f"{pose.anim_set}.{pose.sequence}"
         if pose.performance:
             arm_obj["me3_ambient_performance"] = pose.performance
+        if pose.vignette:
+            arm_obj["me3_ambient_vignette"] = pose.vignette
         arm_obj["me3_ambient_source"] = pose.source
         self.posed += 1
         return pose
