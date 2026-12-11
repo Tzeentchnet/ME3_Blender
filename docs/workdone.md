@@ -293,6 +293,26 @@ The `Damaged` layers (a detail normal and a darkening) are left out: `Damaged` i
 
 **Checked:** a bake check (`E:\tests\ME3_Blender_20261210_l5b\check_l5_bake.py`) puts 18 instances of the five families on a plane, bakes the sockets feeding base colour, specular, roughness and emission with Closest sampling and compares them with the shader formulas in NumPy on the decoded textures: worst 99th-percentile error 0.009 (the VI hologram's distorted UVs were checked by render only). Before/after renders of armour (`BIOG_HMM_ARM_LGT_R`), the VI materials on a head, containment cells (`BIOA_UNC13`) and Noveria's holograms and elevator consoles (`BIOA_ICE60`) are in the same folder. The Legendary Blender suite now checks for `holo_card` materials in the first game's Normandy and `hmm_arm` on its armour models, and passes on Blender 5.2.2 and 5.3.0; the 2012 game's Blender suite (5.2.2) and the 192 unit tests pass.
 
+### Eight more of the first game's masters (L5)
+
+The same way, the next eight by use: 264 instances. With the earlier ones, 1,047 of the 2,047 sampled instances now get their shader's graph; most of the rest are head, eye, lash, scalp, visor and `TNT_*` masters, which have graphs of their own.
+
+| Master | What was done |
+| --- | --- |
+| `GTH_TNT_MASTER_MAT` (62, geth) | The tint mask's blue lerps the plates to `TNT_Colour_03`, then the stripe colour; cube map from the specular stack's red, specular its green, Phong power 100 x blue, and the head lamp (`TNT_Emis`) from its alpha. Before, the generic graph left the plates white whatever the instance's colour |
+| `HMM_HGR_MASTER_MAT` (52, helmets and breathers) | Four tint colours and a stripe, as the clothes tint master, with its own channels: albedo 2 tint x the stack's green, specular tint x `HGR_Spec_Control` + red x `HGR_Base_Spec`, Phong power from the tint mask and `SPwr_Parameter_01`-`_04`. Before, the helmets showed their tint mask (green and teal) as colour |
+| `PTY_HMM_BRT_MASTER_Mat` (33, light breathers) | As the armour master, with its Phong power in the specular stack's blue and an amber glow (`Emis_Scalar` x `Emis_Colour_Vector`) |
+| `HMM_CTH_MASTER_MAT` (33, clothes and uniforms) | The insignia layer (`HMN_Addn_Diff` / `_Norm`, clamped, at (uv + `Texture_Param_Vector`) x (4, 8)), skin areas (the specular stack's alpha at 0) tinted by `SkinTone`, and a grazing rim. Before, the uniforms came out black with their stripes misplaced |
+| `VI_EYE_Master_Mat` (30) | Additive, like the VI holograms: the eye stack, the tron lines and the first frame of an 8 x 8 `TextureFlipBook`, which the parser now keeps apart from the 2D textures (`flipbook_textures`) |
+| `CBT_TRT_MASTER_MAT` (20, combat drones) | Body and dark colours by the mask's red, the stripe by its green, specular and gloss from the diffuse stack. Before, the generic graph clipped the drones by an alpha that isn't their opacity, and they all but vanished |
+| `KRO_ARM_MASTER_MAT`, `TUR_ARM_MASTER_MAT` (17 each) | As the human armour master with a specular colour vector, the rim term (`Rim_Control_Scalar` x `Rim_Vector` x (1 - N.V)^9, on a normal pulled towards the surface's by `Rim_Scalar`) and their pulses at time 0 (0.55, 0.85). Before, the krogan armour came out washed out |
+
+Left out: the transmission terms of the clothes, krogan and turian masters (a wrap of the light, about 5% on the armour seen), the turian anisotropic highlight (black on all 17 instances), the VI eye's bump offset, and the drones' clip when dead.
+
+**UV fix.** A sample at a scaled or offset UV has to allow for the V flip: meshes store 1 - v and images are bottom-up, so a scale pivots on the other edge. `_game_uv` does it. The VI holograms of the previous batch scaled and distorted their UVs in Blender's space; their bake error (mean over the texels) drops from 0.39 to 0.01 on Mira's hair, and their circuit pattern moves where the game puts it.
+
+**Checked:** the bake check (`E:\tests\ME3_Blender_20261210_l5c\check_l5_bake.py`) now covers all thirteen families. It samples the transformed textures from the top-down image in the game's UVs, following each texture's address mode, and bakes at 120 pixels, so that texel centres don't fall on texture texel edges. The 99th-percentile error is under 0.01 for all but the two VI families (0.01 for the eye; up to 0.28, mean 0.01, for the holograms, where Closest sampling under the distortion lands on texel edges). Before/after renders of helmets, krogan and turian armour, clothes, breathers, drones, the geth and the VI heads are in the same folder (`cmp_*.png`). The Legendary parser test now checks that the VI eye's flipbook is kept apart and decodes, and the Legendary Blender suite checks for `hmm_hgr` on the first game's armour models; both pass, the Blender suite on 5.2.2 and 5.3.0. The 2012 game's Blender suite (5.2.2) and the 192 unit tests pass.
+
 What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3).
 
 ---
@@ -317,3 +337,4 @@ What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3)
 16. Mass Effect 1 and 2: material names (L4), the Legendary Edition's shader caches (L6), `Opaque_MM` and the APL masters (L5).
 17. Mass Effect 1 and 2: terrain (L1).
 18. Mass Effect 1: five more masters (L5): armour, hologram cards, elevator consoles, VI holograms and containment cells.
+19. Mass Effect 1: eight more masters (L5): geth, helmets, breathers, clothes, VI eyes, combat drones, krogan and turian armour; scaled UVs fixed.
