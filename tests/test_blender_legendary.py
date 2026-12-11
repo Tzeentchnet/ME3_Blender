@@ -30,7 +30,7 @@ OUT_DIR = os.environ.get("ME3_TEST_OUT") or tempfile.gettempdir()
 CASES = {
     "ME1": dict(key="LE1", level="BIOA_NOR00", persistent_kind="Map", subs=("nor10_01_", "nor10_02_"),
                 design_kinds=("DSG", "PLC"), character="BIOG_HMM_ARM_MED_R", anims="BIOG_Asari_Hench_C",
-                cutscene=("BIOA_ICE20_03_CIN", ""), families=("holo_card",), model_families=("hmm_arm",)),
+                cutscene=("BIOA_ICE20_03_CIN", ""), families=("holo_card",), model_families=("hmm_arm", "hmm_hgr")),
     "ME2": dict(key="LE2", level="BioP_Nor", persistent_kind="BioP", subs=("bioa_nor_110", "bioa_nor_120"),
                 design_kinds=("BioD",), character="BioH_Vixen_00", anims="BioH_Vixen_00",
                 cutscene=("BioD_ProCer_100RezRoom", "ProCer_Waking"), families=("opaque_mm", "apl"), model_families=()),

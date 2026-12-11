@@ -50,6 +50,9 @@ class MaterialData:
     # TextureCube objects the compiled material samples, by object name (from
     # FMaterialResource.UniformExpressionTextures); 2D slots never take them.
     cube_textures: Dict[str, TextureRef] = field(default_factory=dict)
+    # TextureFlipBook objects (frame atlases) the compiled material samples, by object name,
+    # from the same list. Kept apart so that 2D slots and the generic graph never take an atlas.
+    flipbook_textures: Dict[str, TextureRef] = field(default_factory=dict)
     # Root material inputs that have something connected (DiffuseColor, EmissiveColor, ...).
     # Cooking strips the expressions behind them, but the inputs stay listed.
     material_inputs: List[str] = field(default_factory=list)
@@ -797,6 +800,9 @@ def _gather_material_recursive(
                 c_res = _resolve_texture(pkg, tex_uid, resolver, "TextureCube")
                 if c_res is not None:
                     mat.cube_textures.setdefault(c_res[1].object_name, TextureRef(c_res[1].object_name, c_res[0], c_res[1]))
+                f_res = _resolve_texture(pkg, tex_uid, resolver, "TextureFlipBook")
+                if f_res is not None:
+                    mat.flipbook_textures.setdefault(f_res[1].object_name, TextureRef(f_res[1].object_name, f_res[0], f_res[1]))
                 continue
             tpkg, texp = t_res
             ref = TextureRef(param_name=texp.object_name, pkg=tpkg, export=texp)

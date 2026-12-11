@@ -37,7 +37,7 @@ _SKIP_CLASSES = ("Package", "Class", "Function", "State", "Const", "Enum", "Stru
 CASES = {
     "ME1": dict(profile=LE1, persistent="BIOA_NOR00", min_streaming=40, art="BIOA_NOR10_01_LAY",
                 character="BIOG_HMM_ARM_MED_R", anims="BIOG_Asari_Hench_C", cutscene="BIOA_ICE20_03_CIN",
-                design="BIOA_NOR10_01_DSG"),
+                design="BIOA_NOR10_01_DSG", flipbook=("BIOA_UNC13_02_DSG", "HMM_HED_PROVI_Eye_Mat_1a")),
     "ME2": dict(profile=LE2, persistent="BioP_Nor", min_streaming=80, art="BioA_Nor_110",
                 character="BioH_Garrus_00", anims="BioH_Garrus_00", cutscene="BioD_ProCer_100RezRoom",
                 design="BioD_Nor_104Comm"),
@@ -120,6 +120,17 @@ def run_game(game: str, case: dict) -> None:
         parsed += 1
     assert parsed > 0
     print(f"[PASS] {game} SkeletalMesh + materials: {parsed}/{len(sks)} parsed")
+
+    # A material that samples a TextureFlipBook (frame atlas): kept apart from the 2D textures
+    if "flipbook" in case:
+        fpkg = resolver.get_package(case["flipbook"][0])
+        md = parse_material(fpkg, next(e for e in fpkg.exports if e.object_name == case["flipbook"][1]), resolver=resolver)
+        assert md.flipbook_textures, md.root_material
+        fb = next(iter(md.flipbook_textures.values()))
+        assert fb.export.object_name not in {r.export.object_name for r in md.referenced_textures}
+        td = parse_texture2d(fb.pkg, fb.export, resolver=resolver, max_size=512, decode=True)
+        assert td.rgba is not None and td.rgba.shape[:2] == (512, 512), fb.export.object_name
+        print(f"[PASS] {game} TextureFlipBook {fb.export.object_name} on {md.root_material}: decoded")
 
     # Animations: every key a unit quaternion (the second game has 16 extra bytes before its keys)
     apkg = resolver.get_package(case["anims"])
