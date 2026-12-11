@@ -345,6 +345,24 @@ The next four by use that reach an import: 32 instances, which brings the sample
 
 **Checked:** the bake check (`E:\tests\ME3_Blender_20261210_l5e\check_l5_bake.py`) now covers 22 families and also bakes the mask: worst 99th-percentile error 0.0075 on the new ones (ME1 and ME2), and the badges' mask matches exactly. Before/after renders of the rachni soldier, the extra-large crates and the caps' badges are in the same folder (`cmp_*.png`). The Legendary Blender suite passes on Blender 5.2.2.
 
+### The alien heads and eyes (L5)
+
+The krogan, turian and salarian head and eye masters (`KRO_`, `TUR_`, `SAL_HED_PRO_MASTER_MAT` and `_HED_EYE_MASTER_MAT`, in `BIOC_Materials`): 62 instances, which brings the sampled instances that get their shader's graph to 1,217 of 2,047. No head or eye graph took them before, so they had the generic one.
+
+The six names are in all three games, but the shaders are not all the same. The second game's eyes compile to the first's shaders. Its turian head drops the x 100 on the Phong power, and its salarian head drops the spec map; the builders do both by game. Its krogan head, and the third game's six, differ more. A new table, `_MASTER_GAMES`, limits a family to the games whose shader was translated, so those still take the generic graph (see the [roadmap](ROADMAP.md), L5 b).
+
+| Master | What was done |
+| --- | --- |
+| `KRO_HED_PRO_MASTER_MAT` (13) | Skin and helmet tints on the diffuse, then the face, shell and lips gradients from the second tint map, the `Addn` layer and the teeth. Specular from the tint map's green, plus a highlight on the shell that grows face-on (sat(N . V)^5), at Phong power 100 times the tint map's alpha. Before, the head came out brown with a grey brow; it is now the krogan's yellow, as `SkinTone` sets it |
+| `TUR_HED_PRO_MASTER_MAT` (11) | Bone, socket, teeth and skin tints from the tint map, the second diffuse colour, the `Addn` layer and the clan tattoos (two masks, each picked by vectors and scalars). Before, the generic graph left the tattoos out: Nihilus came out grey, and now has his white markings. Masked by a value the shader computes, 1 - T.g (1 - `Mask`), which is 1 wherever `Mask` is 1, as in every sampled instance |
+| `SAL_HED_PRO_MASTER_MAT` (7) | Skin tone on the diffuse, then the `Addn` layer, the second diffuse colour and the tattoos. The specular colour includes the albedo and a 1 - N . V term. Before, the salarians came out pale pink; they are now ochre |
+| `KRO_` and `TUR_HED_EYE_MASTER_MAT` (13, 11) | The pupil parameter (`Krogan_Pupil` is 2 in every instance) widens the iris about the eye's middle: all textures but the mask are sampled at the warped UV. Albedo the masked, tinted diffuse plus a dim reflection of the master's cube map |
+| `SAL_HED_EYE_MASTER_MAT` (7) | Iris and pupil colours from the spec map, two cube-map reflections, white specular and a faint glow. Before, the generic graph showed the spec map's blue iris ring; the eyes are now dark and glossy |
+
+The heads add the `Addn` map's detail normal where its mask is set. Their normal maps (BC5) and `Addn` maps (BC7) are both flipped on import, so the sum is built in colour space, as for the crates' `Damaged` layer. A new check, `_green_flipped`, negates the detail's green if only one of the two is flipped. The eyes' lens glint, a sharp Blinn highlight the shaders add to the albedo along the dominant light, which a material can't see, is a clear coat on the lens normal. Left out: the heads' wrap lighting and transmission terms, as everywhere.
+
+**Checked:** the bake check (`E:\tests\ME3_Blender_20261210_l5f\check_l5_bake.py`) covers 28 families and now also strips the labelled view-dependent specular terms (`Facing`, `Rim`). Worst 99th-percentile error on the six new families: 0.020 in the first game (`BIOA_UNC13_02_DSG`, `BIOA_STA20_10C_DSG`) and 0.028 in the second (`BioD_CitAsL_210FirstStop`, `BioD_CitHub_CouncilTower`), with the second game's power and spec-map differences. Before/after renders of the three species are in the same folder (`cmp_*.png`). The Legendary Blender suite, the 2012 game's Blender suite (the six take the generic graph there, as before) and the 192 unit tests pass on Blender 5.2.2.
+
 What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3).
 
 ---
@@ -372,3 +390,4 @@ What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3)
 19. Mass Effect 1: eight more masters (L5): geth, helmets, breathers, clothes, VI eyes, combat drones, krogan and turian armour; scaled UVs fixed.
 20. Mass Effect 1: six more masters (L5): crates, caps, rachni workers, ore, cargo containers and geth drones, with the `Damaged` layer; caps and containers in Mass Effect 2 too.
 21. Mass Effect 1: four more masters (L5): rachni soldiers, the caps' badges (Mass Effect 2 too), extra-large crates and the world-interaction marker.
+22. Mass Effect 1 and 2: the krogan, turian and salarian heads and eyes (L5), limited to the games whose shaders were translated.
