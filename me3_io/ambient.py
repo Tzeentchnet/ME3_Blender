@@ -600,7 +600,10 @@ def load_ambient_sequence(pose: AmbientPose, resolver=None) -> AmbientSequence:
     props, r = parse_export_properties(s_pkg, s_exp)
     track_bones: List[str] = []
     use_trans: List[str] = []
-    data = _resolve(s_pkg, props.get("m_pBioAnimSetData", 0), resolver)
+    # The always-loaded copy first (GesturesConfig has the gesture sets' bone data that conversation
+    # packages import from BIOG_HMM_DL_A and the like, which has no package of its own)
+    uid = props.get("m_pBioAnimSetData", 0)
+    data = _fallback(s_pkg, uid, resolver) or _resolve(s_pkg, uid, resolver) if isinstance(uid, int) and uid else None
     if data is not None:
         dp = _props(data)
         track_bones = [str(n) for n in dp.get("TrackBoneNames", [])]

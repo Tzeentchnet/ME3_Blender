@@ -207,6 +207,39 @@ class StageCameraKey:
 
 
 @dataclass(slots=True)
+class GestureKey:
+    """One BioEvtSysTrackGesture key: a gesture struct of m_aGestures paired with its
+    m_aTrackKeys time (the two lists are paired by index, like SwitchCamera's).
+
+    A key plays a gesture (`gesture_set` / `gesture_anim`) from `start_offset` seconds into the
+    sequence to `end_offset` seconds before its end, at `play_rate`, blended over the pose by
+    `weight` (fading in over `blend_in`, out over `blend_out`). It can also change the pose the
+    actor idles in (`pose_set` / `pose_anim`), through a transition sequence (`transition_set` /
+    `transition_anim`) unless `snap_to_pose`. Chained keys (`chain_to_previous`) play the next
+    segment of the same sequence, often at another rate."""
+
+    time: float
+    gesture_set: str = ""
+    gesture_anim: str = ""
+    pose_set: str = ""
+    pose_anim: str = ""
+    transition_set: str = ""
+    transition_anim: str = ""
+    play_rate: float = 1.0
+    start_offset: float = 0.0
+    end_offset: float = 0.0
+    blend_in: float = 0.0
+    blend_out: float = 0.0
+    weight: float = 1.0
+    transition_blend: float = 0.0
+    one_shot: bool = False
+    chain_to_previous: bool = False
+    play_until_next: bool = False
+    terminate_all: bool = False
+    snap_to_pose: bool = False
+
+
+@dataclass(slots=True)
 class DofKey:
     """One BioEvtSysTrackDOF key: a BioDOFTrackData paired with its m_aTrackKeys time.
 
@@ -310,7 +343,12 @@ class InterpTrack:
     # BioEvtSysTrackGesture: the pose the actor idles in (nmStartingPoseSet / nmStartingPoseAnim,
     # m_fStartPoseOffset seconds in), and the actor it drives: m_nmFindActor names the
     # SeqAct_Interp's variable link (find_by_pin, ActorTrack_UseObjectPinForActor) or else a Tag;
-    # binding is that actor (the group's when no name is given). The keyed gestures are not read.
+    # binding is that actor (the group's when no name is given). gesture_keys: the keyed gestures
+    # and pose changes (m_aGestures), by time; me3_io.gestures lays them out as clips.
+    gesture_keys: List[GestureKey] = field(default_factory=list)
+    # ActiveCondition (BioEvtSysTrack*): the track plays only when it holds, e.g. the player's
+    # pistol (ETAC_BioSingleHandWeapon) or rifle (ETAC_BioDualHandWeapon) alternatives
+    active_condition: str = ""
     pose_set: str = ""
     pose_anim: str = ""
     pose_offset: float = 0.0
@@ -773,6 +811,37 @@ def _stage_camera_keys(props: PropertyCollection) -> List[StageCameraKey]:
     return out
 
 
+def _gesture_keys(props: PropertyCollection) -> List[GestureKey]:
+    """BioEvtSysTrackGesture keys: m_aGestures[i] from m_aTrackKeys[i].fTime, by time. Keys the
+    editor marked bInvalidData are left out."""
+    out: List[GestureKey] = []
+
+    def nm(v) -> str:
+        return "" if v is None or str(v) == "None" else str(v)
+
+    def fl(g: PropertyCollection, name: str, default: float) -> float:
+        v = g.get(name, default)
+        return float(v) if v is not None else default
+
+    for g, key in zip(props.get("m_aGestures") or [], props.get("m_aTrackKeys") or []):
+        if not isinstance(g, PropertyCollection) or not isinstance(key, PropertyCollection) or g.get("bInvalidData"):
+            continue
+        out.append(GestureKey(
+            time=float(key.get("fTime", 0.0) or 0.0),
+            gesture_set=nm(g.get("nmGestureSet")), gesture_anim=nm(g.get("nmGestureAnim")),
+            pose_set=nm(g.get("nmPoseSet")), pose_anim=nm(g.get("nmPoseAnim")),
+            transition_set=nm(g.get("nmTransitionSet")), transition_anim=nm(g.get("nmTransitionAnim")),
+            play_rate=fl(g, "fPlayRate", 1.0), start_offset=fl(g, "fStartOffset", 0.0), end_offset=fl(g, "fEndOffset", 0.0),
+            blend_in=fl(g, "fStartBlendDuration", 0.0), blend_out=fl(g, "fEndBlendDuration", 0.0),
+            weight=fl(g, "fWeight", 1.0), transition_blend=fl(g, "fTransBlendTime", 0.0),
+            one_shot=bool(g.get("bOneShotAnim")), chain_to_previous=bool(g.get("bChainToPrevious")),
+            play_until_next=bool(g.get("bPlayUntilNext")), terminate_all=bool(g.get("bTerminateAllGestures")),
+            snap_to_pose=bool(g.get("bSnapToPose")),
+        ))
+    out.sort(key=lambda k: k.time)
+    return out
+
+
 def _dof_keys(props: PropertyCollection) -> List[DofKey]:
     """BioEvtSysTrackDOF keys: m_aDOFData paired with m_aTrackKeys' times by index, sorted by time.
     The game's packages spell out every field; vFocusPosition is zero in all 1,419 keys, so the
@@ -835,13 +904,18 @@ def parse_track(pkg: ME3Package, exp: ExportEntry) -> InterpTrack:
         tr.stage_camera_keys = _stage_camera_keys(props)
     tr.toggle_keys = _switch_keys(props.get("ToggleTrack"), "ToggleAction", "ETTA_Off")
     tr.visibility_keys = _switch_keys(props.get("VisibilityTrack"), "Action", "EVTA_Hide")
-    if "nmStartingPoseAnim" in props:
+    if "nmStartingPoseAnim" in props or "m_aGestures" in props:
         name = lambda v: "" if v is None or str(v) == "None" else str(v)  # noqa: E731
         tr.pose_set = name(props.get("nmStartingPoseSet"))
         tr.pose_anim = name(props.get("nmStartingPoseAnim"))
         tr.pose_offset = float(props.get("m_fStartPoseOffset", 0.0) or 0.0)
         tr.find_actor = name(props.get("m_nmFindActor"))
         tr.find_by_pin = str(props.get("m_eFindActorMode", "")).endswith("UseObjectPinForActor")
+    if "m_aGestures" in props:
+        tr.gesture_keys = _gesture_keys(props)
+    cond = props.get("ActiveCondition")
+    if cond is not None and str(cond) not in ("None", "ETAC_Always"):
+        tr.active_condition = str(cond)
     if exp.class_name == "InterpTrackFade" and not tr.property_name:
         tr.property_name = "Fade"
     for c in props.get("CutTrack", []) or []:
@@ -919,6 +993,13 @@ def _variable_binding(pkg: ME3Package, var_uids: Sequence[int], set_sources: Opt
             b.player = True
             continue
         vprops, _ = parse_export_properties(pkg, v_exp)
+        if cls == "SFXSeqVar_Hench":
+            # A squad mate: the first of these in the squad (m_aRealPriorities: hench_garrus,
+            # hench_kaidan, ...); empty for "whoever is in the squad's first / second slot"
+            for name in vprops.get("m_aRealPriorities") or []:
+                if str(name) not in ("", "None") and str(name) not in b.tags:
+                    b.tags.append(str(name))
+            continue
         if cls == "SeqVar_External":
             # A sequence's input: what its holder links to the variable outside
             todo.extend(_external_sources(pkg, v_exp, vprops))
@@ -1147,6 +1228,50 @@ def find_tagged_actor(pkg: ME3Package, tag: str) -> int:
                 tags.setdefault(info.tag.lower(), info.uindex)
         pkg.memo["actor_tags"] = tags
     return tags.get(want, 0)  # type: ignore[union-attr]
+
+
+# Squad mates are given to a level at runtime: each is placed, alone, in its own henchman package
+# (BioH_<Name>_00, a small level the game streams in), as the pawn whose tag the cutscenes and
+# conversations find it by (hench_liara -> BioH_Liara_00; the second game's pawns carry the tag,
+# the third game's don't).
+SQUAD_TAG_PREFIX = "hench_"
+
+
+def squad_package_names(tag: str) -> List[str]:
+    """The henchman packages a squad mate's tag (hench_<name>) may be placed in, first choice
+    first; [] for any other tag."""
+    t = tag.strip()
+    if not t.lower().startswith(SQUAD_TAG_PREFIX) or len(t) <= len(SQUAD_TAG_PREFIX):
+        return []
+    name = t[len(SQUAD_TAG_PREFIX):]
+    return [f"BioH_{name}_00", f"BioH_{name}"]
+
+
+def _is_pawn_class(class_name: str) -> bool:
+    low = class_name.lower()
+    return low.startswith(("sfxpawn_", "biopawn")) and "behavior" not in low
+
+
+def find_squad_member(resolver, tag: str) -> Optional[Tuple[ME3Package, int]]:
+    """(henchman package, export uindex) of the squad mate `tag` names (hench_liara): the actor
+    with that tag in its henchman package, else the package's one placed pawn. None when the tag
+    isn't a squad mate's or the game has no such package."""
+    if resolver is None:
+        return None
+    for name in squad_package_names(tag):
+        try:
+            pkg = resolver.get_package(name)
+        except Exception:
+            pkg = None
+        if pkg is None:
+            continue
+        uid = find_tagged_actor(pkg, tag)
+        if uid:
+            return pkg, uid
+        pawns = [i.uindex for i in actor_index(pkg).values() if _is_pawn_class(i.class_name)]
+        if pawns:
+            return pkg, pawns[0]
+    return None
 
 
 def group_actor(pkg: ME3Package, group: InterpGroup) -> int:

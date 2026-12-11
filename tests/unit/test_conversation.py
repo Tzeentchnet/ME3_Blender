@@ -162,6 +162,7 @@ def level_pkg():
     b = PccBuilder()
     cls = {n: b.add_import("Engine", "Class", n) for n in (
         "SFXSeqAct_StartConversation", "SeqVar_Object", "SeqVar_Player", "BioSeqVar_ObjectFindByTag", "BioStage", "Sequence",
+        "SFXSeqVar_Hench",
     )}
     conv_pkg = b.add_import("Core", "Package", "test_d")
     conv = b.add_import("SFXGame", "BioConversation", "test_dlg", outer=conv_pkg)
@@ -169,17 +170,21 @@ def level_pkg():
     def export(c, name, props, outer=0):
         return b.add_export(cls[c], name, data=NET + props, outer=outer)
 
-    SEQ, STAGE, V_STAGE, V_PLAYER, V_LIARA, V_EMPTY, START = range(1, 8)
+    SEQ, STAGE, V_STAGE, V_PLAYER, V_LIARA, V_EMPTY = range(1, 7)
     assert export("Sequence", "Main_Sequence", Props(b).end()) == SEQ
     assert export("BioStage", "BioStage", Props(b).end()) == STAGE
     assert export("SeqVar_Object", "SeqVar_Object", Props(b).object("ObjValue", STAGE).end(), outer=SEQ) == V_STAGE
     assert export("SeqVar_Player", "SeqVar_Player", Props(b).end(), outer=SEQ) == V_PLAYER
     assert export("BioSeqVar_ObjectFindByTag", "FindByTag", Props(b).name("m_sObjectTagToFind", "hench_liara").end(), outer=SEQ) == V_LIARA
     assert export("SeqVar_Object", "SeqVar_Object", Props(b).end(), outer=SEQ) == V_EMPTY
+    # A squad mate by priority: the first of these in the squad
+    names = b.fname("hench_garrus") + b.fname("hench_kaidan")
+    v_hench = export("SFXSeqVar_Hench", "SFXSeqVar_Hench", Props(b).array("m_aRealPriorities", 2, names).end(), outer=SEQ)
     links = [_var_link(b, "Owner", V_LIARA), _var_link(b, "Stage", V_STAGE), _var_link(b, "Node1", V_PLAYER),
-             _var_link(b, "Node2", V_LIARA), _var_link(b, "Node11", V_EMPTY), _var_link(b, "Node3")]
+             _var_link(b, "Node2", V_LIARA), _var_link(b, "Node11", V_EMPTY), _var_link(b, "Node3"),
+             _var_link(b, "Node4", v_hench)]
     assert export("SFXSeqAct_StartConversation", "SFXSeqAct_StartConversation", Props(b).object("Conv", conv)
-                  .array("VariableLinks", len(links), b"".join(links)).end(), outer=SEQ) == START
+                  .array("VariableLinks", len(links), b"".join(links)).end(), outer=SEQ) == v_hench + 1
     return ME3Package("BioD_Test.pcc", raw_bytes=b.build()), STAGE
 
 
@@ -189,8 +194,9 @@ def test_start_conversation(level_pkg, loc_pkg):
     assert start.name == "Main_Sequence.SFXSeqAct_StartConversation" and start.conv_path == "test_d.test_dlg"
     assert start.conv_name == "test_dlg"
     # Empty links are left out
-    assert sorted(start.performers) == ["node1", "node2", "owner"]
+    assert sorted(start.performers) == ["node1", "node2", "node4", "owner"]
     assert start.performers["node1"].player and start.performers["owner"].tags == ["hench_liara"]
+    assert start.performers["node4"].tags == ["hench_garrus", "hench_kaidan"]
     assert stage_actor(pkg, start) == (pkg, stage)
     # The owner stands on the node that binds the same actor
     assert node_of(start, "Owner") == "node2" and node_of(start, "node1") == "node1" and node_of(start, "node5") == ""

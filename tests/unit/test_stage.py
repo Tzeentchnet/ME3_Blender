@@ -5,7 +5,8 @@ import struct
 import pytest
 
 from me3_io.package import ME3Package
-from me3_io.stage import StageCamera, is_mark_bone, stage_cameras
+from me3_io.level import compose_ue3_matrix
+from me3_io.stage import StageCamera, camera_frame, is_mark_bone, matrix_rotator, stage_cameras
 from synth import PccBuilder, Props
 
 NET = struct.pack("<i", 0)
@@ -68,7 +69,7 @@ def test_stage_type_cameras_with_custom_deltas():
     pkg = ME3Package("Nor.pcc", raw_bytes=b.build())
     plain, adjusted = stage_cameras(pkg, pkg.get_export(stage))
     assert plain == StageCamera("cam1_2_1", 25.0, 50.0, True, 200.0, 50.0)
-    # Matched by name, case aside: FOV and focus adjusted, height / pitch kept as read
+    # Matched by name, case aside: FOV and focus adjusted, height / pitch kept as read (camera_frame applies them)
     assert adjusted.tag == "cam2_1_1" and adjusted.fov == pytest.approx(40.0) and adjusted.focus_distance == pytest.approx(130.0)
     assert adjusted.height_delta == pytest.approx(-13.0) and adjusted.pitch_delta == pytest.approx(1.0) and adjusted.no_height_adjust
     # No Type and no list: no cameras
@@ -114,3 +115,15 @@ def test_ref_bone_frames_and_marks():
     stage = (c, 1.0, 0.0, 0.0, -1.0, c, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 500.0, 0.0, 0.0, 1.0)
     loc, yaw = mark_placement(mul_ue3_row_matrices(node, stage))
     assert loc == pytest.approx((400.0, 10.0, 5.0), abs=1e-6) and abs(yaw) == pytest.approx(180.0)
+
+
+def test_camera_frame_applies_the_deltas():
+    bone = compose_ue3_matrix((10.0, 20.0, 30.0), (1000.0, 5000.0, 300.0))
+    assert [round(v, 3) for v in matrix_rotator(bone)] == [1000.0, 5000.0, 300.0]
+    # No deltas: the bone's own frame
+    assert camera_frame(bone, StageCamera("cam1")) is bone
+    moved = camera_frame(bone, StageCamera("cam1", height_delta=15.0, pitch_delta=-4.0, yaw_delta=3.0))
+    # Raised along the world's up, pitch and yaw added in degrees, roll kept
+    assert moved[12:15] == (10.0, 20.0, 45.0)
+    deg = 65536.0 / 360.0
+    assert [round(v, 2) for v in matrix_rotator(moved)] == [round(1000.0 - 4 * deg, 2), round(5000.0 + 3 * deg, 2), 300.0]

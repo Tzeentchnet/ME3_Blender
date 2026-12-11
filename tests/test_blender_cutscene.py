@@ -661,17 +661,19 @@ def run_placed_actor_tests() -> None:
         fx = builder.build_cutscene_effects(pkg, cs, resolver, mesh_builder, collection=cams.collection, scene=scene, finder=finder, built=actors.built)
         return cs, actors, fx
 
-    def on_keys(obj, track, frames, label, tol=0.02):
+    def on_keys(obj, track, frames, label, tol=0.02, below=0.0):
         for f in frames:
             scene.frame_set(f)
             k = track.pos_curve.eval(f / 30.0)
             got = obj.matrix_world.translation
-            assert (got - mathutils.Vector((k[0], -k[1], k[2])) * 0.01).length < tol, (label, f, got, k)
+            want = mathutils.Vector((k[0], -k[1], k[2] - below)) * 0.01
+            assert (got - want).length < tol, (label, f, got, k)
 
     # 19. The arrival: the Normandy (a SkeletalMeshActor found by tag, hidden in the level) and
     #     Anderson (a stunt actor that only plays gestures) are placed by their Move tracks. Anderson
-    #     stands in his reference pose, feet on the keys. The husks, shuttles and soldiers are
-    #     spawned by the game, so no package has them.
+    #     stands in his reference pose; his keys place the actor, and his body hangs its 88 units
+    #     below (feet 4.5 cm from the floor under him; on the keys he stood 0.92 m up). The husks,
+    #     shuttles and soldiers are spawned by the game, so no package has them.
     cs, actors, fx = build("Seq_Last_StandNormandyArrival.InterpData_2")
     assert actors.props == ["Normandy"] and actors.characters == ["Anderson"] and actors.posed == ["Anderson"], (actors.props, actors.characters)
     ship, anderson = actors.armatures["Normandy"], actors.armatures["Anderson"]
@@ -680,13 +682,13 @@ def run_placed_actor_tests() -> None:
     assert not anderson.animation_data.nla_tracks and not any(o.hide_render for o in (ship, *ship.children))
     last = int(cs.length * 30)
     on_keys(ship, cs.group("Normandy").keyed_move_track, (0, last // 2, last), "Normandy")
-    on_keys(anderson, cs.group("Anderson").keyed_move_track, (0, last), "Anderson")
+    on_keys(anderson, cs.group("Anderson").keyed_move_track, (0, last), "Anderson", below=88.0)
     scene.frame_set(0)
     fwd = _ue3_forward(cs.group("Normandy").keyed_move_track.euler_curve.eval(0.0))
     assert (ship.matrix_world.col[0].xyz.normalized() - fwd).length < 1e-3, (ship.matrix_world.col[0], fwd)
     runtime = {s.split(" ")[0] for s in fx.runtime}
     assert runtime == {"Shuttle1", "Shuttle2", "Husk1", "Husk2", "Husk3", "soldier5", "soldier6"}, fx.runtime
-    print(f"[PASS] Normandy and Anderson (reference pose) on their Move keys; {len(runtime)} runtime-spawned actors reported")
+    print(f"[PASS] Normandy and Anderson (reference pose, 88 units below his actor) on their Move keys; {len(runtime)} runtime-spawned actors reported")
 
     # 20. Emitters the cutscene finds by tag in another package of the map (BioD_ProEar_400), and
     #     the Normandy's engine flames and flares, attached to a bone of the ship: they keep the

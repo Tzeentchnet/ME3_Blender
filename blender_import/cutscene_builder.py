@@ -54,6 +54,7 @@ from ..me3_io.matinee import (
     anchor_matrix,
     dof_at,
     euler_to_rotator,
+    find_squad_member,
     group_toggle,
     group_visibility,
     light_color,
@@ -552,6 +553,9 @@ PLAYER_STAND_INS = {
         ("BIOG_HMF_HIR_PRO", "HMF_HIR_PROShepard_MDL"),
     ),
 }
+# A pawn's body component sits this far below the actor (half its collision cylinder): the
+# stand-in's, which has no component of its own (UE3 row-major matrix)
+PAWN_MESH_OFFSET = (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, -88.0, 1.0)
 PLAYER_BASE_FACES = {
     "HMM": ("BIOG_MORPH_FACE", "Player_Base_Male"),
     "HMF": ("BIOG_MORPH_FACE", "Player_Base_Female"),
@@ -568,6 +572,7 @@ class CutsceneActorStats:
     skipped: List[str] = field(default_factory=list)  # left out by the options
     missing: List[str] = field(default_factory=list)  # bound actor not found or not skeletal
     runtime: List[str] = field(default_factory=list)  # found by a Tag no package of the map has: spawned by the game
+    squad: List[str] = field(default_factory=list)  # squad mates stood in by their henchman package's pawn
     posed: List[str] = field(default_factory=list)  # of `characters`: placed but not animated (reference pose)
     strips: int = 0
     level_copies_hidden: int = 0
@@ -867,6 +872,7 @@ class ActorFinder:
         *,
         map_names: Optional[List[str]] = None,
         bindings: Optional[Dict[str, Tuple[ME3Package, int]]] = None,
+        squad: bool = True,
     ) -> None:
         """`map_names`: the packages to look for tagged actors in, in order (default: the map of
         `pkg`). `bindings`: actors given by name (lower-cased), which a group whose Tag is that
@@ -879,6 +885,9 @@ class ActorFinder:
         self._located: Dict[int, Optional[Tuple[ME3Package, int]]] = {}
         self._map_names: Optional[List[str]] = list(map_names) if map_names is not None else None
         self._scene_actors: Optional[Dict[str, List[bpy.types.Object]]] = None
+        # Stand in squad mates (hench_*) with the pawn of their henchman package
+        self.squad = squad
+        self._squad: Dict[str, Optional[Tuple[ME3Package, int]]] = {}
 
     def _map_packages(self) -> Iterator[ME3Package]:
         if not self.search_map or self.resolver is None:
@@ -900,10 +909,25 @@ class ActorFinder:
                 return hit
             try:
                 hit = locate_group_actor(self.pkg, group, self._map_packages())
+                if hit is None and not group.binding.player:
+                    hit = self.squad_member([group.find_actor, *group.binding.tags])
             except Exception as ex:
                 note_issue(self.resolver, "cutscene actor", f"{self.pkg.name}.{group.name}", ex)
             self._located[group.uindex] = hit
         return self._located[group.uindex]
+
+    def squad_member(self, tags: Sequence[str]) -> Optional[Tuple[ME3Package, int]]:
+        """A squad mate stand-in for the first of `tags` that names one (hench_liara): the pawn
+        placed in its henchman package (find_squad_member), or None."""
+        if not self.squad:
+            return None
+        for tag in tags:
+            if tag and tag.lower() not in self._squad:
+                self._squad[tag.lower()] = find_squad_member(self.resolver, tag)
+            hit = self._squad.get(tag.lower()) if tag else None
+            if hit is not None:
+                return hit
+        return None
 
     def locate_all(self, group: InterpGroup) -> List[Tuple[ME3Package, int]]:
         """Every actor the group drives: a group's variable link can bind several (a flicker group
@@ -1003,6 +1027,7 @@ def build_cutscene_actors(
     finder: Optional[ActorFinder] = None,
     player_faces: Optional[Dict[str, MorphFace]] = None,
     groups: Optional[Sequence[Tuple[InterpGroup, bool]]] = None,
+    placed_by_feet: bool = False,
 ) -> CutsceneActorStats:
     """Build the skeletal actors `cs` drives and play their Matinee keys.
 
@@ -1021,7 +1046,8 @@ def build_cutscene_actors(
     are hidden. Static meshes and emitters are build_cutscene_effects' job.
 
     `groups` ((group, animated) pairs) builds those groups instead of the cutscene's: a
-    conversation's performers, the player among them, standing on the stage's marks.
+    conversation's performers, the player among them, standing on the stage's marks; with
+    `placed_by_feet` their Move keys place their feet (a mark), not the actor.
     """
     scene = scene or bpy.context.scene
     fps = scene.render.fps / scene.render.fps_base
@@ -1082,6 +1108,8 @@ def build_cutscene_actors(
                 continue
             is_char = True
             stand_in = True
+            if not animated and not placed_by_feet and group.keyed_move_track is not None:
+                comp_local = PAWN_MESH_OFFSET  # placed by the actor, as a gesturing character above
         else:
             located = finder.locate(group)
             if located is None:
@@ -1108,12 +1136,18 @@ def build_cutscene_actors(
                 continue
             driven[key] = group.name
             parts = [(i.mesh_pkg, i.mesh_export, i) for i in insts]
-            # A character's body hangs half its collision cylinder (88 units) below the actor, and
-            # Matinee places a character by its feet: the two cancel, so the God bone's placement
-            # (or the Move track's) stands as it is (feet on the trial-room floors to within 2 cm).
-            # Props, and characters left where the level puts them, keep their offset.
+            # A character's body hangs half its collision cylinder (88 units) below the actor. The
+            # sequences of AnimControl keys carry the actor's placement in their root and cancel
+            # it, so the God bone's placement (or the Move track's) stands as it is (feet on the
+            # trial-room floors to within 2 cm). A character the Move track places without
+            # AnimControl keys (one that only gestures, as squad mates do in conversations) keeps
+            # the offset: the track places the actor, 88 units up. Props, characters left where
+            # the level puts them, and performers placed by their feet keep theirs as fits.
             moved = group.keyed_move_track is not None
-            comp_local = None if is_char and (animated or moved) else insts[0].component_local
+            if is_char and (animated or (moved and placed_by_feet)):
+                comp_local = None
+            else:
+                comp_local = insts[0].component_local
             saved = ue3_matrix_to_blender(insts[0].local_to_world)
             level_names = {i.name for i in insts}
             info = finder.info(a_pkg, uid)
@@ -1139,6 +1173,9 @@ def build_cutscene_actors(
             stats.player_faces[group.name] = face.source if face is not None else "the default Shepard's head"
         if key is not None:
             arm["me3_level_actor"] = f"{a_pkg.name}.{finder.info(a_pkg, key[1]).name}" if finder.info(a_pkg, key[1]) else a_pkg.name
+            if a_pkg.name.lower().startswith("bioh_"):
+                arm["me3_squad_member"] = a_pkg.name
+                stats.squad.append(group.name)
 
         try:
             if animated:

@@ -405,7 +405,8 @@ def check_material_graphs() -> None:
 def check_stage_cameras() -> None:
     """Each game's cinematic stages get their cameras and performer marks with the stage rig,
     in the excluded _Stages collection: the third game's from the stage's own camera list, the
-    first two games' from its BioStageType. Ticked in, the cameras aim at the marks."""
+    first two games' from its BioStageType. Ticked in, the cameras aim at the marks, and a camera
+    with a stored height delta sits that far above its bone."""
     import math
     import statistics
 
@@ -440,8 +441,17 @@ def check_stage_cameras() -> None:
                                                   - c.matrix_world.translation, math.pi))
                             for m in marks if m.parent == c.parent))
         assert statistics.median(aims) < 35.0, (game, aims)
+        raised = 0
+        for c in cams:
+            if not c.get("me3_height_delta"):
+                continue
+            arm = c.parent
+            bone = arm.data.bones[c["me3_bone"]]
+            up = c.matrix_world.translation.z - (arm.matrix_world @ bone.head_local).z
+            assert abs(up - c["me3_height_delta"]) < 1e-3, (game, c.name, up, c["me3_height_delta"])
+            raised += 1
         print(f"[PASS] {game} stage cameras {package}: {len(cams)} cameras, {len(marks)} marks, "
-              f"aimed within {statistics.median(aims):.0f} deg (median) of a mark")
+              f"aimed within {statistics.median(aims):.0f} deg (median) of a mark, {raised} raised by their height delta")
 
 
 def check_conversations() -> None:
@@ -495,12 +505,28 @@ def check_conversations() -> None:
     assert [m.camera.name for m in markers][-1] == line_cams[0].name and len(markers) == 4, [(m.frame, m.camera.name) for m in markers]
     (player,) = [o for o in col.all_objects if o.type == "ARMATURE" and o.get("me3_stage_mark") == "Node1"]
     assert player.get("me3_stand_in") and player["me3_starting_pose"] == "HMM_DL_StandingDefault.DL_Idle"
-    assert [t.name for t in player.animation_data.nla_tracks] == ["Starting pose"], [t.name for t in player.animation_data.nla_tracks]
+    # Its pistol gesture track plays over the starting pose (the rifle one is the alternative)
+    tracks = [t.name for t in player.animation_data.nla_tracks]
+    assert tracks[0] == "Starting pose" and "Poses" in tracks and tracks.count("Gestures") == 2, tracks
+    assert player["me3_gestures"] == 4, player.get("me3_gestures")
+    strip = next(s for t in player.animation_data.nla_tracks if t.name == "Gestures" for s in t.strips if "WanderNorth" in s.name)
+    assert strip.use_animated_influence and abs(strip.fcurves.find("influence").evaluate(strip.frame_start + 12) - 0.5) < 1e-3
+    # Squad mates: Liara on her mark (Owner, Node2), Garrus moved by the line, both from their henchman packages
+    liara = next(o for o in col.all_objects if o.type == "ARMATURE" and o.get("me3_stage_mark") == "Node2")
+    garrus = next(o for o in col.all_objects if o.type == "ARMATURE" and o.get("me3_group") == "Hench1")
+    assert (liara.get("me3_squad_member"), garrus.get("me3_squad_member")) == ("BioH_Liara_00", "BioH_Garrus_00")
+    assert liara["me3_starting_pose"] == "HMF_WI_Sitting.WI_SittingIdle" and liara.get("me3_gestures")
+    # A squad mate that only gestures is placed by its actor, its body 88 units below: feet on the floor
+    scene.frame_set(20)
+    floor = abs(garrus.matrix_world.translation.z - player.matrix_world.translation.z)
+    assert floor < 0.05, floor
     mark = next(o for o in stage_col.objects if o.get("me3_stage_mark") == "Node1")
     off = (player.matrix_world.translation - mark.matrix_world.translation).length
     assert off < 0.01, off
     print(f"[PASS] ME3 conversation line {col.name}: {len(markers)} cuts, stage camera on the level's within "
-          f"{(a.translation - b.translation).length * 100:.2f} cm and {turn:.3f} deg, the player on Node1 in its starting pose")
+          f"{(a.translation - b.translation).length * 100:.2f} cm and {turn:.3f} deg, the player on Node1 in its starting pose "
+          f"with {player['me3_gestures']} gestures, Liara and Garrus from their henchman packages (Garrus's feet "
+          f"{floor * 100:.1f} cm from the floor)")
 
     # The second game: played through
     props = setup("ME2")

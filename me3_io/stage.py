@@ -39,8 +39,10 @@ class StageCamera:
     `tDOFData` holds the focus alone: whether the shot is focused (`bEnable`), the focus distance
     and the in-focus radius. How much the rest blurs is not part of the stage.
 
-    The height, pitch and yaw adjustments are kept as read, not applied: the game adds them in
-    native code, along with a height adjustment of its own (off with `no_height_adjust`)."""
+    The height, pitch and yaw adjustments (the first two games' stage types and custom lists set
+    them) are applied by camera_frame: height in units up, pitch and yaw in degrees added to the
+    camera's rotator. The game adds them in native code, along with a height adjustment of its
+    own (off with `no_height_adjust`) that is not applied."""
 
     tag: str
     fov: float = _FOV
@@ -186,6 +188,37 @@ def ref_bone_frames(bones) -> Dict[str, Tuple[str, Matrix]]:
         p = b.parent_index
         world.append(mul_ue3_row_matrices(m, world[p]) if i > 0 and 0 <= p < i else m)
     return {b.name.lower(): (b.name, world[i]) for i, b in enumerate(bones)}
+
+
+def matrix_rotator(m: Matrix) -> Tuple[float, float, float]:
+    """The (pitch, yaw, roll) rotator, in UE3 units, of a UE3 row matrix's axes (FMatrix::Rotator)."""
+    from .level import ue3_rotator_to_matrix4x4
+
+    x, y, z = m[0:3], m[4:7], m[8:11]
+    pitch = math.atan2(x[2], math.hypot(x[0], x[1]))
+    yaw = math.atan2(x[1], x[0])
+    unit = 65536.0 / (2.0 * math.pi)
+    sy = ue3_rotator_to_matrix4x4((pitch * unit, yaw * unit, 0.0))[4:7]
+    roll = math.atan2(sum(a * b for a, b in zip(sy, z)), sum(a * b for a, b in zip(sy, y)))
+    return pitch * unit, yaw * unit, roll * unit
+
+
+def camera_frame(bone: Matrix, cam: StageCamera) -> Matrix:
+    """The stage camera's frame (UE3 row matrix, in the stage mesh's space): its bone's, raised
+    by the height delta and turned by the pitch and yaw deltas (degrees, added to the rotator).
+
+    This reading of the deltas is checked against the marks, not against the game: over the
+    cameras that have deltas, the view aims nearer a mark 80 units up with them than without
+    (median 14.0 to 11.9 deg over 351 cameras in the first game, 12.3 to 11.8 over 887 in the
+    second); lowering instead, or pitching the other way, aims worse (17 deg in the first game)."""
+    if not (cam.height_delta or cam.pitch_delta or cam.yaw_delta):
+        return bone
+    from .level import compose_ue3_matrix
+
+    deg = 65536.0 / 360.0
+    pitch, yaw, roll = matrix_rotator(bone)
+    loc = (bone[12], bone[13], bone[14] + cam.height_delta)
+    return compose_ue3_matrix(loc, (pitch + cam.pitch_delta * deg, yaw + cam.yaw_delta * deg, roll))
 
 
 def mark_placement(world: Matrix) -> Tuple[Tuple[float, float, float], float]:

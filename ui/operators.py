@@ -815,6 +815,7 @@ def _cinematic_message(name, stats, actors, effects, lights, keyed) -> str:
             print(f"    {group.rstrip('_')}'s face: {source}")
         for label, names in (
             ("stand-in", actors.stand_ins),
+            ("squad mates (their henchman package's model)", actors.squad),
             ("in their reference pose (the game picks their gestures at runtime)", actors.posed),
             ("plot variants left out", actors.alternates),
             ("not found", actors.missing),
@@ -1170,7 +1171,15 @@ class IMPORT_SCENE_OT_me3_conversation(bpy.types.Operator, ImportHelper, _Cinema
         name="Starting Poses",
         description=(
             "Hold each actor in the starting pose the line's gesture tracks give it (seated, holding a rail, arms "
-            "crossed). The gestures the game plays during the line are left out"
+            "crossed)"
+        ),
+        default=True,
+    )
+    gestures: BoolProperty(
+        name="Gestures",
+        description=(
+            "Play the gestures and pose changes the line's gesture tracks key, over the starting pose, on NLA "
+            "tracks (each gesture's weight is its strip's influence)"
         ),
         default=True,
     )
@@ -1193,7 +1202,7 @@ class IMPORT_SCENE_OT_me3_conversation(bpy.types.Operator, ImportHelper, _Cinema
             characters=self.characters, props=self.props, player=self.player, moved_actors=self.moved_actors,
             effects=self.effects, hide_level_copies=self.hide_level_copies, light_rigs=self.light_rigs,
             keyed_materials=self.keyed_materials, keyed_lights=self.keyed_lights, performers=self.performers,
-            starting_poses=self.starting_poses,
+            starting_poses=self.starting_poses, gestures=self.gestures,
         )
 
     def _import(self, context) -> set:
@@ -1280,12 +1289,21 @@ def _conversation_line_message(st) -> str:
         if on_marks:
             msg += f", {len(on_marks)} on the stage's marks"
             print(f"    on the stage's marks: {', '.join(on_marks)}")
+        if p.squad:
+            print(f"    squad mates on the stage's marks (their henchman package's model): {', '.join(p.squad)}")
         if p.runtime or p.missing:
-            print(f"    performers given at runtime (squad mates) or not found: {', '.join(p.runtime + p.missing)}")
+            print(f"    performers given at runtime or not found: {', '.join(p.runtime + p.missing)}")
     if st.posed:
         msg += f", {st.posed} starting poses"
     if st.poses_missing:
         print(f"    starting poses not found: {', '.join(st.poses_missing)}")
+    gs = st.gestures
+    if gs is not None and gs.strips:
+        msg += f", {gs.strips} gestures on {gs.actors} actors"
+    if gs is not None and gs.missing:
+        print(f"    gesture sequences not found: {', '.join(gs.missing)}")
+    if gs is not None and gs.alternatives:
+        print(f"    alternative gesture tracks left out (the first plays): {', '.join(gs.alternatives)}")
     return msg
 
 
