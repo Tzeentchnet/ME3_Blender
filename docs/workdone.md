@@ -330,6 +330,21 @@ The crates and containers carry the `Damaged` layer that earlier batches left ou
 
 **Checked:** the bake check (`E:\tests\ME3_Blender_20261210_l5d\check_l5_bake.py`) now covers nineteen families: worst 99th-percentile error 0.011 on the six new ones in the first game (including a damaged container), 0.005 on the second game's containers and caps. The view-dependent terms (the ore's reflection, the rims) were checked by render: before/after renders of crates and containers (`BIOA_UNC13_02_DSG`, and in the level), the ore (`ore_render.py`), the rachni worker, the geth drone and the caps are in the same folder (`cmp_*.png`). The Legendary Blender suite passes on Blender 5.2.2 and 5.3.0, the 2012 game's Blender suite (5.2.2) and the 192 unit tests pass; neither suite asserts the six new families, so the bake check is their test.
 
+### Four more of the first game's masters (L5)
+
+The next four by use that reach an import: 32 instances, which brings the sampled instances that get their shader's graph to 1,155 of 2,047. The caps' badge master is shared with the second game, whose copy compiles to the same shader.
+
+| Master | What was done |
+| --- | --- |
+| `WI_Mat` (12, the world-interaction marker `WI_Lying_MDL`) | Constant colours: a blue albedo (0, 0.2, 1) and glow (0, 0.1, 0.5), specular the same blue at Phong power 15, masked by 1 - `Invisible`. Level imports don't place the inert actors that carry it; a model import shows it |
+| `CBT_RAC_MASTER_MAT` (7, rachni soldiers) | Albedo from the diffuse stack times `RAC_Diff_Colour_Vector`, plus the rim term to the 10th. Unlike the rachni workers' master, this one lights the rim as part of the albedo rather than adding it as a glow. Specular colour is the spec stack times `Rim_Vector`, at Phong power 100 |
+| `HMM_HAT_Cap_Decal_MASTER_MAT` (7, the badges on the caps' fronts) | Grey albedo from the stack's red, specular from its green, Phong power 100 times its blue, masked by its alpha times `Cap_Opac_Scalar`. Before, the generic graph took the stack's colour, and the badges came out bright green; they are now dark, with sharp highlights |
+| `Crate_LG_Mat` (6, extra-large crates) | The small crates' shader without the emissive map, so the crate builder takes both. Before, the crates came out crumpled red-brown; they now have orange frames and near-black panels, as the small crates do |
+
+`Leaf_01_Mat` (8) was left out: only particle sprites use it (falling leaves), and particles are not imported. Left out from the rachni soldiers: the wrap lighting, and the share of the albedo (1.2 times the spec stack's green times the diffuse) that the shader lights evenly, not by the light's direction.
+
+**Checked:** the bake check (`E:\tests\ME3_Blender_20261210_l5e\check_l5_bake.py`) now covers 22 families and also bakes the mask: worst 99th-percentile error 0.0075 on the new ones (ME1 and ME2), and the badges' mask matches exactly. Before/after renders of the rachni soldier, the extra-large crates and the caps' badges are in the same folder (`cmp_*.png`). The Legendary Blender suite passes on Blender 5.2.2.
+
 What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3).
 
 ---
@@ -356,3 +371,4 @@ What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3)
 18. Mass Effect 1: five more masters (L5): armour, hologram cards, elevator consoles, VI holograms and containment cells.
 19. Mass Effect 1: eight more masters (L5): geth, helmets, breathers, clothes, VI eyes, combat drones, krogan and turian armour; scaled UVs fixed.
 20. Mass Effect 1: six more masters (L5): crates, caps, rachni workers, ore, cargo containers and geth drones, with the `Damaged` layer; caps and containers in Mass Effect 2 too.
+21. Mass Effect 1: four more masters (L5): rachni soldiers, the caps' badges (Mass Effect 2 too), extra-large crates and the world-interaction marker.
