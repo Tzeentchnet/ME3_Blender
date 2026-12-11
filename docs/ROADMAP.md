@@ -1,8 +1,8 @@
 # Roadmap: `io_scene_me3`
 
-**Updated:** 2026-12-11 · **Finished work:** [workdone.md](workdone.md) · **Builds on:** [AUDIT.md](AUDIT.md)
+**Updated:** 2026-12-11 · **Finished work:** [workdone.md](workdone.md)
 
-This roadmap lists the work that is still open. Finished work, with its evidence, is in [workdone.md](workdone.md); item names are the same in both (3.x for [audit](AUDIT.md) items, N1 to N7 for the findings of the 2026-12-09 review, and the release numbers). Every audit finding is closed, and so are N1 to N5. Effort: **S** = under a day, **M** = a few days, **L** = a week or more.
+This roadmap lists the work that is still open. Finished work, with its evidence, is in [workdone.md](workdone.md); item names are the same in both (3.x for the findings of the 1.0.0 audit, N1 to N7 for the findings of the 2026-12-09 review, and the release numbers). Every audit finding is closed, and so are N1 to N5. Effort: **S** = under a day, **M** = a few days, **L** = a week or more.
 
 ---
 
@@ -76,7 +76,7 @@ The character workflow (model, then animations) is the most common use and has t
 
 | Item | Effort | Notes |
 | --- | --- | --- |
-| Optional game-data test tier | S | Same tests as today, gated on `ME3_ROOT`; record timings for `BioP_Nor` to catch performance regressions |
+| Optional game-data test tier | S | Same tests as today, gated on `ME3_ROOT`; record timings for `BioP_Nor` to catch performance regressions. Add the 1.0.0 audit's parser sweep: every export of a fixed sample of packages (it used 142, DLC included: 38 s in plain Python) through the package, property, mesh, texture, material and AnimSet parsers, failures counted per parser |
 | Legendary Edition test tier | S | See §3, L10 |
 | Release zip build in CI | S | Attach `io_scene_me3-<version>.zip` to tags. Blocked on getting Blender into CI (see §1, CI); build locally for now |
 

@@ -1,8 +1,8 @@
 # Work done: `io_scene_me3`
 
-**Updated:** 2026-12-11 · **Open work:** [ROADMAP.md](ROADMAP.md) · **Builds on:** [AUDIT.md](AUDIT.md)
+**Updated:** 2026-12-11 · **Open work:** [ROADMAP.md](ROADMAP.md)
 
-This page is the record of finished work. It was split out of the [roadmap](ROADMAP.md), which now lists only what is open. Sections 1 to 4 come from the review of commit `6a65f01` (branch `audit-fixes`, 2026-12-09) and keep its item names: 3.x for [audit](AUDIT.md) items, N1 to N7 for the findings of that review, and the release numbers. Section 5 is the Legendary Edition work. Effort: **S** = under a day, **M** = a few days, **L** = a week or more.
+This page is the record of finished work. It was split out of the [roadmap](ROADMAP.md), which now lists only what is open. Sections 1 to 4 come from the review of commit `6a65f01` (branch `audit-fixes`, 2026-12-09) and keep its item names: 3.x for the findings of the 1.0.0 audit (its report, `docs/AUDIT.md`, was removed once every finding was closed; it is in the history at commit `056130b`), N1 to N7 for the findings of that review, and the release numbers. Section 5 is the Legendary Edition work. Effort: **S** = under a day, **M** = a few days, **L** = a week or more.
 
 Where a finished item left something open, the roadmap carries it.
 
@@ -10,7 +10,7 @@ Where a finished item left something open, the roadmap carries it.
 
 ## 1. Audit findings
 
-Every finding of the [audit](AUDIT.md) is closed.
+Every finding of the 1.0.0 audit (2026-12-09, of commit `19d25bf`) is closed.
 
 | Audit item | Status | Notes |
 | --- | --- | --- |
