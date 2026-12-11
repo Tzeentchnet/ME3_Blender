@@ -382,6 +382,24 @@ Garrus's own head in the third game uses `CubeMapMask_MASTER_MAT`, not the turia
 
 **Checked:** the bake check (`E:\tests\ME3_Blender_20261210_l5g\check_l5_bake.py`, with the new turian eye and the teeth fix). Worst 99th-percentile error on the six families: 0.0053 in the 2012 game (`BioD_KroGar_230TowerGate`, `BioD_Kro002_padok`, `BioD_Kro002_650rendezvous`, `BioH_Garrus_00`), and 0.016 or less for every other family in the first and second games and the Legendary Edition's third (the salarian heads' roughness is the largest of them). The exception is the turian head's base colour in the Legendary Edition, 0.011 to 0.036. That one is a limit of the check, not of the graph: its 4096² diffuse map (`TUR_HED_PRO_Diff_Stack`) loads into Blender equal to the decoder's within 1/255, but in about 2.7% of Cycles' bake texels the bake picks the texel next to the one the check samples. Taking the best of the nine neighbours, the error is 2e-7. Before/after renders of krogan, turian and salarian heads in the 2012 game and the Legendary Edition, and the second game's krogan, are in the same folder (`compare_sheet.png`, `*_before_*.png`, `*_after_*.png`). The 2012 game's Blender suite asserts the families and the krogan head's facing-only normal (3d); it, the Legendary Blender suite and the 192 unit tests pass on Blender 5.2.2.
 
+### The first game's masters in the other games (L5 c)
+
+The family map applied the first game's graphs by master name in every game, and most of the names are in the other games too. A scan of every package found them as Material exports in 471 packages of the second game, 699 of the Legendary Edition's third and 367 of the 2012 game, the main target: `Blank` (253 copies in the 2012 game, the Citadel's hologram screens), `Crate_SM_Mat` (96), `HMM_CTH_MASTER_MAT` (54), `Crate_LG_Mat` (25), the caps' badges (13), the VI holograms (12), krogan armour (10), and one or a few of nine others. Each name was dumped from the Legendary Edition's three caches (the same base pass, `TBasePassPixelShaderFNoLightMapPolicyNoSkyLight`, static and skinned) and compared with the first game's, and the 2012 game's VI masters with the Legendary Edition's.
+
+| Master | Second game | Third game |
+| --- | --- | --- |
+| `HMN_HAT_MASTER_MAT`, `HMM_HAT_Cap_Decal_MASTER_MAT`, `PTY_HMM_BRT_MASTER_Mat`, `RBT_HDR_MASTER_MAT`, `VI_EYE_Master_Mat` | Same shader | Other shaders, except the VI eye (same in the Legendary Edition; the 2012 game's has a sixth texture and other defaults) |
+| `HMM_ARM_MASTER_MAT` | Same maths: one more (unread) vector and scalar shift the registers | Another shader |
+| `GTH_TNT_MASTER_MAT` | Same maths, reordered | Another shader |
+| `ElevatorConsole02_Material01` | Same but one `-0` literal | Not present |
+| `VI_ARM_NKD_Master_Mat` | Scales by `Color`.r in place of the facing term n^0.9 (handled) | Same maths in the Legendary Edition, panner speeds aside; the 2012 game's is another graph (`BaseNorm`, `Real_DIff_Tex`) |
+| `Cargo_Container_02_MASTER_MAT` | The smaller variant handled before | Not present |
+| `Blank`, `Crate_SM_Mat`, `Crate_LG_Mat`, `HMM_CTH_MASTER_MAT`, `HMM_HGR_MASTER_MAT`, `KRO_ARM_MASTER_MAT`, `TUR_ARM_MASTER_MAT`, `CBT_TRT_MASTER_MAT`, `Containment_Cells_Master_Mat`, `Ore_Mat` | Other shaders: fewer textures (no spec map or emissive on the crates, no cube map on the drones and krogan armour), no rim on the clothes, other colour slots on the helmets | Other shaders |
+
+`_MASTER_GAMES` is back, keyed by profile (`LE1`, `LE2`, `LE3`, `ME3`) so that it can tell the 2012 game from the Legendary Edition: a family applies in the games listed, and in the first game alone when it is not listed. The rest take the generic graph, as they did before L5. `MATERIAL_GRAPH_VERSION` 19.
+
+**Checked:** the bake check (`E:\tests\ME3_Blender_20261210_l5h\check_l5_bake.py`) on nine of the second game's packages: worst 99th-percentile error under 0.007 on the armour, geth, breathers, elevator console, cargo containers, geth drones and VI eyes, and 0.07 to 0.14 on the VI holograms, as in the first game (the check's sampling through the distortion). The 2012 game's Blender suite now asserts that its `Blank` instances and `Crate_SM_Mat` keep the generic graph; it, the Legendary Blender suite and the 192 unit tests pass on Blender 5.2.2. The dumps, the per-game scans and `cmp_games.py` (the comparison) are in `shaders\` there.
+
 What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3).
 
 ---
@@ -411,3 +429,4 @@ What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3)
 21. Mass Effect 1: four more masters (L5): rachni soldiers, the caps' badges (Mass Effect 2 too), extra-large crates and the world-interaction marker.
 22. Mass Effect 1 and 2: the krogan, turian and salarian heads and eyes (L5), limited to the games whose shaders were translated.
 23. All three games: the krogan, turian and salarian heads and eyes in the second and third games (L5 b).
+24. The first game's masters in the other games (L5 c): limited to the games whose shaders match; the VI holograms and eyes added to the Legendary third game.
