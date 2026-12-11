@@ -485,6 +485,7 @@ All `NoW` codecs reconstruct `w = sqrt(max(0, 1 - (x^2 + y^2 + z^2)))` (normaliz
   - `LightmapGuid` (the component's own, never inherited) identifies the light in light-maps' `LightGuids`. Every light component in the levels checked has one.
   - `LightColor` is converted to linear RGB as `(c / 255) ^ 2.2`, the curve UE3 uses for `FColor` -> `FLinearColor`. UE3 attenuation is `(1 - (d / Radius)^2) ^ FalloffExponent`, with no light beyond `Radius`.
   - `SkyLightComponent` is rare in ME3 levels: 4 in 60 sampled `BioA`/`BioP` packages, and the sampled ones have `bEnabled = False`. It is not imported.
+  - `DecalActor`s are read into `LevelData.decals` (3.16). Their receivers name `StaticMeshComponent`s, so every static mesh instance keeps its component's `uindex` (`component_uid`), and `parse_level` pairs the two once every actor is read; a receiver whose mesh was left out (hidden, or not resolved) is counted in `missing_receivers`.
 
 ### 3.7 Matinee Cutscenes (`InterpData`) ([`me3_io/matinee.py`](../me3_io/matinee.py))
 
@@ -748,3 +749,31 @@ The cameras not found are named by lines the stage has no camera for (a conversa
 Over the `_LOC_` packages (English): the third game 50,424 keys on 28,234 of 47,611 tracks (41,791 gestures, 8,396 pose changes), the second 36,841 (31,212, 5,367), the first 40,451 (37,872, 2,619). The gesture sets' sequences are full-body (every bone of the set's `BioAnimSetData`), and wander gestures carry root motion on `Root`. A sequence imported from a gesture package the Legendary Edition doesn't ship (`BIOG_HMM_DL_A`) finds its bone list in `GesturesConfig`.
 
 **Squad mates.** A start action or a group names a squad mate by tag (`hench_<name>`), and the third game's `SFXSeqVar_Hench` by priority (`m_aRealPriorities`: `hench_garrus`, `hench_kaidan`, …; empty for the squad's first or second slot, `m_bFirst` / `m_bSecond`). No level package has them. The game streams in the henchman package `BioH_<Name>_00` (`BioH_Liara_00`, the second game's `BioH_Vixen_00` for Miranda), a small level with the squad mate's pawn placed in it (`SFXPawn_Liara`), whose body, head, hair and headgear come through its archetype (`char_henchmen.Archetypes.Liara.VariantA.LiaraA_Combat`). The second game's pawns carry the `hench_*` tag; the third game's don't. Other variants of the package (`_01` …, `_Explore`, `_NC`) dress the squad mate for a mission. The first game has no henchman packages.
+
+### 3.16 Decals (`DecalActor`, `DecalComponent`) ([`me3_io/decal.py`](../me3_io/decal.py))
+
+A `DecalActor`'s `Decal` property names its `DecalComponent` (archetype: the class default). The component's properties hold the cooked projector frame and the mapping: `HitLocation`, `HitNormal` (towards the projector; the actor's X axis is `-HitNormal`), `HitTangent`, `HitBinormal`, `Width` / `Height` (default 200), `TileX` / `TileY` (1), `OffsetX` / `OffsetY` (0), `NearPlane` / `FarPlane` (0 / 300), `BlendRange` (89.5°, 180°), `SortOrder`, `DecalMaterial` (a `DecalMaterial` or an instance of one), `DecalReceivers` / `Filter` (editor lists), `LightingChannels`. The actor's `location` property is not the decal's place: `HitLocation` is.
+
+After the properties comes the binary, as LegendaryExplorer's `DecalComponent` converter reads it:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `StaticReceivers` | `TArray` | One entry per surface the decal was cooked onto |
+| ↳ `Component` | `int32` | The receiving `PrimitiveComponent` (an export of the same package) |
+| ↳ `Vertices` | bulk array (element size, count) | 28 bytes: `Position` (3 floats, the receiver's local space), `TangentX`, `TangentZ` (packed normals), `LightMapCoordinate` (2 floats). The original first two games used 52 bytes, adding `ProjectedUVs` after the normals and `NormalTransform1` / `2` at the end; every Legendary game uses 28 |
+| ↳ `Indices` | bulk array of `uint16` | Triangle list |
+| ↳ `NumTriangles` | `uint32` | |
+| ↳ `LightMap` | as a static mesh component's (3.6) | The decal's own light-map: none, or a vertex light-map (types 1 and 3 seen) |
+| ↳ `ShadowMap1D` | `TArray<int32>` | 28-byte layout only |
+| ↳ `Data`, `InstanceIndex` | `int32`, `int32` | 28-byte layout only |
+
+Checked over 150 sampled level packages per game (`E:\tests\ME3_Blender_20261211_decals\survey.py`): every component parses to the end of its export. The `DecalActor`s are 216 (2012 game), 38, 232 and 424 (Legendary 1, 2, 3). Every cooked receiver is the `StaticMeshComponent` of a `StaticMeshActor`, never a collection's component, terrain or BSP. 25, 2, 23 and 68 decal actors have no receivers. The other `DecalComponent`s are run-time templates (`SFXPhysicalMaterialDecals`, `BioParticleModuleCollisionDecal`).
+
+**Mapping.** The decal vertex factory (`FLocalDecalVertexFactory`; the base-pass shaders of a decal material in the Legendary Edition's `RefShaderCache-PC-D3D-SM5.upk`, the same in the first and third games) computes, for a vertex at P:
+
+    UV    = 0.5 + (OffsetX, OffsetY) - ((P - HitLocation) . HitTangent * TileX / Width,
+                                        (P - HitLocation) . HitBinormal * TileY / Height)
+    depth = (HitLocation - P) . HitNormal
+    fade  = saturate((N . HitNormal - a) / (b - a)),  (a, b) = the cosines of BlendRange, ordered
+
+and the pixel shader discards a pixel where `u (1 - u) < 0`, `v (1 - v) < 0` or `depth > FarPlane`. Translucent and modulate decal materials multiply by `fade` (modulate as a lerp towards 1); opaque and masked ones ignore it. The cooked receiver triangles already lie inside the decal's box (`|(P - HitLocation) . HitTangent| <= Width / 2`, and likewise for the binormal, with a median overshoot of 0.000), so the discard matters only for receivers moved since the cook (a few percent; up to 120 box half-widths off) and for decals whose `Tile` / `Offset` move the 0-1 square: the first game's `BIOA_WAR50_13_LAY` has 21 pothole decals with `TileX` 0.35 and `OffsetX` 0.68, whose UVs (1.005 to 1.355) lie wholly outside it, so its shader draws none of them. In the other three games 96 to 100% of decals use tile 1 and offset 0 (in the first, 13 of the 38 sampled).

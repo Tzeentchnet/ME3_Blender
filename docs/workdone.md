@@ -177,8 +177,33 @@ Open on the roadmap: morph targets as shape keys, and the character materials le
 | Cinematic stages | S | Done: *Cinematic Stages* option (Hide by default, Skip, Import) for `BioStage` rigs, which come with their cameras and performer marks (§4, *Stage cameras*) |
 | Expose `include_hidden` (3.11 h) | S | Done |
 | Per-instance vertex colours without full mesh copies (3.11 k) | M | Done: Geometry Nodes modifier reading a per-import data mesh |
+| Decals (`DecalActor` / `DecalComponent`) | M | Done, in all four games: the cooked receiver geometry, clipped as the game's decal shader clips it, with the decal's material and light-map. See *Decals* below |
 
-Open on the roadmap: decals, and the rest of the baked lighting (N7).
+Open on the roadmap: the rest of the baked lighting (N7), and what decals leave out (§1, *Limits left in finished work*).
+
+#### Decals
+
+The roadmap planned projected geometry or shrink-wrapped planes. The cook already stores what the game draws, so neither is needed: each `DecalComponent` keeps, per surface it touches, that surface's triangles inside the decal's box, in the surface's local space (*static receivers*). The format comes from LegendaryExplorer's `DecalComponent` binary converter, and the mapping from its level editor's `DecalProjection`. Both were checked against the game: the decal vertex and pixel shaders of the Legendary Edition's first and third games (`Stickers_MM`, `Stone_Bullet_Imp`, `RubbleDecal_MM`, the first game's `war40_potholesD`, dumped from `RefShaderCache-PC-D3D-SM5.upk`) compute the same UV, and discard outside the 0-1 UV square and past the far plane ([file formats](file-formats.md) 3.16).
+
+- `me3_io/decal.py` parses the receivers and the projector frame. `decal_geometry` puts a receiver's triangles in world space, clips them to the shader's region (Sutherland-Hodgman on five planes, carrying normals, light-map coordinates and vertex light-map coefficients) and lifts them 0.1 unit along their normals in place of the game's depth bias. `parse_level` reads `DecalActor`s into `LevelData.decals` and pairs each receiver with the `StaticMeshInstance` whose component it names (`StaticMeshInstance.component_uid`, new).
+- `blender_import/decal_builder.py` makes one object per receiver in `<level>_Decals`, with the decal's material, no shadow, and the receiver's lighting channels. Its mesh is reused on a later import into the same file (`me3_key`). With *Light-Maps*, a piece takes the decal's own vertex light-map, else the receiver's texture light-map at the decal's light-map coordinates, as LegendaryExplorer's `MeshStaticLighting.CreateDecal` does (`LightMapBuilder.apply` takes the clipped coefficients). The *Decals* option (on) is in the sidebar and the File > Import operator.
+- **Materials.** Decal materials are `DecalMaterial`s or instances of them, and LegendaryExplorer's graph archives hold the root of every decal material in the sample, placed decals and run-time templates alike (35, 7, 14 and 39 distinct roots in the 2012 game and Legendary 1, 2, 3; none missing), so the translator builds them all. Their blend modes (translucent, modulate, masked, opaque) were already handled.
+
+**Checked.** Over 150 sampled level packages per game (`E:\tests\ME3_Blender_20261211_decals\`: `survey.py`, `outliers.py`, `tiles.py`, `geomcheck.py`):
+
+| | 2012 game | LE1 | LE2 | LE3 |
+| --- | --- | --- | --- | --- |
+| `DecalActor`s | 216 | 38 | 232 | 424 |
+| with no receivers | 25 | 2 | 23 | 68 |
+| receivers (all on `StaticMeshActor`s) | 398 | 133 | 513 | 550 |
+| decals drawn after the clip | 189 | 18 | 82* | 340 |
+| triangles kept / cut / dropped | 26,931 / 1,658 / 1,673 | 584 / 253 / 378 | 10,628 / 533 / 1 | 36,851 / 992 / 539 |
+
+\* Without the map's hint packages; with them every LE2 material and receiver mesh resolves (`BioA_JunCvL_110WarViewing`: 5 unresolved materials and 64 receivers become 0).
+
+Every component parses to the end of its export. Clipped vertices stay inside the region to 0.003 in UV. The geometry costs 0.2 s per 150 packages. The first game's 21 tiled pothole decals in `BIOA_WAR50_13_LAY` lie wholly outside the 0-1 square and are discarded, as the shader does.
+
+Imports, with renders with and without decals (`decal_import.py`, `renders\`): the 2012 game's `BioA_ProEar_200` (54 decals in 56 pieces: grunge streaks, a blast mark, warning stickers, the Alliance emblem, a puddle), LE3's `BioA_CitHub_Persidium` with light-maps (26 decals in 34 pieces: burns, bullet holes, a blast mark, leaves, an arrow sticker), LE1's `BIOA_WAR50_13_LAY` and LE2's `BioA_N7Mmnt5`. One sticker (`Sticker10`, `DecalActor_15` on Earth) renders upside down. Its cooked frame is the other stickers' turned 180 degrees about the normal (`HitBinormal` points down), so the game draws it upside down too. Tests: `tests/unit/test_decal.py` (layouts, mapping, clipping, winding), a decal step per game in `tests/test_legendary_parsers.py`, `check_decals` in the Legendary Blender suite, and the 2012 suite's level import (decal objects counted apart from static meshes, none added on re-import).
 
 ### 1.4: Infrastructure
 
@@ -551,3 +576,4 @@ What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3)
 28. Cinematics: conversations, slice 1: stage cameras and performer marks on level import, in all three games.
 29. Cinematics: conversations, slice 2: conversation import, one line or the default path, with stage cameras, performers on their marks and starting poses, in all three games.
 30. Cinematics: conversations, slice 3 (squad mates, gestures, camera adjustments), and gesture tracks in cutscenes outside conversations.
+31. Decals (1.2), in all four games.
