@@ -363,6 +363,25 @@ The heads add the `Addn` map's detail normal where its mask is set. Their normal
 
 **Checked:** the bake check (`E:\tests\ME3_Blender_20261210_l5f\check_l5_bake.py`) covers 28 families and now also strips the labelled view-dependent specular terms (`Facing`, `Rim`). Worst 99th-percentile error on the six new families: 0.020 in the first game (`BIOA_UNC13_02_DSG`, `BIOA_STA20_10C_DSG`) and 0.028 in the second (`BioD_CitAsL_210FirstStop`, `BioD_CitHub_CouncilTower`), with the second game's power and spec-map differences. Before/after renders of the three species are in the same folder (`cmp_*.png`). The Legendary Blender suite, the 2012 game's Blender suite (the six take the generic graph there, as before) and the 192 unit tests pass on Blender 5.2.2.
 
+### The alien heads and eyes in the other games (L5 b)
+
+The six alien head and eye masters now get their graphs in all three games, the 2012 game's included. The two games' remaining shaders were dumped and compared: the Legendary Edition's (SM5) for the second and third games, and the 2012 game's (SM3, from `RefShaderCache-PC-D3D-SM3.upk`). The 2012 game and the Legendary Edition compile the third game's six to the same maths, apart from the cube maps noted below. The table that limited a family to some games (`_MASTER_GAMES`) is gone; the builders branch on the game where the shaders differ. In 150 sampled level packages of the Legendary Edition's third game: 29 turian heads and 29 eyes, 33 salarian heads and 33 eyes, 9 krogan heads and 13 eyes.
+
+| Master | Second game | Third game |
+| --- | --- | --- |
+| `KRO_HED_PRO_MASTER_MAT` | Lit with the normal map alone; N + m A, the `Addn` detail normal, feeds only the shell's facing highlight (`_addn_normal(shade=False)`) | As the second game, with a three-channel normal map (the Normal Map node reads all three anyway) |
+| `TUR_HED_PRO_MASTER_MAT` | No x 100 on the Phong power (done before) | The first game's x 100 again |
+| `SAL_HED_PRO_MASTER_MAT` | No spec map (done before) | As the second game |
+| `KRO_HED_EYE_MASTER_MAT` | As the first game | The iris and lens normals at the mesh's UVs, not the pupil's; the 2012 game's master has no cube map |
+| `TUR_HED_EYE_MASTER_MAT` | As the first game | A slimmer shader with two textures (`Eye_Norm`, `EYE_Diff`) and new parameters: albedo sat(N . V)^2 (`CubeMap_Intensity` x the cube map + the tinted diffuse), plus, in the Legendary Edition only, a second, fixed cube map at the rim; white specular `Eye_Specular` at `EYE_Spec_Power`. New builder `_build_tur_eye_third` |
+| `SAL_HED_EYE_MASTER_MAT` | As the first game | As the first game; the 2012 game's master has no cube maps |
+
+Two fixes apply to every game. The krogan head's teeth are weighted by the diffuse map's red channel, not its alpha (`mul r6.xyzw, r5.xyzx` reads `x` into `w`); the first translation and its bake check both misread it. The heads' lerps no longer clamp their factor, because the shaders don't. Blender's Mix node clamps by default, and `TUR_HED_Diffuse02_Scalar` is 2 in 11 of the 29 sampled turian heads of the Legendary Edition's third game, so those heads lost half their second diffuse colour (`_lerp_free`).
+
+Garrus's own head in the third game uses `CubeMapMask_MASTER_MAT`, not the turian head master, so only his eyes change. One salarian in the 2012 game (`global_salarian_alt`) has eyes whose instance is parented to the turian eye master; it is built as a turian eye, as the game draws it.
+
+**Checked:** the bake check (`E:\tests\ME3_Blender_20261210_l5g\check_l5_bake.py`, with the new turian eye and the teeth fix). Worst 99th-percentile error on the six families: 0.0053 in the 2012 game (`BioD_KroGar_230TowerGate`, `BioD_Kro002_padok`, `BioD_Kro002_650rendezvous`, `BioH_Garrus_00`), and 0.016 or less for every other family in the first and second games and the Legendary Edition's third (the salarian heads' roughness is the largest of them). The exception is the turian head's base colour in the Legendary Edition, 0.011 to 0.036. That one is a limit of the check, not of the graph: its 4096² diffuse map (`TUR_HED_PRO_Diff_Stack`) loads into Blender equal to the decoder's within 1/255, but in about 2.7% of Cycles' bake texels the bake picks the texel next to the one the check samples. Taking the best of the nine neighbours, the error is 2e-7. Before/after renders of krogan, turian and salarian heads in the 2012 game and the Legendary Edition, and the second game's krogan, are in the same folder (`compare_sheet.png`, `*_before_*.png`, `*_after_*.png`). The 2012 game's Blender suite asserts the families and the krogan head's facing-only normal (3d); it, the Legendary Blender suite and the 192 unit tests pass on Blender 5.2.2.
+
 What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3).
 
 ---
@@ -391,3 +410,4 @@ What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3)
 20. Mass Effect 1: six more masters (L5): crates, caps, rachni workers, ore, cargo containers and geth drones, with the `Damaged` layer; caps and containers in Mass Effect 2 too.
 21. Mass Effect 1: four more masters (L5): rachni soldiers, the caps' badges (Mass Effect 2 too), extra-large crates and the world-interaction marker.
 22. Mass Effect 1 and 2: the krogan, turian and salarian heads and eyes (L5), limited to the games whose shaders were translated.
+23. All three games: the krogan, turian and salarian heads and eyes in the second and third games (L5 b).
