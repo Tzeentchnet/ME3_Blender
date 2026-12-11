@@ -571,8 +571,12 @@ def run_blender_tests() -> None:
     import re
     _base = lambda n: re.sub(r"\.\d{3,}$", "", n)
     terrain_objs = [o for o in cat_objs if "me3_terrain_size" in o.data]
-    static_objs = [o for o in cat_objs if "me3_actor" in o and o not in terrain_objs]
+    decal_objs = [o for o in cat_objs if o.get("me3_decal")]
+    static_objs = [o for o in cat_objs if "me3_actor" in o and o not in terrain_objs and o not in decal_objs]
     assert len(static_objs) == stats.static_instances, (len(static_objs), stats.static_instances)
+    # Decals: one object per cooked receiver, in the level's _Decals collections
+    assert len(decal_objs) == stats.decal_objects and stats.decals > 0, (len(decal_objs), stats.decal_objects)
+    assert all(o.users_collection[0].name.endswith(("_Decals", "_Hidden")) for o in decal_objs)
     # Thessia's bridge has a small terrain (planter soil): its own mesh and blended material
     assert len(terrain_objs) == stats.terrains and stats.terrains >= 1, (len(terrain_objs), stats.terrains)
     assert all(o.data.materials[0].get("me3_material_family") == "terrain" for o in terrain_objs)

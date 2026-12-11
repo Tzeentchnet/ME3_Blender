@@ -10,6 +10,7 @@ import numpy as np
 
 from .asset_resolver import AssetResolver
 from .binary_reader import BinaryReader
+from .decal import DecalProjection, StaticReceiver, decal_projection, parse_static_receivers
 from .package import ExportEntry, ME3Package
 from .diagnostics import note_issue
 from .game import ME3, GameProfile
@@ -103,6 +104,8 @@ class StaticMeshInstance:
     actor_uid: int = 0
     actor_class: str = ""
     component_local: Optional[Tuple[float, ...]] = None
+    # The StaticMeshComponent export (decals name their receivers by it)
+    component_uid: int = 0
 
 
 @dataclass(slots=True)
@@ -207,6 +210,32 @@ class FoliageComponentRef:
 
 
 @dataclass(slots=True)
+class DecalReceiverRef:
+    """One cooked receiver of a decal, with the static mesh it lies on."""
+
+    data: StaticReceiver
+    local_to_world: Tuple[float, ...]  # the receiving component's (UE3 row-major)
+    receiver: "StaticMeshInstance"
+
+
+@dataclass(slots=True)
+class DecalInstance:
+    """A DecalActor: its projector and the receiver geometry the cook stored (see me3_io.decal)."""
+
+    name: str  # the actor's name
+    pkg: ME3Package
+    component: ExportEntry
+    projection: DecalProjection
+    material: Optional[Tuple[ME3Package, ExportEntry]] = None
+    receivers: List[DecalReceiverRef] = field(default_factory=list)
+    hidden: bool = False
+    actor_uid: int = 0
+    # Receivers whose component isn't among the level's static meshes (left out, hidden, or a
+    # mesh that doesn't resolve)
+    missing_receivers: int = 0
+
+
+@dataclass(slots=True)
 class LevelData:
     package_name: str
     streaming_levels: List[StreamingLevelRef] = field(default_factory=list)
@@ -215,6 +244,7 @@ class LevelData:
     lights: List[LightInstance] = field(default_factory=list)
     terrains: List[TerrainActor] = field(default_factory=list)
     foliage: List[FoliageComponentRef] = field(default_factory=list)
+    decals: List[DecalInstance] = field(default_factory=list)
     skipped_characters: int = 0  # character actors left out by ignore_characters
 
 
@@ -634,6 +664,60 @@ def _extract_light_from_component(
     )
 
 
+def _parse_decal_actor(
+    pkg: ME3Package,
+    a_exp: ExportEntry,
+    aprops: PropertyCollection,
+    actor_hidden: bool,
+    resolver: Optional[AssetResolver],
+) -> Optional[DecalInstance]:
+    """A DecalActor's decal: its component's projector frame, material and cooked receivers.
+    The receivers' meshes are looked up once every actor is read (_attach_decal_receivers)."""
+    c_uid = aprops.get("Decal", 0)
+    c_exp = pkg.get_export(c_uid) if isinstance(c_uid, int) and c_uid > 0 else None
+    if c_exp is None:
+        return None
+    what = f"{pkg.name}.{a_exp.object_name}"
+    try:
+        cprops, c_rem = parse_export_properties(pkg, c_exp)
+        projection = decal_projection(cprops)
+        if projection is None:
+            return None
+        receivers = parse_static_receivers(c_rem, pkg.game)
+    except Exception as ex:
+        note_issue(resolver, "decal", what, ex)
+        return None
+    hidden = actor_hidden or bool(cprops.get("HiddenGame", False))
+    material = None
+    m_uid = cprops.get("DecalMaterial", 0)
+    if isinstance(m_uid, int) and m_uid != 0:
+        material = resolver.resolve_object(pkg, m_uid) if resolver else ((pkg, pkg.get_export(m_uid)) if m_uid > 0 else None)
+        if material is not None and material[1] is None:
+            material = None
+    inst = DecalInstance(
+        name=f"{a_exp.object_name}_{a_exp.uindex}", pkg=pkg, component=c_exp, projection=projection,
+        material=material, hidden=hidden, actor_uid=a_exp.uindex,
+    )
+    inst.receivers = [DecalReceiverRef(r, (), None) for r in receivers]  # type: ignore[arg-type]
+    return inst
+
+
+def _attach_decal_receivers(level_data: LevelData) -> None:
+    """Pair each decal's receivers with the static meshes they lie on, dropping the others."""
+    if not level_data.decals:
+        return
+    by_component = {s.component_uid: s for s in level_data.static_instances if s.component_uid}
+    for decal in level_data.decals:
+        kept = []
+        for ref in decal.receivers:
+            inst = by_component.get(ref.data.component)
+            if inst is None:
+                decal.missing_receivers += 1
+                continue
+            kept.append(DecalReceiverRef(ref.data, inst.local_to_world, inst))
+        decal.receivers = kept
+
+
 def parse_streaming_levels(pkg: ME3Package) -> List[StreamingLevelRef]:
     """Read only the World's StreamingLevels list (package names + offsets)."""
     refs: List[StreamingLevelRef] = []
@@ -777,6 +861,7 @@ def parse_level(
         "SkeletalMeshActorMAT",
         "Terrain",
         "FoliageFactory",
+        "DecalActor",
     ):
         for exp in pkg.find_exports_by_class(cls_name):
             if exp.uindex not in seen_uids:
@@ -840,6 +925,12 @@ def parse_level(
                     lighting_channels=primitive_lighting_channels(cprops.get("LightingChannels"), movable=False)))
             continue
 
+        if cls.startswith("DecalActor"):
+            decal = _parse_decal_actor(pkg, a_exp, aprops, actor_hidden, resolver)
+            if decal is not None:
+                level_data.decals.append(decal)
+            continue
+
         # A. StaticMeshCollectionActor
         if cls == "StaticMeshCollectionActor":
             comps = aprops.get("StaticMeshComponents", [])
@@ -893,6 +984,7 @@ def parse_level(
                         light_map=lod.light_map,
                         light_map_pkg=pkg,
                         lighting_channels=primitive_lighting_channels(cprops.get("LightingChannels"), movable=False),
+                        component_uid=c_uid,
                     )
                 )
             continue
@@ -1047,6 +1139,7 @@ def parse_level(
                             actor_uid=a_exp.uindex,
                             actor_class=cls,
                             component_local=comp_local,
+                            component_uid=c_exp.uindex,
                         )
                     )
                 except Exception as ex:
@@ -1118,4 +1211,5 @@ def parse_level(
                 except Exception as ex:
                     note_issue(resolver, "light", f"{pkg.name}.{a_exp.object_name}", ex)
 
+    _attach_decal_receivers(level_data)
     return level_data

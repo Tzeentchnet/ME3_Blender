@@ -19,6 +19,7 @@ if ROOT not in sys.path:
 from me3_io import oodle
 from me3_io.animation import parse_anim_set
 from me3_io.asset_resolver import AssetResolver
+from me3_io.decal import _clip_values, decal_geometry, parse_static_receivers
 from me3_io.game import LE1, LE2, LE3, find_installs
 from me3_io.level import parse_level, parse_streaming_levels, select_streaming_levels
 from me3_io.material import parse_material
@@ -37,13 +38,14 @@ _SKIP_CLASSES = ("Package", "Class", "Function", "State", "Const", "Enum", "Stru
 CASES = {
     "ME1": dict(profile=LE1, persistent="BIOA_NOR00", min_streaming=40, art="BIOA_NOR10_01_LAY",
                 character="BIOG_HMM_ARM_MED_R", anims="BIOG_Asari_Hench_C", cutscene="BIOA_ICE20_03_CIN",
-                design="BIOA_NOR10_01_DSG", flipbook=("BIOA_UNC13_02_DSG", "HMM_HED_PROVI_Eye_Mat_1a")),
+                design="BIOA_NOR10_01_DSG", flipbook=("BIOA_UNC13_02_DSG", "HMM_HED_PROVI_Eye_Mat_1a"),
+                decals=("BIOA_WAR50_13_LAY", 20, 3)),
     "ME2": dict(profile=LE2, persistent="BioP_Nor", min_streaming=80, art="BioA_Nor_110",
                 character="BioH_Garrus_00", anims="BioH_Garrus_00", cutscene="BioD_ProCer_100RezRoom",
-                design="BioD_Nor_104Comm"),
+                design="BioD_Nor_104Comm", decals=("BioA_N7Mmnt5", 4, 4)),
     "ME3": dict(profile=LE3, persistent="BioP_Cat002", min_streaming=40, art="BioA_Cat002_100Intro",
                 character="BioH_Liara_00", anims="BioH_Liara_00", cutscene="BioD_ProEar_140Invasion",
-                design="BioD_Cat002"),
+                design="BioD_Cat002", decals=("BioA_CitHub_Persidium", 26, 26)),
 }
 
 
@@ -162,6 +164,32 @@ def run_game(game: str, case: dict) -> None:
           f"{len(lvl.lights)} lights; {case['design']}: {len(lvl_d.static_instances)} static, "
           f"{len(lvl_d.skeletal_instances)} skeletal, {len(lvl_d.lights)} lights, "
           f"{lvl_d.skipped_characters} characters skipped")
+
+    # Decals: every DecalActor's cooked receivers parse to the end of the export; with the map's
+    # packages as hints each finds its mesh, and the geometry stays in the shader's clip region
+    dname, n_decals, n_shown = case["decals"]
+    dpkg = resolver.get_package(dname)
+    parent = resolver.persistent_parent(dname)
+    hints = [parent] + [r.package_name for r in parse_streaming_levels(resolver.get_package(parent))]
+    receivers = 0
+    for exp in dpkg.exports:
+        outer = dpkg.get_export(exp.outer_index)
+        if exp.class_name == "DecalComponent" and outer is not None and outer.class_name == "DecalActor":
+            _props, r = parse_export_properties(dpkg, exp)
+            receivers += len(parse_static_receivers(r, dpkg.game))
+            assert r.remaining() == 0, exp.object_name
+    with resolver.hint_scope(hints):
+        decals = parse_level(dpkg, resolver=resolver).decals
+    shown = 0
+    for d in decals:
+        assert d.material is not None and d.missing_receivers == 0, d.name
+        geos = [decal_geometry(d.projection, ref.data, ref.local_to_world, bias=0.0) for ref in d.receivers]
+        for g in geos:
+            if g is not None:
+                assert _clip_values(d.projection, g.positions.astype(np.float64)).min() > -0.01, d.name
+        shown += any(g is not None for g in geos)
+    assert len(decals) == n_decals and shown == n_shown, (len(decals), shown)
+    print(f"[PASS] {game} Decals {dname}: {len(decals)} DecalActors, {receivers} receivers, {shown} drawn")
 
     # Matinee cutscenes
     cpkg = resolver.get_package(case["cutscene"])

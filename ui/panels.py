@@ -12,6 +12,7 @@ from .operators import (
     GAME_ITEMS,
     HIDE_LIGHTS_DESC,
     HIDE_VOLUMETRICS_DESC,
+    DECALS_DESC,
     FOLIAGE_DESC,
     TERRAIN_DESC,
     TERRAIN_FULL_DESC,
@@ -147,6 +148,7 @@ class ME3SceneProperties(bpy.types.PropertyGroup):
     import_terrain: BoolProperty(name="Terrain", description=TERRAIN_DESC, default=True)
     terrain_full_detail: BoolProperty(name="Full Detail", description=TERRAIN_FULL_DESC, default=False)
     import_foliage: BoolProperty(name="Foliage", description=FOLIAGE_DESC, default=True)
+    import_decals: BoolProperty(name="Decals", description=DECALS_DESC, default=True)
     mesh_names: BoolProperty(name="Mesh Names", description=MESH_NAMES_DESC, default=True)
     ignore_characters: BoolProperty(name="Ignore Characters", description=IGNORE_CHARACTERS_DESC, default=True)
     ambient_poses: BoolProperty(name="Ambient Poses", description=AMBIENT_POSES_DESC, default=True)
@@ -391,7 +393,11 @@ class VIEW3D_PT_me3_importer(bpy.types.Panel):
             sub = row.row()
             sub.active = props.import_terrain
             sub.prop(props, "terrain_full_detail")
-            col.prop(props, "import_foliage")
+            row = col.row(align=True)
+            row.prop(props, "import_foliage")
+            sub = row.row()
+            sub.active = props.import_static_meshes
+            sub.prop(props, "import_decals")
             col.prop(props, "import_materials")
             sub = col.row()
             sub.active = props.import_materials

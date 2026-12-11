@@ -105,8 +105,16 @@ class LightMapBuilder:
 
     # ---- per instance ----
 
-    def apply(self, obj: bpy.types.Object, inst: StaticMeshInstance, vertex_data: Optional[VertexDataStore]) -> bool:
-        """Light `obj` with its instance's light-map. Vertex light-maps go through `vertex_data`."""
+    def apply(
+        self,
+        obj: bpy.types.Object,
+        inst: StaticMeshInstance,
+        vertex_data: Optional[VertexDataStore],
+        coefficients: Optional[Tuple[np.ndarray, Optional[np.ndarray]]] = None,
+    ) -> bool:
+        """Light `obj` with its instance's light-map. Vertex light-maps go through `vertex_data`.
+        `inst` needs only `light_map` and `light_map_pkg`. `coefficients` replaces a vertex
+        light-map's decoded samples (a decal's, interpolated where its triangles were clipped)."""
         lm = inst.light_map
         if lm is None or not obj.material_slots:
             return False
@@ -114,7 +122,7 @@ class LightMapBuilder:
         if lm.is_vertex:
             if vertex_data is None:
                 return False
-            coeffs = vertex_coefficients(lm)
+            coeffs = coefficients if coefficients is not None else vertex_coefficients(lm)
             if coeffs is None or len(coeffs[0]) != len(mesh.vertices):
                 return False
             for attr, values in zip((VERTEX_ATTR, VERTEX_DIR_ATTR), coeffs):

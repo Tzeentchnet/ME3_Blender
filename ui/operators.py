@@ -190,6 +190,10 @@ TERRAIN_FULL_DESC = (
     "vertices keep every second (or fourth) vertex: the first game's 2049 x 2049 grids become "
     "1025 x 1025, and a terrain's foliage is thinned to a million instances"
 )
+DECALS_DESC = (
+    "Build DecalActors (signs, stains, scorch marks) from the surface pieces the game cooked for them, "
+    "clipped as the game's decal shader clips them and lifted a millimetre off the surface"
+)
 FOLIAGE_DESC = (
     "Import foliage as Geometry Nodes instances: the meshes terrain layers scatter (grass, ferns, "
     "rocks; placed by the game's rules, as the game makes them at run time) and the instances "
@@ -417,6 +421,7 @@ class ME3_OT_import_selected_level(bpy.types.Operator):
             import_terrain=props.import_terrain,
             terrain_full_detail=props.terrain_full_detail,
             import_foliage=props.import_foliage,
+            import_decals=props.import_decals,
             mesh_names=props.mesh_names,
             streaming_level_filter=sublevel_filter_for(props, item),
         )
@@ -444,6 +449,7 @@ class IMPORT_SCENE_OT_me3_level(bpy.types.Operator, ImportHelper):
     import_terrain: BoolProperty(name="Import Terrain", description=TERRAIN_DESC, default=True)
     terrain_full_detail: BoolProperty(name="Full Terrain Detail", description=TERRAIN_FULL_DESC, default=False)
     import_foliage: BoolProperty(name="Import Foliage", description=FOLIAGE_DESC, default=True)
+    import_decals: BoolProperty(name="Import Decals", description=DECALS_DESC, default=True)
     mesh_names: BoolProperty(name="Mesh Names", description=MESH_NAMES_DESC, default=True)
     ignore_characters: BoolProperty(
         name="Ignore Characters",
@@ -485,6 +491,7 @@ class IMPORT_SCENE_OT_me3_level(bpy.types.Operator, ImportHelper):
             import_terrain=self.import_terrain,
             terrain_full_detail=self.terrain_full_detail,
             import_foliage=self.import_foliage,
+            import_decals=self.import_decals,
             mesh_names=self.mesh_names,
         )
         name = os.path.basename(self.filepath)

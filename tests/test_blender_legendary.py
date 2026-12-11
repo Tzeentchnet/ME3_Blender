@@ -402,6 +402,41 @@ def check_material_graphs() -> None:
     print("[PASS] Material graphs: the volumetric glow and the second game's Opaque_MM translated, the third game's Opaque_MM hand-built")
 
 
+def check_decals() -> None:
+    """DecalActors: the Presidium's decals (burns, bullet holes, leaves, stickers) come in as one
+    object per cooked receiver in <level>_Decals, with their material, UVs inside the 0-1 square
+    the decal shader keeps, no shadow, and the receivers' light-maps; the Decals switch leaves
+    them out."""
+    import numpy as np
+
+    def _import(decals: bool):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        path = _cooked("ME3", "BioA_CitHub_Persidium")
+        assert bpy.ops.import_scene.me3_level(
+            filepath=path, import_streaming_levels=False, import_decals=decals, baked_lighting=True,
+            max_texture_size="512") == {"FINISHED"}
+        return [o for o in bpy.context.scene.objects if o.get("me3_decal")]
+
+    assert _import(False) == []
+    objs = _import(True)
+    actors = {o["me3_actor"] for o in objs}
+    assert len(actors) >= 20 and len(objs) >= len(actors), (len(actors), len(objs))
+    lit = unlit = 0
+    for o in objs:
+        assert o.users_collection[0].name == "BioA_CitHub_Persidium_Decals", o.users_collection[0].name
+        assert not o.visible_shadow and o.active_material is not None, o.name
+        assert o["me3_decal_material"].count(".") >= 1
+        uv = np.empty(2 * len(o.data.loops), dtype=np.float32)
+        o.data.uv_layers["UVMap"].data.foreach_get("uv", uv)
+        assert uv.min() > -1e-3 and uv.max() < 1 + 1e-3, (o.name, uv.min(), uv.max())
+        lit += o.active_material.get("me3_lightmap_base") is not None
+        unlit += bool(o.active_material.get("me3_unlit"))
+    # Light-mapped unless the material is unlit (or the receiver has only a vertex light-map, which
+    # the decal can't use: two pieces here)
+    assert lit + unlit >= len(objs) - 2 and lit >= len(objs) // 2, (lit, unlit, len(objs))
+    print(f"[PASS] Decals: {len(actors)} DecalActors in {len(objs)} pieces on the Presidium, {lit} light-mapped, {unlit} unlit")
+
+
 def check_stage_cameras() -> None:
     """Each game's cinematic stages get their cameras and performer marks with the stage rig,
     in the excluded _Stages collection: the third game's from the stage's own camera list, the
@@ -608,6 +643,7 @@ def run_blender_tests() -> None:
     check_ambient_poses()
     check_me2_vignettes()
     check_material_graphs()
+    check_decals()
     check_stage_cameras()
     check_conversations()
     check_cutscene_gestures()

@@ -26,6 +26,7 @@ from ..me3_io.package import ME3Package
 
 from .ambient_builder import AmbientPoser, ensure_poses
 from .coords import UE3_TO_BLENDER_SCALE, ue3_matrix_to_blender
+from .decal_builder import DecalBuilder
 from .lightmap_builder import LightMapBuilder, exclude_from_light
 from .material_builder import MaterialBuilder
 from .mesh_builder import EmptyMeshError, MeshBuilder
@@ -50,6 +51,8 @@ class LevelImportOptions:
     # terrain_full_detail all of them, else up to terrain.FOLIAGE_BUDGET per terrain) and the
     # instances FoliageFactory volumes store (exact). Geometry Nodes instances.
     import_foliage: bool = True
+    # DecalActors: their cooked receiver pieces as meshes (needs static meshes; see decal_builder)
+    import_decals: bool = True
     # Turn off the viewport eye of point and spot lights (final renders still use them).
     hide_lights: bool = False
     # Name static mesh objects after their mesh rather than their actor (kept in me3_actor).
@@ -89,6 +92,9 @@ class LevelImportStats:
     # Terrains whose scattered foliage was thinned to the budget: (name, density kept)
     foliage_thinned: List[Tuple[str, float]] = field(default_factory=list)
     lightmapped_instances: int = 0
+    decals: int = 0  # DecalActors built
+    decal_objects: int = 0  # their receiver pieces
+    decals_lightmapped: int = 0  # pieces shown with a light-map
     volumetrics_hidden: int = 0
     lights_hidden: int = 0
     lights_linked: int = 0  # lights light-linked away from meshes they don't light in the game
@@ -293,6 +299,7 @@ def _import_single_level_data(
     links: Optional[LightLinks] = None,
     vertex_data: Optional[VertexDataStore] = None,
     poser: Optional[AmbientPoser] = None,
+    decals: Optional[DecalBuilder] = None,
 ) -> None:
     hidden_col = _HiddenCollection(target_col, f"{lvl.package_name}_Hidden")
     stage_col = _HiddenCollection(target_col, f"{lvl.package_name}_Stages")
@@ -341,6 +348,19 @@ def _import_single_level_data(
                     note_issue(mesh_builder.resolver, "light-map", inst.name, ex)
 
             stats.static_instances += 1
+
+    if decals is not None and options.import_static_meshes and lvl.decals:
+        decal_col = None
+        for decal in lvl.decals:
+            if decal.hidden:
+                dest = hidden_col.get()
+            else:
+                if decal_col is None:
+                    decal_col = _get_or_create_collection(f"{lvl.package_name}_Decals", target_col)
+                dest = decal_col
+            made = decals.build(decal, dest, lvl.package_name, offset)
+            stats.decals += made > 0
+            stats.decal_objects += made
 
     if options.import_terrain:
         for t in lvl.terrains:
@@ -597,12 +617,13 @@ def _import_one_level(
     links: Optional[LightLinks] = None,
     vertex_data: Optional[VertexDataStore] = None,
     poser: Optional[AmbientPoser] = None,
+    decals: Optional[DecalBuilder] = None,
 ) -> None:
     t0 = time.perf_counter()
     before = stats.static_instances
     _import_single_level_data(
         lvl, col, mesh_builder, mat_builder, options, stats, seen_unique_meshes, offset=offset,
-        lm_builder=lm_builder, links=links, vertex_data=vertex_data, poser=poser,
+        lm_builder=lm_builder, links=links, vertex_data=vertex_data, poser=poser, decals=decals,
     )
     stats.sublevels_loaded += 1
     print(
@@ -663,7 +684,7 @@ def import_level_package(
     print(
         f"[ME3] Imported {root_pkg.name}: {stats.sublevels_loaded} level(s), {stats.static_instances} static "
         f"({stats.unique_static_meshes} unique, {stats.lightmapped_instances} light-mapped), "
-        f"{stats.skeletal_instances} skeletal, {stats.terrains} terrain(s), {stats.foliage_instances} foliage instances in {stats.foliage_objects} object(s), {stats.lights} lights ({stats.lights_hidden} hidden, {stats.lights_linked} light-linked), "
+        f"{stats.skeletal_instances} skeletal, {stats.decals} decals ({stats.decal_objects} pieces, {stats.decals_lightmapped} light-mapped), {stats.terrains} terrain(s), {stats.foliage_instances} foliage instances in {stats.foliage_objects} object(s), {stats.lights} lights ({stats.lights_hidden} hidden, {stats.lights_linked} light-linked), "
         f"{stats.volumetrics_hidden} volumetric hidden, "
         f"{stats.stages_hidden} stages hidden, {stats.stages_skipped} stages skipped ({stats.stage_cameras} stage cameras, {stats.stage_marks} marks), {stats.ambient_posed} ambient poses, "
         f"{stats.skipped_characters} characters skipped in {time.perf_counter() - t0:.1f}s"
@@ -690,6 +711,11 @@ def _import_level_tree(
 ) -> None:
     seen_unique_meshes: Set[str] = set()
     poser = AmbientPoser(resolver) if options.ambient_poses and options.import_skeletal_meshes else None
+    decals = (
+        DecalBuilder(mat_builder, lm_builder, vertex_data, links.add_receiver if links is not None else None)
+        if options.import_decals and options.import_static_meshes
+        else None
+    )
     character_cache: Dict[str, bool] = {}
 
     def _parse(pkg: ME3Package) -> LevelData:
@@ -724,7 +750,7 @@ def _import_level_tree(
     try:
         _import_one_level(
             root_lvl, root_col, mesh_builder, mat_builder, options, stats, seen_unique_meshes, 1, total,
-            lm_builder=lm_builder, links=links, vertex_data=vertex_data, poser=poser,
+            lm_builder=lm_builder, links=links, vertex_data=vertex_data, poser=poser, decals=decals,
         )
 
         for idx, sref in enumerate(todo, start=2):
@@ -740,11 +766,14 @@ def _import_level_tree(
             _import_one_level(
                 sub_lvl, sub_col, mesh_builder, mat_builder, options, stats, seen_unique_meshes, idx, total,
                 offset=sref.offset, lm_builder=lm_builder, links=links, vertex_data=vertex_data, poser=poser,
+                decals=decals,
             )
     finally:
         if wm is not None:
             wm.progress_end()
 
     stats.unique_static_meshes = len(seen_unique_meshes)
+    if decals is not None:
+        stats.decals_lightmapped = decals.lightmapped
     if poser is not None:
         stats.ambient_posed = poser.posed
