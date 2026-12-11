@@ -275,7 +275,30 @@ Before this work the add-on read only the 2012 Mass Effect 3, and the roadmap li
 
 **Checked:** unit tests for the grid (winding after the Y flip, holes, flipped patches, decimation, weight UVs) and the layer rules (192 in all); every terrain of the three Legendary Edition games parses; a Legendary Blender check on Therum's layout level (`BIOA_LAV60_00_LAY`: 199,168 triangles facing up, two weight maps, a triplanar layer, no overlay colour, nothing built with **Terrain** off); the 2012 game's Thessia import counts its terrain. Props were dropped onto each terrain: the median gap between a mesh's lowest point and the ground is -3.0 m on Eden Prime (90 % of meshes below +0.3 m: rocks and trees sit in the ground), -1.3 m on Therum, -0.6 to -2 m on Mass Effect 2's `Unc1Explore` and within 0.2 m on Tuchanka's far camp (third game). Renders: `E:\tests\ME3_Blender_20261210_me12\terrain`. The weights matched the slopes: rock where the ground is steep, snow or sand where it is flat.
 
-**Left out** (roadmap L1): terrain light-maps, foliage and decorations, and the rest of the layer materials' graphs.
+**Left out** (roadmap L1): terrain light-maps, the rest of the layer materials' graphs.
+
+### Placement on terrain, and foliage (L1)
+
+**Placement checked against the game.** Each `TerrainComponent` caches the game's collision vertices in world space ([file formats](file-formats.md) 3.10). Taken back through the importer's actor matrix, they land on the height grid within 0.2 units for every terrain of the three Legendary games and the 2012 game's. The props-on-the-ground measure used before (median -3.0 m on Eden Prime) mixed in the backdrop terrains under the playable one and props that stand on meshes or inside caves, so it couldn't tell. The collision check found one bug: four of Mass Effect 2's Firewalker terrains were up to 72 units (0.7 m) off. Their yaw is not a multiple of 4, and the engine floors every rotator component to a multiple of 4 (its `FRotationMatrix` reads a 16384-entry sine table). `compose_ue3_matrix` now does the same for integer rotators (`engine_rotator`). That moves every actor and component with such a rotation by up to 3/65536 of a turn, a few centimetres at 100 m. Matinee's fractional rotators are unchanged.
+
+**Foliage** ([`me3_io/foliage.py`](../me3_io/foliage.py), [`blender_import/foliage_builder.py`](../blender_import/foliage_builder.py); format in [file formats](file-formats.md) 3.11). A survey of every package of the three Legendary games found no terrain decorations. It found two kinds of foliage, both now imported (**Foliage**, on by default):
+
+| Kind | Where | How |
+| --- | --- | --- |
+| Terrain layer foliage (`TerrainMaterial.FoliageMeshes`) | 31 of the first game's 36 terrains, the second game's ten Firewalker terrains | The game makes the instances at run time from a seed, so the importer draws them anew by the same rules: `Density` per quad where the layer's weight (from the weight maps) reaches `AlphaMapThreshold`, tilted towards the slope by `SlopeRotationBlend`, scaled within the scale bounds, standing on the mesh as built (on the decimated surface when the terrain is decimated). A terrain gets at most a million instances unless **Full Detail** is on (the uncharted worlds have up to 6 million at full density) |
+| `FoliageFactory` volumes (`FoliageComponent.LitInstances`) | The third game, Legendary and 2012: London, the Crucible, the Normandy's crash site, Rannoch, a multiplayer map | Stored per instance by the editor; imported exactly |
+
+Each foliage mesh becomes one object of Geometry Nodes instances (a point per instance, the shared **ME3 Foliage** group), with the prototype carrying the foliage's material. In the viewport an object shows at most 100,000 instances; renders show all.
+
+**Checked** (Blender 5.2.2, 2026-12-10; scripts and renders in `E:\tests\ME3_Blender_20261210_foliage`):
+
+- The weight-map row order: layer weights read this way follow slope (rock layers +0.5 to +0.8 correlation with steepness on the uncharted worlds, about 0 when flipped).
+- Eden Prime's `BIOA_PRO10_00_LAY`: 81,237 grass, fern, pollen and rock instances, every one evaluated, standing on the terrain within 0.4 mm. Therum (the Legendary suite): 5 meshes, 158,948 instances. `UNC20`: about 1M of 5.9M kept (17%), imported in 6.1 s, standing on the decimated mesh within 0.1 mm. Firewalker (`BioP_Unc1Explore`): 36,714 on 10 terrains, within 2.6 mm.
+- The third game's foliage volumes: `BioP_End003_Crash` (Legendary, 4,383 plants) and London's `BioA_End001_900` (2012, 234 trees, bushes and fire cards). Where a downward ray from an instance reaches ground directly, the instance stands at 0.000 m.
+- Renders `pro10_*.png`, `le3_end003_*.png` (with `le3_end003_2_1_nofoliage.png` for comparison), `me3_end001_*.png`, `unc20_*.png`, `unc1explore_*.png`.
+- Tests: 10 unit tests (`tests/unit/test_foliage.py`: the rotator floor, the weight rows, density, threshold, holes, slope, the decimated surface, the Blender rotation, a synthetic `FoliageComponent`), 202 in all. The Legendary Blender suite checks Therum's foliage (on the ground, evaluated, off with the switch). It and the 2012 game's import and cutscene suites pass.
+
+**Limits.** Terrain foliage is a new draw, not the game's pattern. The scale rule (a uniform scale, the product of the two ranges) is an assumption: the struct's documentation could not be reached. The game's draw distances (`MaxDrawRadius`, thinning), wind sway (`SwayScale`) and the instances' stored lighting are not used. Eden Prime's grass blades render dark, and on the crash site the level's own plant cards show solid green with or without the foliage: material matters, not placement; not looked into.
 
 ### Five more of the first game's masters (L5)
 
@@ -430,3 +453,4 @@ What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3)
 22. Mass Effect 1 and 2: the krogan, turian and salarian heads and eyes (L5), limited to the games whose shaders were translated.
 23. All three games: the krogan, turian and salarian heads and eyes in the second and third games (L5 b).
 24. The first game's masters in the other games (L5 c): limited to the games whose shaders match; the VI holograms and eyes added to the Legendary third game.
+25. Terrain placement checked against the game's collision data, the engine's rotator floor, and foliage: terrain layer foliage and the third game's foliage volumes (L1).
