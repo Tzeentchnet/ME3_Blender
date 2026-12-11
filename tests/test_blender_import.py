@@ -298,6 +298,14 @@ def run_blender_tests() -> None:
     assert addn.outputs["Normal"].is_linked and kro.nodes["Principled BSDF"].inputs["Normal"].links[0].from_node != addn
     assert find_param(aliens["tur_eye"].node_tree, "EYE_Spec_Power") is not None
     print(f"[PASS] Alien heads and eyes: {sorted(aliens)}, the krogan head's Addn normal in its facing term only")
+    # The first game's other masters share names with this game's (Blank holograms, crates), whose
+    # shaders differ: those take the generic graph (_MASTER_GAMES).
+    hp = resolver.get_package("BioA_Cat004_100HangarBay")
+    for mname, cls in (("Holomod_05_Ins2", "MaterialInstance"), ("Crate_SM_Mat", "Material")):
+        e = next(e for e in hp.exports if e.object_name == mname and e.class_name.startswith(cls))
+        fam = mat_builder.get_or_create_material(hp, e).get("me3_material_family")
+        assert fam not in ("holo_card", "crate"), (mname, fam)
+    print("[PASS] First-game masters by name: this game's Blank and Crate_SM_Mat keep the generic graph")
 
     # 4. Test SkeletalMesh + AnimSequence (Blender 5.2 Layered Action)
     asari = resolver.get_package("Asari_Adept_MP")

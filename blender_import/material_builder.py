@@ -50,10 +50,9 @@ _TRANSMISSION_SCALAR_NAMES = ("TMis_Scalar", "HED_TMis_Scalar")
 # (Club_HardsurfacesFlicker_MM), Emiss_Intensity (LD_Hardsurfaces_MM_DUP). Cutscenes key them to
 # flicker and switch lights.
 _EMISSIVE_SCALE_NAMES = ("Flicker_Club", "LightOpac", "Emiss_Intensity")
-# The first game's masters translated from its shaders, three of them (cargo containers, hats, cap
-# badges) shared with the second, and the krogan, turian and salarian head and eye masters of all
-# three games (lower-case master name -> family, whose builder is MaterialBuilder._build_<family>).
-# Where a game compiles a master to another shader, its builder branches on self._game.
+# The first game's masters translated from its shaders (lower-case master name -> family, whose
+# builder is MaterialBuilder._build_<family>). Most names are in the other games too, where most
+# compile to other shaders: _MASTER_GAMES lists where each family applies.
 _FIRST_GAME_MASTERS = {
     "hmm_arm_master_mat": "hmm_arm",
     "blank": "holo_card",
@@ -86,13 +85,36 @@ _FIRST_GAME_MASTERS = {
     "sal_hed_pro_master_mat": "sal_head",
     "sal_hed_eye_master_mat": "sal_eye",
 }
+# The games (GameProfile.key) whose shader for a family's master name was compared with the first
+# game's and found the same, or is handled where its builder branches on self._game; other games'
+# copies take the generic graph. Not listed: the first game only. Compared on 2026-12-10 for every
+# name the other games have (see docs/workdone.md, L5 c); in the third game, the 2012 game's VI
+# masters differ from the Legendary Edition's.
+_MASTER_GAMES = {
+    "hmm_arm": ("LE1", "LE2"),
+    "elevator_console": ("LE1", "LE2"),
+    "vi_hologram": ("LE1", "LE2", "LE3"),
+    "vi_eye": ("LE1", "LE2", "LE3"),
+    "gth_tnt": ("LE1", "LE2"),
+    "breather": ("LE1", "LE2"),
+    "cargo_container": ("LE1", "LE2"),
+    "hmn_hat": ("LE1", "LE2"),
+    "cap_decal": ("LE1", "LE2"),
+    "geth_drone": ("LE1", "LE2"),
+    "kro_head": ("LE1", "LE2", "LE3", "ME3"),
+    "kro_eye": ("LE1", "LE2", "LE3", "ME3"),
+    "tur_head": ("LE1", "LE2", "LE3", "ME3"),
+    "tur_eye": ("LE1", "LE2", "LE3", "ME3"),
+    "sal_head": ("LE1", "LE2", "LE3", "ME3"),
+    "sal_eye": ("LE1", "LE2", "LE3", "ME3"),
+}
 _EMISSIVE_VEC_NAMES = ("Emissive_color", "Emis_Color", "Emissive", "QRN_ARM_ALL_Emis_Colour_Vector")
 _ALPHA_FORMATS = ("PF_DXT5", "PF_DXT3", "PF_A8R8G8B8")
 # Texture2D AddressX / AddressY -> Image Texture extension
 _ADDRESS_EXTENSION = {"TA_Wrap": "REPEAT", "TA_Clamp": "EXTEND", "TA_Mirror": "MIRROR"}
 # Bump when material graphs change: it is part of the reuse key of materials and meshes, so
 # a new import into an older .blend builds the new graphs instead of reusing the old ones.
-MATERIAL_GRAPH_VERSION = 18
+MATERIAL_GRAPH_VERSION = 19
 
 # Parameters a cutscene may key (emissive colours, tints, a glow's colour and opacity) are
 # built as Value / RGB nodes named PARAM_NODE_PREFIX + the parameter's name, holding the
@@ -1748,7 +1770,8 @@ class MaterialBuilder:
         n = N . view:
             Color (hFlicker Intensity Color A l + (50, 20, 5) B (0.016 + X.rgb + X.g) l
                    + (1, 0.5, 0.1) A n^10 + (0.1, 0.1, 0.5) 2 V(2 uv).b + 0.01) n^0.9
-        (Color enters twice, as in the shader.) Left out: the bump offsets (a parallax shift along
+        (Color enters twice, as in the shader.) The second game's copy scales by Color.r in place of
+        n^0.9; the Legendary third game's is the first's. Left out: the bump offsets (a parallax shift along
         the view of 0.05 X.g - 0.04 on the second B sample, and 0.5 on the scan-line sample), the
         panners, the slow rotation and the flicker, which stand still at time 0.
         """
@@ -1807,8 +1830,14 @@ class MaterialBuilder:
                            (y0 + 1400, 200)).outputs["Vector"]
         total = _vmath(nodes, links, "ADD", total, (0.01, 0.01, 0.01), (y0 + 1600, 200)).outputs["Vector"]
         total = _vmath(nodes, links, "MULTIPLY", total, colour, (y0 + 1800, 200)).outputs["Vector"]
-        fade = _math(nodes, links, "POWER", _math(nodes, links, "MAXIMUM", _math(nodes, links, "ABSOLUTE", n_v, 0.0, (y0 + 400, -1100)), 1e-4,
-                                                   (y0 + 600, -1100)), 0.9, (y0 + 800, -1100))
+        if self._game == 2:
+            sep = nodes.new("ShaderNodeSeparateColor")
+            sep.location = (y0 + 800, -1100)
+            _feed(links, colour, sep.inputs["Color"])
+            fade = sep.outputs["Red"]
+        else:
+            fade = _math(nodes, links, "POWER", _math(nodes, links, "MAXIMUM", _math(nodes, links, "ABSOLUTE", n_v, 0.0, (y0 + 400, -1100)), 1e-4,
+                                                       (y0 + 600, -1100)), 0.9, (y0 + 800, -1100))
         self._additive(mat, nodes, links, out_node, _scale_color(nodes, links, total, fade, (y0 + 2000, 100), "Hologram"))
 
     def _build_gth_tnt(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
@@ -3978,7 +4007,7 @@ class MaterialBuilder:
         elif root in ("apl__master__mat", "apl__interactive__mat"):
             self._build_apl(mat, mdata, nodes, links, bsdf, out_node)
             mat["me3_material_family"] = "apl"
-        elif root in _FIRST_GAME_MASTERS:
+        elif root in _FIRST_GAME_MASTERS and pkg.game.key in _MASTER_GAMES.get(_FIRST_GAME_MASTERS[root], ("LE1",)):
             family = _FIRST_GAME_MASTERS[root]
             self._game = pkg.game.number
             getattr(self, f"_build_{family}")(mat, mdata, nodes, links, bsdf, out_node)
