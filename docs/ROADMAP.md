@@ -92,7 +92,7 @@ The counts come from two surveys of the Legendary Edition install on 2026-12-10.
 
 | # | Item | Games | Effort | Notes |
 | --- | --- | --- | --- | --- |
-| L1 | Terrain | 1, 2, 3 | L | `Terrain` actors are skipped, so the ground is missing wherever a map uses one. Mass Effect 1: 36 terrains (28,690 `TerrainComponent`s) in 34 packages on 33 maps: the 28 uncharted worlds (`UNC*`) and `ICE20`, `ICE25`, `LAV60`, `LAV70`, `PRO10`. Mass Effect 2: 31 terrains in 7 packages on 3 maps (`Unc1Base2`, `Unc1Base3`, `Unc1Explore`). The Legendary Edition's Mass Effect 3 has 11 in 5 packages. Needs a parser for the height map and its component patches, one grid mesh per terrain, and a layer-blend material from `TerrainLayerSetup`, `TerrainMaterial` and the weight maps (`TerrainWeightMapTexture`) |
+| L1 | Terrain: what is left | 1, 2, 3 | S-M | Terrain imports (see [workdone.md](workdone.md) §5). Left out: its baked lighting (the terrain's light-maps are cached per `TerrainComponent`), its foliage and decoration layers, and the layer materials' own graphs past one colour and one normal texture: `LAV60_Rock02` (7 uses) blends five diffuse textures by height and noise, `lav60_riveredge01` adds a lava glow. The game compiles one material per terrain from its layers; translating the commonest layer masters from their shaders, as for L5, would close most of the gap |
 | L2 | Sky lights | 1, 2 | S-M | Sky-light import was dropped because Mass Effect 3 disables its few sky lights (see [workdone.md](workdone.md), N4). The first two games use them: Mass Effect 1 has 167 `SkyLightComponent`s in 120 packages, 48 of 52 sampled enabled, median brightness 0.5; Mass Effect 2 has 334 in 188 packages, 70 of 76 sampled enabled, median 0.35. Their levels come in without that ambient light. A sky light belongs to a level and Blender's World to the scene, so it needs a decision: a World colour when one level is imported, or a shadowless sun pair per level |
 | L3 | Mass Effect 2's baked shadows | 2 | M-L | Mass Effect 2 lights its levels with lights whose shadows are baked, not with light-maps: its 267,697 static mesh components carry 174,920 `ShadowMap1D` (per-vertex) and 85,321 `ShadowMap2D` objects, against 5,718 light-map textures. Mass Effect 1 has 30,584 and 27,434 for 128,444 components (9,642 light-map textures); the Legendary Edition's Mass Effect 3 has 29,769 and 35,951 for 347,999 (16,590). Neither shadow-map class is read. The lights cast Blender's own shadows instead, and **Light-Maps** changes little (`BioP_ProCer`: 175 of 5,345 mesh objects are light-mapped). The look therefore rests on the light conversion, which is rough, and on EEVEE's shadow limits. First step: compare an imported level with in-game screenshots, then decide whether the shadow maps should mask each light |
 
@@ -150,6 +150,6 @@ Automatic translation of compiled material shaders to node graphs was checked an
 
 1. Baked lighting: the brightness check and the defaults under N7 (the shading itself is done).
 2. Cinematics (§4.1): conversations, after a spike on `BioConversation`.
-3. Mass Effect 1 and 2: terrain (L1), then the next masters of L5.
+3. Mass Effect 1 and 2: the next masters of L5, then the rest of terrain (L1).
 4. Morph targets (1.1), which facial animation waits on.
 5. The rest of 1.2 and 1.3 as needed.

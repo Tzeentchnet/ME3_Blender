@@ -263,6 +263,20 @@ Before this work the add-on read only the 2012 Mass Effect 3, and the roadmap li
 
 **Checked:** unit tests (184), the parser suites of both installs, both Blender suites with new checks (the Normandy's `Opaque_MM` graphs in the 2012 game; no generic names, and the new families in the second game's Normandy), and close-up renders before and after (`E:\tests\ME3_Blender_20261210_me12`). The graph formulas are simple products and were not bake-checked.
 
+### Terrain (L1)
+
+`Terrain` actors import as one mesh each ([`me3_io/terrain.py`](../me3_io/terrain.py), [`blender_import/terrain_builder.py`](../blender_import/terrain_builder.py); format in [file formats](file-formats.md) 3.10). Mass Effect 1 has 36, on the uncharted worlds and on Eden Prime, Therum and Noveria; Mass Effect 2 has 32 on three maps; the Legendary Edition's third game 12 (several hidden: Rannoch's), and the 2012 game's Thessia bridge one.
+
+| Part | What was done |
+| --- | --- |
+| Mesh | The height grid with its holes and flipped diagonals, placed by the actor matrix (`PrePivot` included, and the class's DrawScale3D (256, 256, 256) when the actor has none, which Mass Effect 2's `Unc1Explore` needed). Grids over 1.1M vertices take every second vertex unless **Full Detail** is on: `UNC52` (1025 x 1025, 2.1M triangles) is built whole in about a second. Shaded smooth; reused across imports like other meshes |
+| Material | One per terrain: each weighted material's colour and normal texture, blended by the weight maps (four materials per `PF_A8R8G8B8` map, in B, G, R, A order; rows opposite to the heights). A layer is mapped through its `TerrainMaterial.LocalToMapping`, or in world space when its material is one of Mass Effect 1's 14 triplanar layers (`Texture Scale`, `Triplanar Blend Sharpness`), as their shaders do. An overlay texture listed first (`LAV60_Road`) is skipped, which had turned Therum white |
+| UI | **Terrain** (on) and **Full Detail** in the sidebar and File > Import; the report counts terrains |
+
+**Checked:** unit tests for the grid (winding after the Y flip, holes, flipped patches, decimation, weight UVs) and the layer rules (192 in all); every terrain of the three Legendary Edition games parses; a Legendary Blender check on Therum's layout level (`BIOA_LAV60_00_LAY`: 199,168 triangles facing up, two weight maps, a triplanar layer, no overlay colour, nothing built with **Terrain** off); the 2012 game's Thessia import counts its terrain. Props were dropped onto each terrain: the median gap between a mesh's lowest point and the ground is -3.0 m on Eden Prime (90 % of meshes below +0.3 m: rocks and trees sit in the ground), -1.3 m on Therum, -0.6 to -2 m on Mass Effect 2's `Unc1Explore` and within 0.2 m on Tuchanka's far camp (third game). Renders: `E:\tests\ME3_Blender_20261210_me12\terrain`. The weights matched the slopes: rock where the ground is steep, snow or sand where it is flat.
+
+**Left out** (roadmap L1): terrain light-maps, foliage and decorations, and the rest of the layer materials' graphs.
+
 What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3).
 
 ---
@@ -285,3 +299,4 @@ What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3)
 14. Cinematics: depth of field and the sidebar's cutscene list.
 15. The armour tint masters (1.1).
 16. Mass Effect 1 and 2: material names (L4), the Legendary Edition's shader caches (L6), `Opaque_MM` and the APL masters (L5).
+17. Mass Effect 1 and 2: terrain (L1).

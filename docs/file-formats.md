@@ -592,3 +592,27 @@ Binary, after the properties: `int32` LOD count (3), then per LOD a bulk array (
 | `TextureParameters` | `{string, string}[]` (name, full texture path) |
 
 Strings are `int32` length then Latin-1 with a terminating zero (a negative length means UTF-16 characters); arrays are `int32` count then items. The save names no base head: the importer picks it by LOD 0's vertex count. The fields ahead of the player record vary in size, so `read_save_morph_head` finds the struct from its vertex arrays (four `FVector` arrays with falling counts, then three parameter lists that parse) and walks back to a front half that parses and ends exactly there, after a true `HasMorphHead`. This layout follows the community save editors' description; it is checked only on synthetic saves built from `BioMorphFace` objects, as no real save was at hand.
+
+### 3.10 `Terrain` ([`me3_io/terrain.py`](../me3_io/terrain.py))
+
+A `Terrain` actor is a height field on a regular grid. Mass Effect 1 has 36 terrains (most of them on the uncharted worlds), Mass Effect 2 has 32 and the Legendary Edition's third game 12; the three games share the layout below. The actor's `TerrainComponent`s are render patches cut from the same data and are not read.
+
+**Properties.** `NumVerticesX` / `NumVerticesY` (the grid; `NumPatchesX/Y` is one less), `Location`, `Rotation`, `DrawScale3D`, `PrePivot`, `Layers` (`TerrainLayer` structs: `Name`, `Setup`, `AlphaMapIndex`, `Hidden`), `LightingChannels`. A terrain that keeps the class default has no `DrawScale3D`: `Engine.Default__Terrain` sets (256, 256, 256) in all three games (Mass Effect 2's `Unc1Explore` relies on it). `PrePivot` is in grid units, applied before the scale (Mass Effect 1's `LAV60` sets (0, 389, 0)).
+
+**Binary, after the properties:**
+
+| Field | Layout |
+| --- | --- |
+| Heights | `int32` count (= X * Y), then `uint16` per vertex, row by row (Y outer) |
+| InfoData | `int32` count, then a byte per vertex: bit 0 hides the patch whose corner is this vertex (a hole), bit 1 splits that patch along the other diagonal |
+| AlphaMaps | `int32` count, then per map an `int32` count and a byte per vertex: the layers' painted alphas, already folded into the weight maps |
+| WeightedTextureMaps | `int32` count, then object references to `TerrainWeightMapTexture`s |
+| Cached materials, display orientation, ... | not read |
+
+A vertex's local position is (x, y, (height - 32768) / 128); the actor's matrix (with `DrawScale3D`) takes it to the world. Mass Effect 1's `UNC52` is 1025 x 1025 at (256, 256, 34), 2.6 km square; `LAV60` uses (512, 512, 512), where one grid step of height rises 4 m, so its cliffs come out as near-vertical walls (the art sub-levels cover them with meshes).
+
+**Weights.** Each `TerrainWeightMapTexture` is a `PF_A8R8G8B8` texture the size of the grid. Weighted material *k* is in map *k* / 4, byte *k* % 4 of the texel (B, G, R, A in memory). The decoded image's rows run opposite to the height rows: the weight of vertex (x, y) is at texel (x, Y - 1 - y). In the sampled levels each vertex has weight 1 for exactly one material, so layers blend only across a grid cell.
+
+**Weighted materials** are numbered over the layers in reverse order, then each layer's `TerrainLayerSetup.Materials` (`TerrainFilteredMaterial` structs) in order; each entry's `Material` is a `TerrainMaterial` with `Material` (the surface `Material` or instance), `MappingType`, `MappingScale`, `MappingRotation` and `LocalToMapping`. `LocalToMapping` is a row-major matrix applied to the row vector (x, y, 0, 1) of grid coordinates: its columns 1 and 2 give the texture's u and v. Every `TerrainMaterial` in Mass Effect 1 uses the default XY mapping.
+
+**Triplanar layers.** Fourteen of Mass Effect 1's layer materials (`lav60_riveredge01`, `JUG40_BASEBLEND01_Dup`, `pro10_rockywall01`, ...) ignore that mapping: they have the scalars `Texture Scale` and `Triplanar Blend Sharpness`, and their pixel shaders (Legendary Edition cache, `FLocalVertexFactory`) sample each texture at the world position * 2 / `Texture Scale` on the YZ, XZ and XY planes, weighted by pow(|component|, sharpness) normalised, where the components are the z of the tangent frame's three rows (close to the world normal on a height field). Some add height and noise blends of further textures, and `lav60_riveredge01` a lava glow; those are not reproduced. The shaders the game actually runs on a terrain are compiled per terrain from all its layers (a terrain material resource, cached with the terrain); they were not read.

@@ -82,7 +82,7 @@ The games differ in how levels are named, and the level list follows the game:
 
 What to expect per game:
 
-- **Mass Effect 1:** most lights are in the design sub-levels, so keep **Design Levels** on to get them. Terrain (`Terrain` actors) is not imported, so the uncharted worlds and five other maps are missing that ground.
+- **Mass Effect 1:** most lights are in the design sub-levels, so keep **Design Levels** on to get them. Terrain imports as one mesh per `Terrain` actor (see **Terrain** below); the layers show their main texture only, without the height and noise blends of their own materials.
 - **Mass Effect 2:** most levels are lit by lights with baked shadows, with few light-maps; **Light-Maps** adds little there.
 - **Mass Effect 3 (Legendary Edition):** imports like the 2012 release, with the remastered textures.
 - The hand-built material graphs were written for Mass Effect 3's master materials. The first two games use other masters, so more of their materials fall back to the generic diffuse / normal / specular graph. Mass Effect 1 and 2 materials without a name of their own come in as `BioMaterialInstanceConstant.NNN`.
@@ -105,6 +105,7 @@ Selecting a persistent level lists its streaming sub-levels under the level list
 | Design Levels (BioD_*) | Include design/gameplay sub-levels (props, characters, set dressing): `BioD_*`, and Mass Effect 1's `_DSG`, `_PLC` and `_CIN` levels. With the checklist, this sets whether those entries start ticked |
 | Static Meshes / Skeletal Meshes / Lights | Toggle each actor type |
 | Mesh Names | On by default. Names static mesh objects after their mesh (`Water_RetinerWall02.003`) instead of their actor (`StaticMeshActor_SMC_1399`). Every static mesh object keeps its actor name in the `me3_actor` custom property, for finding it in the game files |
+| Terrain | On by default. Imports `Terrain` actors (Mass Effect 1's uncharted worlds, Eden Prime, Therum, Noveria's mountains; a few maps in the other two games) as one mesh each, with a material that blends the layers by their weight maps. Terrains above about a million vertices (most of Mass Effect 1's 2049 x 2049 ones) are built from every second vertex; **Full Detail** keeps them all (8 million triangles for one such terrain) |
 | Hide Lights | Off by default. Hides point and spot lights in the viewport: their eye is off in the Outliner, and Alt+H shows them again. Hidden lights don't light Material Preview or Rendered shading, but final renders still use them. Suns stay visible |
 | Ignore Characters | On by default. Leaves out characters (pawns, and cinematic stunt actors with a character rig) along with their heads, hair, headgear and held props. Skeletal props such as doors, bed sheets and vehicles are still imported. Turn it off to get the characters placed in their cutscene positions, with their morph heads |
 | Hidden Actors | Off by default. Also imports actors and meshes hidden when the level starts (mostly props and characters that scripted scenes show, and alternative states of a room). They go into a `<level>_Hidden` collection that is excluded from the view layer; tick it in the Outliner to show them |
@@ -225,7 +226,7 @@ To choose individual sequences instead of importing a whole package:
 ## Limitations
 
 - Only LOD0 is imported for static and skeletal meshes.
-- Collision, kismet/sequence logic, particle systems, landscapes/terrain, decals and post-process volumes are not imported.
+- Collision, kismet/sequence logic, particle systems, decals and post-process volumes are not imported. Terrain is (see **Terrain**), but its baked lighting, its foliage and decorations, and most of its layers' own material graphs are not.
 - Morph targets are not imported as shape keys. Morph heads (`BioMorphFace`) are applied to the head mesh itself, so a face can't be blended back to the base head.
 - The original 2007 and 2010 PC releases of Mass Effect 1 and 2 are not read, only their Legendary Edition versions. Legendary Edition needs Windows, for the game's Oodle DLL.
 - Cutscenes were built and checked against Mass Effect 3. In the first two games they import their cameras and the actors placed in the level, but more of their characters are handed to the cutscene while the game runs, and those are missing.
