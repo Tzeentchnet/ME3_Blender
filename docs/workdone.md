@@ -313,6 +313,23 @@ Left out: the transmission terms of the clothes, krogan and turian masters (a wr
 
 **Checked:** the bake check (`E:\tests\ME3_Blender_20261210_l5c\check_l5_bake.py`) now covers all thirteen families. It samples the transformed textures from the top-down image in the game's UVs, following each texture's address mode, and bakes at 120 pixels, so that texel centres don't fall on texture texel edges. The 99th-percentile error is under 0.01 for all but the two VI families (0.01 for the eye; up to 0.28, mean 0.01, for the holograms, where Closest sampling under the distortion lands on texel edges). Before/after renders of helmets, krogan and turian armour, clothes, breathers, drones, the geth and the VI heads are in the same folder (`cmp_*.png`). The Legendary parser test now checks that the VI eye's flipbook is kept apart and decodes, and the Legendary Blender suite checks for `hmm_hgr` on the first game's armour models; both pass, the Blender suite on 5.2.2 and 5.3.0. The 2012 game's Blender suite (5.2.2) and the 192 unit tests pass.
 
+### Six more of the first game's masters (L5)
+
+The next six by use: 76 instances, which brings the sampled instances that get their shader's graph to 1,123 of 2,047. Two of them are shared with the second game, which the family map now covers too: its `HMN_HAT_MASTER_MAT` compiles to the same shader, and its `Cargo_Container_02_MASTER_MAT` is a smaller variant with the same diffuse and specular.
+
+| Master | What was done |
+| --- | --- |
+| `Crate_SM_Mat` (16, large crates) | The diffuse times `Diffuse_Multiplier` (about 0.07 on every instance), lerped to the red `Diffuse_Color` where the normal map's alpha marks it; specular colour from the diffuse alpha, Phong power 20, and a red light strip from the emissive map. Before, the crates came out grey |
+| `HMN_HAT_MASTER_MAT` (15, caps) | Two tint colours by the stack's blue, shaded by its alpha; specular colour from its green, Phong power from its red. Before, the caps came out black |
+| `CBT_RAD_MASTER_MAT` (14, rachni workers) | Green albedo from the stack's alpha and `RAD_Diff_Vector`, a strong green rim (the armour masters' rim term, cubed rather than to the 9th, in the emission), and the charge glow (`Charge`, 0 on every instance seen) |
+| `Ore_Mat` (13, ore deposits) | The albedo is a reflection: three cube maps along the reflected view, tinted between `ColorBase` and `ColorSecond` by the diffuse map's blue and brightened at grazing angles; a tenth of it glows; specular colour `SpecColor` (up to 30) on the diffuse map's red. Before, the iridium showed its green diffuse; it now comes out gold |
+| `Cargo_Container_02_MASTER_MAT` (10, cargo containers) | The diffuse's green times `PLC_Diffuse_Vector`, lerped to `Diffuse_Color` by its red; specular from its blue at Phong power 20; flickering lights and a faint blue rim in the emission. Before, the generic graph took the damage normal map for the colour, and the containers came out green |
+| `RBT_HDR_MASTER_MAT` (8, geth assault and rocket drones) | Albedo from the stack's alpha and the diffuse and Phong colour vectors, cube map and specular from its green, a blue glow from its blue |
+
+The crates and containers carry the `Damaged` layer that earlier batches left out, and it is on for half of the containers: a darkening and a detail normal from the `Damaged` texture's alpha, at 4 times the UVs and scaled by a speckle map in the first game, at the UVs in the second. Left out: the rachni workers' wrap lighting (a transmission term), and the geth drones' albedo highlight along the dominant light, which a Blender material can't see.
+
+**Checked:** the bake check (`E:\tests\ME3_Blender_20261210_l5d\check_l5_bake.py`) now covers nineteen families: worst 99th-percentile error 0.011 on the six new ones in the first game (including a damaged container), 0.005 on the second game's containers and caps. The view-dependent terms (the ore's reflection, the rims) were checked by render: before/after renders of crates and containers (`BIOA_UNC13_02_DSG`, and in the level), the ore (`ore_render.py`), the rachni worker, the geth drone and the caps are in the same folder (`cmp_*.png`). The Legendary Blender suite passes on Blender 5.2.2 and 5.3.0, the 2012 game's Blender suite (5.2.2) and the 192 unit tests pass; neither suite asserts the six new families, so the bake check is their test.
+
 What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3).
 
 ---
@@ -338,3 +355,4 @@ What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3)
 17. Mass Effect 1 and 2: terrain (L1).
 18. Mass Effect 1: five more masters (L5): armour, hologram cards, elevator consoles, VI holograms and containment cells.
 19. Mass Effect 1: eight more masters (L5): geth, helmets, breathers, clothes, VI eyes, combat drones, krogan and turian armour; scaled UVs fixed.
+20. Mass Effect 1: six more masters (L5): crates, caps, rachni workers, ore, cargo containers and geth drones, with the `Damaged` layer; caps and containers in Mass Effect 2 too.
