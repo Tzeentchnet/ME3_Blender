@@ -267,11 +267,56 @@ def check_terrain() -> None:
     print(f"[PASS] ME1 terrain foliage: {len(fol)} meshes, {sum(o['me3_foliage_count'] for o in fol)} instances on the ground")
 
 
+def check_ambient_poses() -> None:
+    """ME3's ambient characters: a Cerberus facility's ambient package imported with its characters
+    loops each one's idle (arms crossed, omni-tools, crouching; the console worker's generic idle
+    from GesturesConfig); every posed rig leaves its reference pose and repeats exactly over its
+    key range. With Ambient Poses off the rigs keep their reference pose."""
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    props = scene.me3_props
+    props.me3_root = LE_ROOT
+    props.game = "ME3"
+    assert bpy.ops.me3.scan_install() == {"FINISHED"}
+    path = _cooked("ME3", "BioD_CerJcb_350FacilAmbs")
+
+    def _import(ambient: bool):
+        for o in list(bpy.data.objects):
+            bpy.data.objects.remove(o)
+        assert bpy.ops.import_scene.me3_level(
+            filepath=path, import_streaming_levels=False, ignore_characters=False, ambient_poses=ambient,
+            import_materials=False, import_lights=False,
+        ) == {"FINISHED"}
+        return [o for o in scene.objects if o.type == "ARMATURE" and "me3_ambient_pose" in o]
+
+    assert _import(False) == []
+    posed = _import(True)
+    poses = {o["me3_ambient_pose"] for o in posed}
+    assert len(posed) >= 12, len(posed)
+    assert {"HMM_DP_ArmsCross.DP_ArmsCrossedIdle", "HMM_WI_OmniTool.WI_OmniIdle",
+            "HMM_DP_Crouch.DP_CrouchIdle_LookAhead", "HMM_DL_StandingDefault.DL_Idle"} <= poses, poses
+    assert {o["me3_ambient_source"] for o in posed} >= {"start pose", "own default pose"}
+    for o in posed:
+        fcs = [fc for layer in o.animation_data.action.layers for strip in layer.strips
+               for bag in strip.channelbags for fc in bag.fcurves]
+        assert fcs and all(any(m.type == "CYCLES" for m in fc.modifiers) for fc in fcs), o.name
+        lo, hi = fcs[0].range()
+        period = int(round(hi - lo))
+        scene.frame_set(7)
+        first = [pb.matrix.copy() for pb in o.pose.bones]
+        moved = max((pb.head - pb.bone.head_local).length for pb in o.pose.bones)
+        scene.frame_set(7 + period)
+        err = max((a.translation - pb.matrix.translation).length for a, pb in zip(first, o.pose.bones))
+        assert moved > 0.05 and err < 1e-4, (o.name, moved, err)
+    print(f"[PASS] ME3 ambient poses: {len(posed)} characters loop {len(poses)} idles")
+
+
 def run_blender_tests() -> None:
     ext.register()
     for game, case in CASES.items():
         run_game(game, case)
     check_terrain()
+    check_ambient_poses()
     # The original game's kind of error for the 2007 / 2010 releases is clear, not a crash
     game_mod = _sub("me3_io.game")
     try:

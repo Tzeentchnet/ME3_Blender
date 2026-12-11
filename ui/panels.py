@@ -16,6 +16,7 @@ from .operators import (
     TERRAIN_DESC,
     TERRAIN_FULL_DESC,
     IGNORE_CHARACTERS_DESC,
+    AMBIENT_POSES_DESC,
     INCLUDE_HIDDEN_DESC,
     MESH_NAMES_DESC,
     PERSISTENT_KINDS,
@@ -121,6 +122,7 @@ class ME3SceneProperties(bpy.types.PropertyGroup):
     import_foliage: BoolProperty(name="Foliage", description=FOLIAGE_DESC, default=True)
     mesh_names: BoolProperty(name="Mesh Names", description=MESH_NAMES_DESC, default=True)
     ignore_characters: BoolProperty(name="Ignore Characters", description=IGNORE_CHARACTERS_DESC, default=True)
+    ambient_poses: BoolProperty(name="Ambient Poses", description=AMBIENT_POSES_DESC, default=True)
     include_hidden: BoolProperty(name="Hidden Actors", description=INCLUDE_HIDDEN_DESC, default=False)
     cinematic_stages: EnumProperty(
         name="Cinematic Stages", description=CINEMATIC_STAGES_DESC, items=CINEMATIC_STAGES_ITEMS, default="HIDE"
@@ -285,6 +287,9 @@ class VIEW3D_PT_me3_importer(bpy.types.Panel):
             sub = col.row()
             sub.active = props.import_skeletal_meshes or props.import_static_meshes
             sub.prop(props, "ignore_characters")
+            sub = col.row()
+            sub.active = props.import_skeletal_meshes
+            sub.prop(props, "ambient_poses")
             sub = col.row()
             sub.active = props.import_skeletal_meshes or props.import_static_meshes
             sub.prop(props, "include_hidden")

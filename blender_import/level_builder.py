@@ -10,6 +10,7 @@ from typing import Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 import bpy
 
+from ..me3_io.ambient import race_of_mesh
 from ..me3_io.asset_resolver import AssetResolver
 from ..me3_io.diagnostics import IssueLog, note_issue
 from ..me3_io.level import (
@@ -22,6 +23,7 @@ from ..me3_io.level import (
 )
 from ..me3_io.package import ME3Package
 
+from .ambient_builder import AmbientPoser, ensure_poses
 from .coords import UE3_TO_BLENDER_SCALE, ue3_matrix_to_blender
 from .lightmap_builder import LightMapBuilder, exclude_from_light
 from .material_builder import MaterialBuilder
@@ -52,6 +54,10 @@ class LevelImportOptions:
     # Name static mesh objects after their mesh rather than their actor (kept in me3_actor).
     mesh_names: bool = True
     ignore_characters: bool = True  # leave out pawns/stunt actors and their attached parts
+    # Pose each placed skeletal actor as the game does instead of leaving it in its reference
+    # pose: a character's ambient idle (its ambient performance's pose or default pose), else the
+    # sequence its mesh's animation node plays (see me3_io.ambient).
+    ambient_poses: bool = True
     # Cinematic BioStage rigs and what is attached to them: "IMPORT", "HIDE" (into an
     # excluded <level>_Stages collection) or "SKIP" (left out).
     cinematic_stages: str = "HIDE"
@@ -88,6 +94,7 @@ class LevelImportStats:
     skipped_characters: int = 0
     stages_hidden: int = 0
     stages_skipped: int = 0
+    ambient_posed: int = 0  # armatures looping an ambient idle
     missing_packages: List[str] = field(default_factory=list)
     issues: IssueLog = field(default_factory=IssueLog)
 
@@ -252,6 +259,7 @@ def _import_single_level_data(
     lm_builder: Optional[LightMapBuilder] = None,
     links: Optional[LightLinks] = None,
     vertex_data: Optional[VertexDataStore] = None,
+    poser: Optional[AmbientPoser] = None,
 ) -> None:
     hidden_col = _HiddenCollection(target_col, f"{lvl.package_name}_Hidden")
     stage_col = _HiddenCollection(target_col, f"{lvl.package_name}_Stages")
@@ -347,6 +355,8 @@ def _import_single_level_data(
         stage_mode = options.cinematic_stages.upper()
         on_stage = stage_component_uids(lvl.skeletal_instances) if stage_mode in ("HIDE", "SKIP") else set()
         has_attachments = {s.parent_component_uid for s in lvl.skeletal_instances if s.parent_component_uid}
+        # Body armatures of actors that may have an ambient idle, posed once their parts are on
+        to_pose: List[Tuple[bpy.types.Object, SkeletalMeshInstance]] = []
         for s_inst in ordered_skel:
             staged = s_inst.component_uid in on_stage
             if staged and stage_mode == "SKIP":
@@ -374,6 +384,8 @@ def _import_single_level_data(
                     arm_obj.matrix_world = ue3_matrix_to_blender(_offset_ue3_matrix(s_inst.local_to_world, offset))
                     arm_obj["me3_actor"] = s_inst.name
                     arm_obj["me3_package"] = lvl.package_name
+                    if poser is not None and s_inst.actor_uid and not s_inst.stage:
+                        to_pose.append((arm_obj, s_inst))
                 if s_inst.component_uid:
                     comp_armatures[s_inst.component_uid] = arm_obj
                 _apply_material_overrides(mesh_obj, s_inst.material_overrides, mat_builder)
@@ -386,6 +398,14 @@ def _import_single_level_data(
                 continue
             except Exception as ex:
                 note_issue(mesh_builder.resolver, "skeletal mesh", f"{s_inst.mesh_pkg.name}.{s_inst.mesh_export.object_name}", ex)
+        if to_pose:
+            ensure_poses([a for a, _s in to_pose])
+            lvl_pkg = mesh_builder.resolver.get_package(lvl.package_name)
+            for arm_obj, s_inst in to_pose:
+                actor = lvl_pkg.get_export(s_inst.actor_uid) if lvl_pkg is not None else None
+                if actor is None:
+                    continue
+                poser.apply(arm_obj, lvl_pkg, actor, race_of_mesh(s_inst.mesh_export.object_name))
 
     if options.import_lights and lvl.lights:
         light_col = _get_or_create_collection(f"{lvl.package_name}_Lights", target_col)
@@ -535,12 +555,13 @@ def _import_one_level(
     lm_builder: Optional[LightMapBuilder] = None,
     links: Optional[LightLinks] = None,
     vertex_data: Optional[VertexDataStore] = None,
+    poser: Optional[AmbientPoser] = None,
 ) -> None:
     t0 = time.perf_counter()
     before = stats.static_instances
     _import_single_level_data(
         lvl, col, mesh_builder, mat_builder, options, stats, seen_unique_meshes, offset=offset,
-        lm_builder=lm_builder, links=links, vertex_data=vertex_data,
+        lm_builder=lm_builder, links=links, vertex_data=vertex_data, poser=poser,
     )
     stats.sublevels_loaded += 1
     print(
@@ -603,7 +624,7 @@ def import_level_package(
         f"({stats.unique_static_meshes} unique, {stats.lightmapped_instances} light-mapped), "
         f"{stats.skeletal_instances} skeletal, {stats.terrains} terrain(s), {stats.foliage_instances} foliage instances in {stats.foliage_objects} object(s), {stats.lights} lights ({stats.lights_hidden} hidden, {stats.lights_linked} light-linked), "
         f"{stats.volumetrics_hidden} volumetric hidden, "
-        f"{stats.stages_hidden} stages hidden, {stats.stages_skipped} stages skipped, "
+        f"{stats.stages_hidden} stages hidden, {stats.stages_skipped} stages skipped, {stats.ambient_posed} ambient poses, "
         f"{stats.skipped_characters} characters skipped in {time.perf_counter() - t0:.1f}s"
     )
     for tname, kept in stats.foliage_thinned:
@@ -627,6 +648,7 @@ def _import_level_tree(
     vertex_data: Optional[VertexDataStore] = None,
 ) -> None:
     seen_unique_meshes: Set[str] = set()
+    poser = AmbientPoser(resolver) if options.ambient_poses and options.import_skeletal_meshes else None
     character_cache: Dict[str, bool] = {}
 
     def _parse(pkg: ME3Package) -> LevelData:
@@ -661,7 +683,7 @@ def _import_level_tree(
     try:
         _import_one_level(
             root_lvl, root_col, mesh_builder, mat_builder, options, stats, seen_unique_meshes, 1, total,
-            lm_builder=lm_builder, links=links, vertex_data=vertex_data,
+            lm_builder=lm_builder, links=links, vertex_data=vertex_data, poser=poser,
         )
 
         for idx, sref in enumerate(todo, start=2):
@@ -676,10 +698,12 @@ def _import_level_tree(
             sub_lvl = _parse(sub_pkg)
             _import_one_level(
                 sub_lvl, sub_col, mesh_builder, mat_builder, options, stats, seen_unique_meshes, idx, total,
-                offset=sref.offset, lm_builder=lm_builder, links=links, vertex_data=vertex_data,
+                offset=sref.offset, lm_builder=lm_builder, links=links, vertex_data=vertex_data, poser=poser,
             )
     finally:
         if wm is not None:
             wm.progress_end()
 
     stats.unique_static_meshes = len(seen_unique_meshes)
+    if poser is not None:
+        stats.ambient_posed = poser.posed

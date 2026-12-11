@@ -205,6 +205,12 @@ IGNORE_CHARACTERS_DESC = (
     "Skip character actors (pawns and cinematic stunt actors with a character rig) together with "
     "their heads, hair, headgear and held props. Skeletal props such as doors are still imported"
 )
+AMBIENT_POSES_DESC = (
+    "Loop the idle each placed character plays in the game instead of its reference pose: the pose "
+    "of its ambient performance (arms crossed, typing at a console, an omni-tool scan) or its default "
+    "pose. The third game; the idle must be cooked into the map. Also closes shuttle doors and "
+    "settles other skeletal props that have a default pose"
+)
 CINEMATIC_STAGES_DESC = (
     "Cinematic BioStage rigs (the armatures cutscenes play on) and anything attached to them"
 )
@@ -300,6 +306,7 @@ def _import_level(op: bpy.types.Operator, name_or_path: str, resolver: AssetReso
         f"({stats.unique_static_meshes} unique), {stats.skeletal_instances} skel, {stats.lights} lights"
         + (f", {stats.terrains} terrain(s)" if stats.terrains else "")
         + (f", {stats.foliage_instances:,} foliage instances" if stats.foliage_instances else "")
+        + (f", {stats.ambient_posed} ambient poses" if stats.ambient_posed else "")
     )
     if stats.skipped_characters:
         msg += f", {stats.skipped_characters} characters skipped"
@@ -387,6 +394,7 @@ class ME3_OT_import_selected_level(bpy.types.Operator):
             import_skeletal_meshes=props.import_skeletal_meshes,
             import_lights=props.import_lights,
             ignore_characters=props.ignore_characters,
+            ambient_poses=props.ambient_poses,
             include_hidden=props.include_hidden,
             cinematic_stages=props.cinematic_stages,
             import_materials=props.import_materials,
@@ -431,6 +439,7 @@ class IMPORT_SCENE_OT_me3_level(bpy.types.Operator, ImportHelper):
         description=IGNORE_CHARACTERS_DESC,
         default=True,
     )
+    ambient_poses: BoolProperty(name="Ambient Poses", description=AMBIENT_POSES_DESC, default=True)
     include_hidden: BoolProperty(name="Hidden Actors", description=INCLUDE_HIDDEN_DESC, default=False)
     cinematic_stages: EnumProperty(
         name="Cinematic Stages", description=CINEMATIC_STAGES_DESC, items=CINEMATIC_STAGES_ITEMS, default="HIDE"
@@ -453,6 +462,7 @@ class IMPORT_SCENE_OT_me3_level(bpy.types.Operator, ImportHelper):
             import_skeletal_meshes=self.import_skeletal_meshes,
             import_lights=self.import_lights,
             ignore_characters=self.ignore_characters,
+            ambient_poses=self.ambient_poses,
             include_hidden=self.include_hidden,
             cinematic_stages=self.cinematic_stages,
             import_materials=self.import_materials,
