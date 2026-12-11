@@ -40,7 +40,8 @@ class AssetResolver:
         self._pkg_cache: OrderedDict[str, ME3Package] = OrderedDict()
         self._cache_byte_budget = 0  # 0: limit by max_cached_packages (see large_cache)
         # (package, uindex, hint key) -> result; misses are cached per hint set only.
-        self._resolve_cache: Dict[Tuple[str, int, Tuple[str, ...]], Optional[Tuple[ME3Package, ExportEntry]]] = {}
+        # (package, uindex, hints) for resolve_object; ("path", path, class, near, hints) for resolve_path
+        self._resolve_cache: Dict[tuple, Optional[Tuple[ME3Package, ExportEntry]]] = {}
 
         # Packages searched for "virtual" imports (e.g. BioT_* texture packages that only
         # exist as exports cooked into level packages). Set via hint_scope().
@@ -346,6 +347,35 @@ class AssetResolver:
         if result is None:
             result = self._search_packages(self.game.shared_packages, exclude, *search)
 
+        self._resolve_cache[cache_key] = result
+        return result
+
+    def resolve_path(
+        self,
+        full_path: str,
+        class_name: str,
+        near: Optional[ME3Package] = None,
+    ) -> Optional[Tuple[ME3Package, ExportEntry]]:
+        """An object named by its full path (`BioT_LevelMaster.Tex.Rock_Diff`), as an import naming it
+        would resolve: in `near` (the package that refers to it, which may hold a cooked copy), the
+        package named like the path's root, the hint packages, then the game's shared packages."""
+        parts = full_path.split(".")
+        sub_path = ".".join(parts[1:])
+        search = (full_path, sub_path, parts[-1], class_name)
+        if near is not None:
+            for path in (full_path, sub_path):
+                exp = near.find_export_by_path(path) if path else None
+                if exp is not None and exp.class_name == class_name:
+                    return near, exp
+        exclude = near.name.lower() if near is not None else ""
+        cache_key = ("path", full_path.lower(), class_name, exclude, self._scope_hints)
+        if cache_key in self._resolve_cache:
+            return self._resolve_cache[cache_key]
+        result = self._search_packages([parts[0]], exclude, *search)
+        if result is None and self._scope_hints:
+            result = self._find_in_hints(list(self._scope_hints), exclude, *search)
+        if result is None:
+            result = self._search_packages(self.game.shared_packages, exclude, *search)
         self._resolve_cache[cache_key] = result
         return result
 

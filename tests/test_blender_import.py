@@ -25,6 +25,9 @@ ext = importlib.import_module(PKG_NAME)
 
 ME3_ROOT = os.environ.get("ME3_ROOT", "")
 OUT_DIR = os.environ.get("ME3_TEST_OUT") or tempfile.gettempdir()
+# This suite checks the hand-built material graphs; the authored ones (when their archives are
+# installed) are checked by tests/test_blender_legendary.py.
+os.environ["ME3_GRAPH_MATERIALS"] = "off"
 COOKED = os.path.join(ME3_ROOT, "BIOGame", "CookedPCConsole")
 
 

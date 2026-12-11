@@ -31,7 +31,7 @@ from .material_builder import MaterialBuilder
 from .mesh_builder import EmptyMeshError, MeshBuilder
 from .foliage_builder import FoliageBuilder
 from .terrain_builder import build_terrain_mesh, build_terrain_foliage
-from .vertex_data import VertexDataStore
+from .vertex_data import VertexDataStore, ensure_default_vertex_colors
 
 
 @dataclass(slots=True)
@@ -224,6 +224,8 @@ def _apply_material_overrides(
                 obj.material_slots[slot_idx].material = mat
             except Exception as ex:
                 note_issue(mat_builder.resolver, "material override", f"{obj.name} slot {slot_idx}", ex)
+    if obj.type == "MESH":
+        ensure_default_vertex_colors(obj.data, [s.material for s in obj.material_slots])
 
 
 def order_skeletal_instances(instances: Sequence[SkeletalMeshInstance]) -> List[SkeletalMeshInstance]:

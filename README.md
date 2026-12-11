@@ -60,6 +60,23 @@ Point the add-on at your game folder: the Mass Effect 3 folder (the one containi
 
 `…\Mass Effect 3`, `…\Mass Effect 3\BIOGame`, `…\Mass Effect Legendary Edition`, and one game's folder inside it (`…\Game\ME1`) all work as the root.
 
+### Authored material graphs
+
+Cooking strips a material's node graph, so most materials are rebuilt from their parameters (see *Conventions*). [LegendaryExplorer](https://github.com/ME3Tweaks/LegendaryExplorer)'s Beta branch ships the authored graphs of the Legendary Edition's materials, recovered so that they recompile to the game's own shaders. The add-on includes them in its `material_graphs` folder (`LE1.graphs.xz`, `LE2.graphs.xz`, `LE3.graphs.xz`, taken from the Beta branch on 2026-12-11; see *License*), and translates a material's real graph into Blender nodes. The 2012 game uses the third game's graphs, matched by material path.
+
+The `ME3_GRAPH_MATERIALS` environment variable chooses which materials use a graph:
+
+- `auto` (the default): every material with a graph, except masters whose hand-built node graph was translated from the game's shaders and checked against them.
+- `all`: every material with a graph.
+- `off`: no graphs.
+
+To update the graphs from a newer LegendaryExplorer:
+
+1. Download `LE1MaterialGraphArchive.zip`, `LE2MaterialGraphArchive.zip` and `LE3MaterialGraphArchive.zip` from `LegendaryExplorer/LegendaryExplorerCore/Embedded/` on the Beta branch.
+2. Run `pip install brotli`, then `python tools/convert_graph_archives.py <folder with the zips>`.
+
+The script overwrites the files in `material_graphs`. LegendaryExplorer compresses its archives with Brotli, which Blender's Python can't read, so they are repacked once as LZMA. To keep other archives elsewhere, set `ME3_GRAPH_ARCHIVES` to their folder; separate several folders with `;` on Windows. Archives found there take priority over the bundled ones.
+
 ### Games
 
 A Legendary Edition folder holds three games. The **Game** setting under the directory field picks the one the sidebar lists and imports from:
@@ -283,7 +300,7 @@ python tests\test_legendary_parsers.py
 & "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" --command extension build --source-dir . --output-dir dist
 ```
 
-`blender_manifest.toml` excludes `tests/`, `docs/`, `dist/` and dot-files from the package.
+`blender_manifest.toml` excludes `tests/`, `docs/`, `tools/`, `dist/` and dot-files from the package; `material_graphs/` is included.
 
 ## Project layout
 
@@ -293,6 +310,8 @@ python tests\test_legendary_parsers.py
 | `me3_io/` | Blender-independent readers: game profiles (`game.py`), `.pcc` packages, `.sfar` DLC archives, `.tfc` texture caches, UE3 properties, meshes, textures, materials, animations, levels, light-maps |
 | `blender_import/` | Scene construction: coordinate conversion, mesh/armature, material, animation, level and baked-lighting builders |
 | `ui/` | Operators and the Mass Explorer sidebar panel |
+| `tools/` | `convert_graph_archives.py`: repacks LegendaryExplorer's material graph archives (not part of the extension zip) |
+| `material_graphs/` | LegendaryExplorer's material graph archives, repacked (`LE<n>.graphs.xz`; see *License*) |
 | `tests/` | `unit/`: game-free pytest suite. Parser and Blender integration scripts (need a game install) |
 | `docs/` | File-format notes and importer architecture |
 
@@ -302,4 +321,6 @@ More detail: [docs/README.md](docs/README.md) · [File formats](docs/file-format
 
 GPL-3.0-or-later (see `blender_manifest.toml`).
 
-Mass Effect is a trademark of Electronic Arts Inc. This project is not affiliated with or endorsed by EA or BioWare, and it doesn't include any game assets. You need your own legally obtained copy of the game.
+**Material graphs.** The files in `material_graphs/` are repacked from LegendaryExplorer's material graph archives (`LegendaryExplorerCore/Embedded/LE{1,2,3}MaterialGraphArchive.zip`), by [ME3Tweaks](https://github.com/ME3Tweaks) and the [LegendaryExplorer contributors](https://github.com/ME3Tweaks/LegendaryExplorer/graphs/contributors), distributed under the GNU General Public License v3.0. The reader in `me3_io/material_graph.py` is a port of LegendaryExplorer's `MaterialGraphArchive`, `MaterialGraphColumns`, `MaterialGraphPayload` and `MaterialGraphPropertyCodec` (`LegendaryExplorerCore/Shaders/`), under the same licence. Thanks to the LegendaryExplorer team for recovering the authored graphs.
+
+Mass Effect is a trademark of Electronic Arts Inc. This project is not affiliated with or endorsed by EA or BioWare. It contains no game assets (meshes, textures, sounds or animations); the only game-derived data is the material node graphs described above, as LegendaryExplorer publishes them. You need your own legally obtained copy of the game.

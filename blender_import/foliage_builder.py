@@ -20,6 +20,7 @@ from ..me3_io.foliage import FoliageInstances, axes_to_blender
 from .coords import ue3_positions_to_blender
 from .material_builder import MaterialBuilder
 from .mesh_builder import MeshBuilder
+from .vertex_data import ensure_default_vertex_colors
 
 GROUP_NAME = "ME3 Foliage"
 GROUP_VERSION = 1
@@ -135,6 +136,7 @@ class FoliageBuilder:
                         mesh.materials[i] = mat
                     else:
                         mesh.materials.append(mat)
+                ensure_default_vertex_colors(mesh)
             except Exception as ex:
                 note_issue(self.mesh_builder.resolver, "foliage material", f"{mexp.object_name}", ex)
         obj = bpy.data.objects.new(mesh.name, mesh)

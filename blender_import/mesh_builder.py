@@ -29,6 +29,7 @@ from .coords import (
 from .lightmap_builder import LIGHTMAP_UV_PROP
 from .material_builder import MaterialBuilder
 from .reuse import DatablockIndex
+from .vertex_data import ensure_default_vertex_colors
 
 
 def _compute_bone_tail_and_roll(
@@ -204,6 +205,8 @@ class MeshBuilder:
             col_attr = mesh.color_attributes.new(name="Color", type="FLOAT_COLOR", domain="CORNER")
             loop_cols = colors[idx_bl]
             col_attr.data.foreach_set("color", loop_cols.ravel())
+        else:
+            ensure_default_vertex_colors(mesh)
 
         mesh.validate(verbose=False)
         mesh.update()

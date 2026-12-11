@@ -58,6 +58,16 @@ class MaterialData:
     material_inputs: List[str] = field(default_factory=list)
     # Channels an input reads from its (stripped) source, e.g. {"OpacityMask": "R"}.
     input_channels: Dict[str, str] = field(default_factory=dict)
+    # The root Material's full object path (`BioT_LevelMaster.Materials.Opaque_MM`), its package, and
+    # the lower-case names of the parameter expressions its cooked copy keeps: the key and the check
+    # for its authored graph (me3_io.material_graph).
+    root_path: str = ""
+    root_pkg: Optional[ME3Package] = None
+    root_params: Set[str] = field(default_factory=set)
+    # Texture parameter values set along the instance chain (and by run-time overrides), of any
+    # texture class (Texture2D, TextureCube, TextureFlipBook, ...), by parameter name; the first set
+    # wins. all_textures keeps the Texture2D ones only, mixed with the slot heuristics' entries.
+    texture_params: Dict[str, TextureRef] = field(default_factory=dict)
 
 
 _SELECTOR_VEC_KEYWORDS = ("chooser", "mixer", "picker")
@@ -655,6 +665,9 @@ def _gather_material_recursive(
             pname = str(tp.get("ParameterName", ""))
             if declared is not None and pname.lower() not in declared:
                 continue
+            any_res = _resolve_ref(pkg, tp.get("ParameterValue", 0), resolver)
+            if any_res is not None and any_res[1].class_name.startswith("Texture"):
+                mat.texture_params.setdefault(pname, TextureRef(param_name=pname, pkg=any_res[0], export=any_res[1]))
             t_res = _resolve_tex2d(pkg, tp.get("ParameterValue", 0), resolver)
             if t_res is None:
                 continue
@@ -708,6 +721,8 @@ def _gather_material_recursive(
     elif exp.class_name in ("Material", "DecalMaterial"):
         if not mat.root_material:
             mat.root_material = exp.object_name
+            mat.root_path = pkg.get_full_object_path(exp.uindex)
+            mat.root_pkg = pkg
             # Cooking zeroes Expression on connected inputs; unconnected ones lack the key.
             for name in _MATERIAL_INPUTS:
                 inp = props.get(name)
@@ -758,6 +773,10 @@ def _gather_material_recursive(
             except Exception as ex:
                 note_issue(resolver, "material expression", f"{pkg.name}.{eexp.object_name}", ex)
                 continue
+            if "Parameter" in eexp.class_name and pkg is mat.root_pkg:
+                pname = str(eprops.get("ParameterName", ""))
+                if pname and pname != "None":
+                    mat.root_params.add(pname.lower())
 
             if eexp.class_name == "MaterialExpressionScalarParameter":
                 pname = str(eprops.get("ParameterName", ""))
@@ -831,6 +850,7 @@ def _apply_parameter_overrides(mat: MaterialData, overrides, declared: Optional[
             continue
         ref = TextureRef(param_name=pname, pkg=tpkg, export=texp)
         mat.all_textures.setdefault(pname, ref)
+        mat.texture_params.setdefault(pname, ref)
         _append_referenced_texture(mat, ref)
         _assign_slot(mat, _classify_texture_slot(pname, texp.object_name), ref)
     for pname, val in overrides.vectors.items():

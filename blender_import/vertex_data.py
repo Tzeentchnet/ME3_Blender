@@ -120,6 +120,24 @@ class VertexDataStore:
             chunks.clear()
 
 
+def ensure_default_vertex_colors(mesh: Optional[bpy.types.Mesh], materials=None) -> bool:
+    """Give `mesh` an all-white "Color" attribute when it has none and one of its materials reads it.
+
+    A mesh the game draws without a colour stream reads white (the engine's null colour buffer),
+    but Blender's Color Attribute node reads black for a missing layer. Materials that read the
+    layer are marked `me3_uses_vertex_color`. `materials` defaults to the mesh's own; pass the
+    object's when its slots are linked to the object. Returns whether a layer was added.
+    """
+    if mesh is None or mesh.color_attributes.get("Color") is not None:
+        return False
+    mats = mesh.materials if materials is None else materials
+    if not any(m is not None and m.get("me3_uses_vertex_color") for m in mats):
+        return False
+    col = mesh.color_attributes.new(name="Color", type="BYTE_COLOR", domain="POINT")
+    col.data.foreach_set("color", np.ones(len(mesh.vertices) * 4, dtype=np.float32))
+    return True
+
+
 def instance_vertex_colors(obj: bpy.types.Object, attr: str) -> Optional[np.ndarray]:
     """The (N, 4) colours `obj` gets as `attr` from its vertex-data modifier, or None (for tests and tools)."""
     mod = obj.modifiers.get(f"{MODIFIER_PREFIX}{attr}")

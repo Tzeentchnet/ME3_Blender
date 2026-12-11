@@ -13,7 +13,7 @@ blender_version_min = "5.0.0"
 license = ["SPDX:GPL-3.0-or-later"]
 
 [permissions]
-files = "Read Mass Effect packages, DLC archives, texture caches and Oodle DLL"
+files = "Read Mass Effect packages, DLC, texture caches and the Oodle DLL"
 
 [build]
 paths_exclude_pattern = [
@@ -22,4 +22,5 @@ paths_exclude_pattern = [
   "/dist/",
   "/tests/",
   "/docs/",
+  "/tools/",
 ]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 from typing import Dict, Optional, Tuple
 
 import bpy
@@ -34,11 +35,13 @@ from ..me3_io.material import (
     vector_switched_off as _vector_switched_off,
     volumetric_kind,
 )
+from ..me3_io.material_graph import MaterialGraph, archive_installed, find_graph
 from ..me3_io.package import ExportEntry, ME3Package
 from ..me3_io.terrain import WEIGHT_CHANNELS, TerrainData, layer_colour_texture, triplanar_params
 from ..me3_io.properties import parse_export_properties
 from ..me3_io.texture import CUBE_FACE_PROPS, cube_to_equirect, is_normal_map_format, name_suggests_normal_map, parse_texture2d, rgba_to_dds
 
+from .material_graph_builder import GraphTranslator
 from .reuse import DatablockIndex
 
 
@@ -114,7 +117,15 @@ _ALPHA_FORMATS = ("PF_DXT5", "PF_DXT3", "PF_A8R8G8B8")
 _ADDRESS_EXTENSION = {"TA_Wrap": "REPEAT", "TA_Clamp": "EXTEND", "TA_Mirror": "MIRROR"}
 # Bump when material graphs change: it is part of the reuse key of materials and meshes, so
 # a new import into an older .blend builds the new graphs instead of reusing the old ones.
-MATERIAL_GRAPH_VERSION = 19
+MATERIAL_GRAPH_VERSION = 21
+
+
+def graph_mode() -> str:
+    """How materials use the authored graphs (me3_io.material_graph): "auto" (the default) translates
+    every master in the archives except those whose builders were translated from their compiled
+    shaders; "all" translates those too; "off" uses only the hand-built graphs. Env ME3_GRAPH_MATERIALS."""
+    mode = os.environ.get("ME3_GRAPH_MATERIALS", "auto").strip().lower()
+    return mode if mode in ("auto", "all", "off") else "auto"
 
 # Parameters a cutscene may key (emissive colours, tints, a glow's colour and opacity) are
 # built as Value / RGB nodes named PARAM_NODE_PREFIX + the parameter's name, holding the
@@ -479,12 +490,62 @@ class MaterialBuilder:
         # Datablocks from earlier imports into this file (see reuse.py).
         self._existing_images = DatablockIndex("images")
         self._existing_mats = DatablockIndex("materials")
+        self._graph_tag_cache: Optional[str] = None
 
     @property
     def build_tag(self) -> str:
         """The settings that change what this builder makes, for reuse keys."""
         tex = f"tex{self.max_texture_size}" if self.import_textures else "notex"
-        return f"{tex}|g{MATERIAL_GRAPH_VERSION}"
+        return f"{tex}|g{MATERIAL_GRAPH_VERSION}|{self._graph_tag}"
+
+    @property
+    def _graph_tag(self) -> str:
+        """Which games' authored graphs this builder translates (and how), for reuse keys."""
+        if self._graph_tag_cache is None:
+            mode = graph_mode()
+            games = "".join(g[-1] for g in ("LE1", "LE2", "LE3") if mode != "off" and archive_installed(g))
+            self._graph_tag_cache = f"graphs-{mode}-{games}" if games else "graphs-none"
+        return self._graph_tag_cache
+
+    def _graph_for(self, pkg: ME3Package, mdata: MaterialData) -> Optional[MaterialGraph]:
+        """The authored graph to translate for this material, or None to use the hand-built graphs.
+
+        In "auto" mode (the default) the masters translated by hand from their compiled shaders keep
+        their builders; "all" translates every master the archive has, "off" none. The graph must
+        declare every parameter the cooked master keeps: a master changed after the archive's
+        source (or, for the 2012 game, between it and the Legendary Edition) doesn't take it."""
+        mode = graph_mode()
+        if mode == "off" or not mdata.root_path:
+            return None
+        if mode == "auto" and self._shader_verified(pkg, mdata):
+            return None
+        try:
+            graph = find_graph(pkg.game.key, mdata.root_path)
+        except Exception as ex:
+            note_issue(self.resolver, "material graph archive", mdata.root_path, ex)
+            return None
+        if graph is None:
+            return None
+        missing = mdata.root_params - graph.parameter_names()
+        if missing:
+            note_issue(self.resolver, "material graph", mdata.root_path,
+                       ValueError(f"cooked master has parameters the graph lacks: {sorted(missing)[:6]}"))
+            return None
+        return graph
+
+    @staticmethod
+    def _shader_verified(pkg: ME3Package, mdata: MaterialData) -> bool:
+        """Masters whose builders were translated from (and bake-checked against) their compiled shaders."""
+        root = mdata.root_material.lower()
+        # The third game's level masters. The second game's Opaque_MM is another graph (sparkle,
+        # a Fresnel-blended cube term), so it takes the translated graph.
+        if root in ("opaque_mm", "apl__master__mat", "apl__interactive__mat") and pkg.game.key in ("LE3", "ME3"):
+            return True
+        if root in _FIRST_GAME_MASTERS and pkg.game.key in _MASTER_GAMES.get(_FIRST_GAME_MASTERS[root], ("LE1",)):
+            return True
+        if tint_master_kind(mdata) is not None or is_cheap_water(mdata) or is_smoke_card(mdata):
+            return True
+        return character_family(mdata) in ("hair", "face", "scalp")
 
     def get_or_create_image(self, tex_ref: TextureRef, force_non_color: bool = False) -> Optional[bpy.types.Image]:
         if not self.import_textures:
@@ -2622,7 +2683,7 @@ class MaterialBuilder:
         + T.r SkinTone, lerped towards min(2.5 D.b, 1) Diff_02_Colour by T.a Diffuse02_Scalar,
         Addn_Colour by a, and min(4 D.b, 1) Tatt_Colour by min(w, 1). Specular colour
         lerp(lerp(D.a Spec_Colour, Addn_Spec_Colour, a), Tatt_Spec_Colour, w); Phong power
-        lerp(Spwr_Bone_Scalar, Spwr_Skin_Scalar, T.r), times 100 but in the second game. Clipped where
+        lerp(Spwr_Bone_Scalar, Spwr_Skin_Scalar, T.r) times 100 (all three games). Clipped where
         1 - T.g (1 - Mask) is under the clip value. Left out: the wrap lighting and the
         transmission term (Tmis_Multiplier D.g).
         """
@@ -2686,8 +2747,7 @@ class MaterialBuilder:
         skin_p = self._tnt_scalar(nodes, mdata, "TUR_HED_Spwr_Skin_Scalar", 0.15, (x + 520, ys - 400))
         power = _math(nodes, links, "ADD", bone_p, _math(nodes, links, "MULTIPLY", t[0], _math(nodes, links, "SUBTRACT", skin_p, bone_p, (x + 700, ys - 400)),
                                                          (x + 880, ys - 400)), (x + 1060, ys - 500))
-        if self._game != 2:
-            power = _math(nodes, links, "MULTIPLY", power, 100.0, (x + 1060, ys - 400))
+        power = _math(nodes, links, "MULTIPLY", power, 100.0, (x + 1060, ys - 400))
         self._phong_spec(bsdf, nodes, links, spec, power, (x + 1240, ys - 400))
         self._addn_normal(nodes, links, mdata, "TUR_HED_Norm", "TUR_HED_Addn", m, bsdf, (x, -1500))
         links.new(base, bsdf.inputs["Base Color"])
@@ -3967,6 +4027,26 @@ class MaterialBuilder:
             mat["me3_master"] = mdata.root_material
         if mdata.unlit:
             mat["me3_unlit"] = True  # MLM_Unlit: no light reaches it, baked or not
+
+        graph = self._graph_for(pkg, mdata)
+        if graph is not None:
+            try:
+                GraphTranslator(self, mat, mdata, graph, nodes, links, bsdf, out_node, pkg.game.key).build()
+                mat["me3_material_family"] = "graph"
+                mat["me3_graph"] = graph.full_path
+                self._mat_cache[key] = mat
+                return mat
+            except Exception as ex:
+                note_issue(self.resolver, "material graph", f"{pkg.name}.{exp.object_name}", ex)
+                nodes.clear()  # start over with the hand-built graphs
+                out_node = nodes.new("ShaderNodeOutputMaterial")
+                out_node.location = (440, 0)
+                bsdf = nodes.new("ShaderNodeBsdfPrincipled")
+                bsdf.location = (100, 0)
+                links.new(bsdf.outputs["BSDF"], out_node.inputs["Surface"])
+                for prop in ("me3_graph_unsupported", "me3_graph_light_terms", "me3_uses_vertex_color"):
+                    if prop in mat:
+                        del mat[prop]
 
         root = mdata.root_material.lower()
         vol_kind = volumetric_kind(mdata)

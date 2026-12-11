@@ -23,6 +23,9 @@ if PARENT not in sys.path:
 ext = importlib.import_module(PKG_NAME)
 
 LE_ROOT = os.environ.get("LE_ROOT", "")
+# The sections below check the hand-built material graphs; check_material_graphs turns the
+# authored graphs on for itself (they apply only when their archives are installed).
+os.environ["ME3_GRAPH_MATERIALS"] = "off"
 OUT_DIR = os.environ.get("ME3_TEST_OUT") or tempfile.gettempdir()
 
 # Per game: a persistent level, text that picks a few of its sub-levels, a character package and
@@ -343,6 +346,62 @@ def check_me2_vignettes() -> None:
     print(f"[PASS] ME2 ambient poses: {len(tree)} lite pawns, {len(posed) - len(tree)} others ({len(vig)} vignette idles)")
 
 
+def check_material_graphs() -> None:
+    """Authored material graphs (LegendaryExplorer's archives, see the README): the white vertex
+    colour a mesh without colours reads, then, when the archives are installed, which materials
+    `auto` translates: those with no shader-checked builder (the third game's volumetric glow, the
+    second game's Opaque_MM), not the checked ones (the third game's Opaque_MM). The parameters a
+    graph reads are `ME3 Param` nodes, as in the hand-built graphs."""
+    vd = _sub("blender_import.vertex_data")
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    me = bpy.data.meshes.new("vcol_test")
+    me.from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2)])
+    me.materials.append(bpy.data.materials.new("plain"))
+    assert not vd.ensure_default_vertex_colors(me) and "Color" not in me.color_attributes
+    vmat = bpy.data.materials.new("reads_vertex_colour")
+    vmat["me3_uses_vertex_color"] = True
+    me.materials.append(vmat)
+    assert vd.ensure_default_vertex_colors(me) and not vd.ensure_default_vertex_colors(me)
+    assert all(tuple(c.color) == (1.0, 1.0, 1.0, 1.0) for c in me.color_attributes["Color"].data)
+    print("[PASS] Meshes without vertex colours read white where a material reads them")
+
+    mg = _sub("me3_io.material_graph")
+    mg.reset_archives()
+    if not (mg.archive_installed("LE2") and mg.archive_installed("LE3")):
+        print("[SKIP] Material graphs: no LE2/LE3 graph archives installed (see the README)")
+        return
+    resolver_mod = _sub("me3_io.asset_resolver")
+    mb = _sub("blender_import.material_builder")
+    builders = {}
+
+    def build(key: str, package: str, name: str):
+        if key not in builders:
+            builders[key] = mb.MaterialBuilder(resolver_mod.AssetResolver(LE_ROOT, game=key), max_texture_size=256)
+        pkg = builders[key].resolver.get_package(package)
+        exp = next(e for e in pkg.exports if e.object_name == name and "MaterialInstance" in e.class_name)
+        return builders[key].get_or_create_material(pkg, exp)
+
+    saved = os.environ.get("ME3_GRAPH_MATERIALS")
+    os.environ["ME3_GRAPH_MATERIALS"] = "auto"
+    try:
+        vol = build("LE3", "BioA_Nor_100Cabin", "VolumeLightOrange")
+        assert vol.get("me3_material_family") == "graph", vol.get("me3_material_family")
+        assert vol["me3_graph"] == "BioT_Volumetric.LAG_MM_FalloffSphere_1Sided"
+        assert vol.surface_render_method == "BLENDED"
+        dist = vol.node_tree.nodes.get(mb.param_node_name("Distance"))
+        assert dist is not None and abs(dist.outputs[0].default_value - 0.5) < 1e-6
+        le3_wall = build("LE3", "BioA_Nor_100Cabin", "Rubber_Wall01")
+        assert le3_wall.get("me3_material_family") != "graph", "the third game's Opaque_MM keeps its shader-checked builder"
+        le2_wall = build("LE2", "BioD_Nor_250Henchmen", "Wall01")
+        assert le2_wall.get("me3_material_family") == "graph" and le2_wall["me3_graph"] == "BioT_LevelMaster.Materials.Opaque_MM"
+    finally:
+        if saved is None:
+            os.environ.pop("ME3_GRAPH_MATERIALS", None)
+        else:
+            os.environ["ME3_GRAPH_MATERIALS"] = saved
+    print("[PASS] Material graphs: the volumetric glow and the second game's Opaque_MM translated, the third game's Opaque_MM hand-built")
+
+
 def run_blender_tests() -> None:
     ext.register()
     for game, case in CASES.items():
@@ -350,6 +409,7 @@ def run_blender_tests() -> None:
     check_terrain()
     check_ambient_poses()
     check_me2_vignettes()
+    check_material_graphs()
     # The original game's kind of error for the 2007 / 2010 releases is clear, not a crash
     game_mod = _sub("me3_io.game")
     try:
