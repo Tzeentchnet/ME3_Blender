@@ -690,6 +690,19 @@ def run_placed_actor_tests() -> None:
     assert runtime == {"Shuttle1", "Shuttle2", "Husk1", "Husk2", "Husk3", "soldier5", "soldier6"}, fx.runtime
     print(f"[PASS] Normandy and Anderson (reference pose, 88 units below his actor) on their Move keys; {len(runtime)} runtime-spawned actors reported")
 
+    # 19b. His gesture tracks then play on him (gesture_builder): the starting pose held, the keyed
+    #      gestures over it. The ship has none; the soldiers' and husks' tracks have no actor here.
+    gb = _sub("blender_import.gesture_builder")
+    played = gb.build_cutscene_gestures(pkg, cs, resolver, actors.armatures, finder=builder.ActorFinder(pkg, resolver), scene=scene)
+    assert anderson.get("me3_starting_pose") and not anderson.get("me3_reference_pose"), dict(anderson)
+    tracks = [t.name for t in anderson.animation_data.nla_tracks]
+    assert tracks[0] == "Starting pose" and "Gestures" in tracks and anderson["me3_gestures"] >= 5, (tracks, anderson.get("me3_gestures"))
+    assert not ship.animation_data or not ship.animation_data.nla_tracks
+    assert played.posed == 1 and played.gestures.actors == 1 and any(u.startswith("Soldier1") for u in played.unbuilt), played
+    on_keys(anderson, cs.group("Anderson").keyed_move_track, (0, last), "Anderson", below=88.0)  # still on his keys
+    print(f"[PASS] Anderson's gesture tracks: {anderson['me3_starting_pose']} with {anderson['me3_gestures']} gestures; "
+          f"{len(played.unbuilt)} tracks of runtime-spawned actors reported")
+
     # 20. Emitters the cutscene finds by tag in another package of the map (BioD_ProEar_400), and
     #     the Normandy's engine flames and flares, attached to a bone of the ship: they keep the
     #     place the level saved relative to it wherever the ship flies.

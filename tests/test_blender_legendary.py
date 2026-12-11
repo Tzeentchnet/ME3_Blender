@@ -564,6 +564,42 @@ def check_conversations() -> None:
     print(f"[PASS] ME1 conversation line {col.name}: stage camera {cams[0].name}")
 
 
+def check_cutscene_gestures() -> None:
+    """A cutscene outside conversations plays its gesture tracks: in the Wards bar (Drinking), the
+    salarian, the two patrons and the player's stand-in hold their starting poses (the player
+    seated on the floor, injured) and play their keyed gestures over them."""
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    props = bpy.context.scene.me3_props
+    props.me3_root = LE_ROOT
+    props.game = "ME3"
+    assert bpy.ops.me3.scan_install() == {"FINISHED"}
+    assert bpy.ops.import_scene.me3_cutscene(
+        filepath=_cooked("ME3", "BioD_CitHub_WardsFlux"), cutscene="Drinking.InterpData_1", import_materials=False,
+    ) == {"FINISHED"}
+    arms = {o["me3_group"]: o for o in bpy.data.objects if o.type == "ARMATURE" and "me3_group" in o}
+    assert sorted(arms) == ["Girl", "Guy", "Player", "Salarian"], sorted(arms)
+    assert arms["Player"].get("me3_stand_in") and arms["Player"]["me3_starting_pose"] == "HMM_DP_SitFloorInjured.DP_SitBehindCoverInjured_Idle"
+    for name, arm in arms.items():
+        tracks = [t.name for t in arm.animation_data.nla_tracks]
+        assert arm.get("me3_starting_pose") and not arm.get("me3_reference_pose"), (name, dict(arm))
+        assert tracks[0] == "Starting pose" and "Gestures" in tracks and arm.get("me3_gestures"), (name, tracks)
+    total = sum(a["me3_gestures"] for a in arms.values())
+    assert total >= 10, total
+    # The bare import leaves gesture-only characters in their reference pose
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    props = bpy.context.scene.me3_props
+    props.me3_root = LE_ROOT
+    props.game = "ME3"
+    assert bpy.ops.me3.scan_install() == {"FINISHED"}
+    assert bpy.ops.import_scene.me3_cutscene(
+        filepath=_cooked("ME3", "BioD_CitHub_WardsFlux"), cutscene="Drinking.InterpData_1", import_materials=False,
+        starting_poses=False, gestures=False,
+    ) == {"FINISHED"}
+    bare = [o for o in bpy.data.objects if o.type == "ARMATURE" and "me3_group" in o]
+    assert not bare or all(not o.get("me3_gestures") and not o.get("me3_starting_pose") for o in bare), [o.name for o in bare]
+    print(f"[PASS] ME3 cutscene Drinking.InterpData_1: {len(arms)} characters in their starting poses with {total} gestures")
+
+
 def run_blender_tests() -> None:
     ext.register()
     for game, case in CASES.items():
@@ -574,6 +610,7 @@ def run_blender_tests() -> None:
     check_material_graphs()
     check_stage_cameras()
     check_conversations()
+    check_cutscene_gestures()
     # The original game's kind of error for the 2007 / 2010 releases is clear, not a crash
     game_mod = _sub("me3_io.game")
     try:

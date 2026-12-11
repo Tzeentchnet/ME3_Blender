@@ -656,6 +656,26 @@ class Cutscene:
             and (g.keyed_move_track is not None or g.visibility_track is not None or g.toggle_track is not None)
         ]
 
+    def gesture_groups(self) -> List[InterpGroup]:
+        """Groups whose own actor plays a gesture track (keyed gestures or a starting pose) that
+        neither actor_groups nor placed_groups lists: characters that gesture where the level put
+        them, and the player when a keyed Move track places it. A gesture track plays on the
+        group's own actor when its m_nmFindActor is empty or names the group or its Tag."""
+        rigs = self.camera_rigs()
+        skip = {id(r.camera_group) for r in rigs} | {id(r.anim_group) for r in rigs if r.anim_group is not None}
+        skip |= {id(g) for g in self.placed_groups()}
+        out = []
+        for g in self.groups:
+            if id(g) in skip or g.is_director or g.anim_track is not None:
+                continue
+            player = g.binding.player or g.find_actor.lower() == "player"
+            if player and g.keyed_move_track is None:
+                continue  # stands wherever the player is
+            own = {"", g.name.lower(), g.tag.lower()} | ({"player"} if player else set())
+            if any(not t.disabled and (t.gesture_keys or t.pose_anim) and t.find_actor.lower() in own for t in g.tracks):
+                out.append(g)
+        return out
+
     def keyed_groups(self) -> List[InterpGroup]:
         """Groups that key a material parameter or a light's brightness or colour, or switch an
         actor that may be a light (a Toggle track). Cameras, booms and the director are left out."""
@@ -1146,7 +1166,7 @@ def parse_cutscene(pkg: ME3Package, interp_data: Union[int, ExportEntry], _links
         if grp.name.lower() in var_links:
             grp.binding = _variable_binding(pkg, var_links[grp.name.lower()], set_sources)
         for tr in grp.tracks:
-            if not tr.pose_anim:
+            if not (tr.pose_anim or tr.gesture_keys):
                 continue
             if tr.find_by_pin and tr.find_actor:
                 tr.binding = _variable_binding(pkg, var_links.get(tr.find_actor.lower(), []), set_sources)

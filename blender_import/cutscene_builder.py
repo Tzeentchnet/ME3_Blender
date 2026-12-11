@@ -1028,6 +1028,7 @@ def build_cutscene_actors(
     player_faces: Optional[Dict[str, MorphFace]] = None,
     groups: Optional[Sequence[Tuple[InterpGroup, bool]]] = None,
     placed_by_feet: bool = False,
+    gesturing: bool = False,
 ) -> CutsceneActorStats:
     """Build the skeletal actors `cs` drives and play their Matinee keys.
 
@@ -1044,6 +1045,11 @@ def build_cutscene_actors(
     which stand in their reference pose. A Visibility track keys the visibility of the actor's
     objects. With `hide_level_copies`, objects a level import already made for the same actors
     are hidden. Static meshes and emitters are build_cutscene_effects' job.
+
+    With `gesturing`, the characters whose own gesture tracks are all the cutscene gives them
+    (Cutscene.gesture_groups) are built too: where the level puts them, or the player where its
+    Move track does. Their gestures are gesture_builder's job; until it plays them they stand in
+    their reference pose.
 
     `groups` ((group, animated) pairs) builds those groups instead of the cutscene's: a
     conversation's performers, the player among them, standing on the stage's marks; with
@@ -1069,6 +1075,8 @@ def build_cutscene_actors(
         groups = [(g, True) for g in cs.actor_groups()]
         if placed:
             groups += [(g, False) for g in cs.placed_groups()]
+        if gesturing:
+            groups += [(g, False) for g in cs.gesture_groups()]
     for group, animated in groups:
         name = _display_name(group)
         comp_local = None

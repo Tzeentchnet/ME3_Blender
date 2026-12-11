@@ -762,3 +762,30 @@ def test_dof_at():
              DofKey(1.0, True, 100.0, 100.0, 0.0, 0.0, 2.0, blend=1.0)]
     assert dof_at(chain, 1.0).far_blur == pytest.approx(0.5)
     assert dof_at(chain, 1.5).far_blur == pytest.approx(0.25)
+
+
+def test_gesture_groups():
+    from me3_io.matinee import Cutscene, GestureKey, GroupBinding, InterpGroup
+
+    def gesture(uid, find="", pose=""):
+        return InterpTrack(uindex=uid, class_name="BioEvtSysTrackGesture", find_actor=find, pose_anim=pose,
+                           gesture_keys=[] if pose else [GestureKey(0.0, "HMM_DL_HandChop", "DL_HandChop")])
+
+    move = InterpTrack(uindex=90, class_name="InterpTrackMove",
+                       pos_curve=InterpCurve([CurvePoint(0.0, (0.0,) * 3, (0.0,) * 3, (0.0,) * 3)]))
+    groups = [
+        InterpGroup(1, "Guard", "InterpGroup", [gesture(11)], binding=GroupBinding(actors=[5])),  # in place
+        InterpGroup(2, "Liara", "InterpGroup", [gesture(12, "hench_liara", "WI_Idle")], find_actor="hench_liara"),
+        InterpGroup(3, "Player", "InterpGroup", [gesture(13, "Player"), move], binding=GroupBinding(player=True)),
+        InterpGroup(4, "PlayerStill", "InterpGroup", [gesture(14)], binding=GroupBinding(player=True)),
+        InterpGroup(5, "Walker", "InterpGroup", [gesture(15), move], binding=GroupBinding(actors=[6])),
+        InterpGroup(6, "Puppet", "InterpGroup", [gesture(16, "someone_else")], binding=GroupBinding(actors=[7])),
+    ]
+    off = gesture(17)
+    off.disabled = True
+    groups.append(InterpGroup(7, "Off", "InterpGroup", [off], binding=GroupBinding(actors=[8])))
+    cs = Cutscene("cs", 1, 0, 5.0, groups=groups)
+    # Walker is a placed group already; the still player stands wherever it is; Puppet's track
+    # plays on another actor; Off's track is disabled
+    assert [g.name for g in cs.placed_groups()] == ["Walker"]
+    assert [g.name for g in cs.gesture_groups()] == ["Guard", "Liara", "Player"]

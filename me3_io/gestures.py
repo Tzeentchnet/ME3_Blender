@@ -16,7 +16,7 @@ reading of them is checked against the data, not against the game:
   blends in over the transition blend time (else the start blend). Gestures keep playing over it.
 * Keys that neither gesture nor change the pose are left out.
 
-gesture_clips lays a track's keys out as Clips; blender_import.conversation_builder plays them on
+gesture_clips lays a track's keys out as Clips; blender_import.gesture_builder plays them on
 NLA tracks over the starting pose. Sequence lengths come from a callback, so this module doesn't
 decode animation.
 """

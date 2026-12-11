@@ -26,6 +26,7 @@ from ..blender_import.conversation_builder import (
     import_conversation_line,
     import_conversation_path,
 )
+from ..blender_import.gesture_builder import build_cutscene_gestures
 from ..blender_import.level_builder import LevelImportOptions, exclude_from_view_layer, import_level_package
 from ..blender_import.material_builder import MaterialBuilder
 from ..blender_import.mesh_builder import EmptyMeshError, MeshBuilder
@@ -802,6 +803,19 @@ def _save_faces(op, resolver, mesh_builder):
     return faces
 
 
+def _posed_by_gestures(actors, how: str):
+    """The characters actors.posed lists (not animated) that the gesture tracks left in their
+    reference pose (how "none"), or that gesture over it, having no starting pose ("over")."""
+    out = []
+    for g in actors.posed:
+        arm = actors.armatures.get(g)
+        start = arm is not None and bool(arm.get("me3_starting_pose"))
+        gest = arm is not None and bool(arm.get("me3_gestures"))
+        if (how == "none" and not (start or gest)) or (how == "over" and gest and not start):
+            out.append(g)
+    return out
+
+
 def _cinematic_message(name, stats, actors, effects, lights, keyed) -> str:
     """The one-line report of a cinematic import; the details go to the System Console."""
     msg = f"Imported {name}: {stats.cameras} cameras, {stats.markers} cuts, {stats.frames} frames"
@@ -816,7 +830,8 @@ def _cinematic_message(name, stats, actors, effects, lights, keyed) -> str:
         for label, names in (
             ("stand-in", actors.stand_ins),
             ("squad mates (their henchman package's model)", actors.squad),
-            ("in their reference pose (the game picks their gestures at runtime)", actors.posed),
+            ("in their reference pose", _posed_by_gestures(actors, "none")),
+            ("gesturing over their reference pose (no starting pose)", _posed_by_gestures(actors, "over")),
             ("plot variants left out", actors.alternates),
             ("not found", actors.missing),
             ("spawned by the game at runtime (not in the map's packages)", actors.runtime),
@@ -942,8 +957,24 @@ class _CinematicOptions:
         name="Moved Actors",
         description=(
             "Import the actors the cutscene only moves, shows or hides: ships, rockets, doors, and the characters "
-            "that play gestures (they stand in their reference pose). Actors attached to them come along. "
-            "Characters and Props above still decide which skeletal actors are imported"
+            "it moves while they gesture. Actors attached to them come along. Characters and Props above still "
+            "decide which skeletal actors are imported"
+        ),
+        default=True,
+    )
+    starting_poses: BoolProperty(
+        name="Starting Poses",
+        description=(
+            "Hold each character in the starting pose its gesture tracks give it (seated, holding a rail, arms "
+            "crossed)"
+        ),
+        default=True,
+    )
+    gestures: BoolProperty(
+        name="Gestures",
+        description=(
+            "Play the gestures and pose changes the gesture tracks key, over the starting pose, on NLA tracks "
+            "(each gesture's weight is its strip's influence)"
         ),
         default=True,
     )
@@ -1076,7 +1107,7 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper, _CinematicO
                         collection=stats.collection, scene=context.scene,
                         characters=self.characters, props=self.props, player=self.player,
                         placed=self.moved_actors, hide_level_copies=self.hide_level_copies, finder=finder,
-                        player_faces=faces,
+                        player_faces=faces, gesturing=self.starting_poses or self.gestures,
                     )
                 if self.moved_actors or self.effects:
                     effects = build_cutscene_effects(
@@ -1086,6 +1117,12 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper, _CinematicO
                         hide_level_copies=self.hide_level_copies, finder=finder,
                         built=actors.built if actors is not None else None,
                     )
+            gestures = None
+            if actors is not None and actors.armatures and (self.starting_poses or self.gestures):
+                gestures = build_cutscene_gestures(
+                    pkg, cs, resolver, actors.armatures, finder=finder, scene=context.scene,
+                    poses=self.starting_poses, gestures=self.gestures,
+                )
             lights = None
             if self.light_rigs and actors is not None and actors.armatures:
                 lights = build_cutscene_lights(
@@ -1099,6 +1136,10 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper, _CinematicO
                 )
         issues.print_report(f"{pkg.name} cutscene import")
         msg = _cinematic_message(cs.name, stats, actors, effects, lights, keyed)
+        if gestures is not None:
+            msg += _gesture_message(gestures.posed, gestures.poses_missing, gestures.gestures)
+            if gestures.unbuilt:
+                print(f"    gesture tracks with no actor here (spawned by the game, or not imported): {', '.join(gestures.unbuilt)}")
         _report_result(self, msg, issues)
         return {"FINISHED"}
 
@@ -1164,22 +1205,6 @@ class IMPORT_SCENE_OT_me3_conversation(bpy.types.Operator, ImportHelper, _Cinema
         description=(
             "Stand the actors the conversation puts on the stage's marks (Node1 ...) on their mark, the player "
             "among them, when the line doesn't move them itself"
-        ),
-        default=True,
-    )
-    starting_poses: BoolProperty(
-        name="Starting Poses",
-        description=(
-            "Hold each actor in the starting pose the line's gesture tracks give it (seated, holding a rail, arms "
-            "crossed)"
-        ),
-        default=True,
-    )
-    gestures: BoolProperty(
-        name="Gestures",
-        description=(
-            "Play the gestures and pose changes the line's gesture tracks key, over the starting pose, on NLA "
-            "tracks (each gesture's weight is its strip's influence)"
         ),
         default=True,
     )
@@ -1293,11 +1318,17 @@ def _conversation_line_message(st) -> str:
             print(f"    squad mates on the stage's marks (their henchman package's model): {', '.join(p.squad)}")
         if p.runtime or p.missing:
             print(f"    performers given at runtime or not found: {', '.join(p.runtime + p.missing)}")
-    if st.posed:
-        msg += f", {st.posed} starting poses"
-    if st.poses_missing:
-        print(f"    starting poses not found: {', '.join(st.poses_missing)}")
-    gs = st.gestures
+    return msg + _gesture_message(st.posed, st.poses_missing, st.gestures)
+
+
+def _gesture_message(posed, poses_missing, gs) -> str:
+    """What a cinematic import's gesture tracks did, for its one-line report (details to the
+    System Console)."""
+    msg = ""
+    if posed:
+        msg += f", {posed} starting poses"
+    if poses_missing:
+        print(f"    starting poses not found: {', '.join(poses_missing)}")
     if gs is not None and gs.strips:
         msg += f", {gs.strips} gestures on {gs.actors} actors"
     if gs is not None and gs.missing:
