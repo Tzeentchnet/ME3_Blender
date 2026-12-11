@@ -177,6 +177,11 @@ HIDE_VOLUMETRICS_DESC = (
     "Hide light shafts, glow shells and fog sheets in the viewport (the outliner's eye; Alt+H "
     "shows them again). They still render"
 )
+TERRAIN_DESC = "Build Terrain actors (the first game's uncharted worlds) as meshes, their layers blended by the game's weight maps"
+TERRAIN_FULL_DESC = (
+    "Keep every vertex of large terrains. Off, grids over about a million vertices keep every second "
+    "(or fourth) vertex: the first game's 2049 x 2049 grids become 1025 x 1025"
+)
 HIDE_LIGHTS_DESC = (
     "Hide point and spot lights in the viewport (the outliner's eye; Alt+H shows them again). "
     "Hidden lights don't light Material Preview or Rendered shading, but still light final renders"
@@ -286,6 +291,7 @@ def _import_level(op: bpy.types.Operator, name_or_path: str, resolver: AssetReso
     msg = (
         f"Imported {os.path.basename(name_or_path)}: {stats.sublevels_loaded} levels, {stats.static_instances} static "
         f"({stats.unique_static_meshes} unique), {stats.skeletal_instances} skel, {stats.lights} lights"
+        + (f", {stats.terrains} terrain(s)" if stats.terrains else "")
     )
     if stats.skipped_characters:
         msg += f", {stats.skipped_characters} characters skipped"
@@ -381,6 +387,8 @@ class ME3_OT_import_selected_level(bpy.types.Operator):
             baked_lighting=props.baked_lighting,
             hide_volumetrics=props.hide_volumetrics,
             hide_lights=props.hide_lights,
+            import_terrain=props.import_terrain,
+            terrain_full_detail=props.terrain_full_detail,
             mesh_names=props.mesh_names,
             streaming_level_filter=sublevel_filter_for(props, item),
         )
@@ -405,6 +413,8 @@ class IMPORT_SCENE_OT_me3_level(bpy.types.Operator, ImportHelper):
     import_skeletal_meshes: BoolProperty(name="Import Skeletal Meshes", default=True)
     import_lights: BoolProperty(name="Import Lights", default=True)
     hide_lights: BoolProperty(name="Hide Lights", description=HIDE_LIGHTS_DESC, default=False)
+    import_terrain: BoolProperty(name="Import Terrain", description=TERRAIN_DESC, default=True)
+    terrain_full_detail: BoolProperty(name="Full Terrain Detail", description=TERRAIN_FULL_DESC, default=False)
     mesh_names: BoolProperty(name="Mesh Names", description=MESH_NAMES_DESC, default=True)
     ignore_characters: BoolProperty(
         name="Ignore Characters",
@@ -441,6 +451,8 @@ class IMPORT_SCENE_OT_me3_level(bpy.types.Operator, ImportHelper):
             baked_lighting=self.baked_lighting,
             hide_volumetrics=self.hide_volumetrics,
             hide_lights=self.hide_lights,
+            import_terrain=self.import_terrain,
+            terrain_full_detail=self.terrain_full_detail,
             mesh_names=self.mesh_names,
         )
         name = os.path.basename(self.filepath)

@@ -165,6 +165,23 @@ class StreamingLevelRef:
     offset: Tuple[float, float, float] = (0.0, 0.0, 0.0)
 
 
+# Engine.Default__Terrain (all three games): a terrain that keeps it has no DrawScale3D of its own
+# (Mass Effect 2's Unc1Explore)
+TERRAIN_DEFAULT_SCALE3D = (256.0, 256.0, 256.0)
+
+
+@dataclass(slots=True)
+class TerrainActor:
+    """A Terrain actor to build (me3_io.terrain parses it when the builder needs it)."""
+
+    name: str
+    pkg: ME3Package
+    export: ExportEntry
+    local_to_world: Tuple[float, ...]
+    hidden: bool = False
+    lighting_channels: FrozenSet[str] = frozenset(("Static",))
+
+
 @dataclass(slots=True)
 class LevelData:
     package_name: str
@@ -172,6 +189,7 @@ class LevelData:
     static_instances: List[StaticMeshInstance] = field(default_factory=list)
     skeletal_instances: List[SkeletalMeshInstance] = field(default_factory=list)
     lights: List[LightInstance] = field(default_factory=list)
+    terrains: List[TerrainActor] = field(default_factory=list)
     skipped_characters: int = 0  # character actors left out by ignore_characters
 
 
@@ -286,17 +304,18 @@ def _prop_ci(props: PropertyCollection, *names: str, default=None):
     return default
 
 
-def _actor_matrix(props: PropertyCollection) -> Tuple[float, ...]:
+def _actor_matrix(props: PropertyCollection, default_scale3d: Tuple[float, float, float] = (1.0, 1.0, 1.0)) -> Tuple[float, ...]:
+    """`default_scale3d`: the class's DrawScale3D, for an actor that does not set its own."""
     loc = _prop_ci(props, "location", "Location", default=(0.0, 0.0, 0.0))
     rot = _prop_ci(props, "Rotation", default=(0, 0, 0))
     ds = float(_prop_ci(props, "DrawScale", default=1.0) or 1.0)
-    ds3 = _prop_ci(props, "DrawScale3D", default=(1.0, 1.0, 1.0))
+    ds3 = _prop_ci(props, "DrawScale3D", default=default_scale3d)
     if not isinstance(loc, tuple) or len(loc) != 3:
         loc = (0.0, 0.0, 0.0)
     if not isinstance(rot, tuple) or len(rot) != 3:
         rot = (0, 0, 0)
     if not isinstance(ds3, tuple) or len(ds3) != 3:
-        ds3 = (1.0, 1.0, 1.0)
+        ds3 = default_scale3d
     base_mat = compose_ue3_matrix(loc, rot, ds, ds3)
     pre_pivot = _prop_ci(props, "PrePivot", default=None)
     if isinstance(pre_pivot, tuple) and len(pre_pivot) == 3 and any(abs(v) > 1e-6 for v in pre_pivot):
@@ -731,6 +750,7 @@ def parse_level(
         "InterpActor",
         "SkeletalMeshActor",
         "SkeletalMeshActorMAT",
+        "Terrain",
     ):
         for exp in pkg.find_exports_by_class(cls_name):
             if exp.uindex not in seen_uids:
@@ -764,6 +784,13 @@ def parse_level(
             or bool(aprops.get("bOnlyOwnerSee", False))
         )
         if actor_hidden and not include_hidden:
+            continue
+
+        if cls == "Terrain":
+            level_data.terrains.append(TerrainActor(
+                name=pkg.resolve_object_name(a_exp.uindex), pkg=pkg, export=a_exp,
+                local_to_world=_actor_matrix(aprops, TERRAIN_DEFAULT_SCALE3D), hidden=actor_hidden,
+                lighting_channels=primitive_lighting_channels(aprops.get("LightingChannels"), movable=False)))
             continue
 
         # A. StaticMeshCollectionActor

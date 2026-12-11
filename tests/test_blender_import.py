@@ -538,8 +538,12 @@ def run_blender_tests() -> None:
     # Mesh Names (default on): static objects are named after their mesh, the actor is kept
     import re
     _base = lambda n: re.sub(r"\.\d{3,}$", "", n)
-    static_objs = [o for o in cat_objs if "me3_actor" in o]
+    terrain_objs = [o for o in cat_objs if "me3_terrain_size" in o.data]
+    static_objs = [o for o in cat_objs if "me3_actor" in o and o not in terrain_objs]
     assert len(static_objs) == stats.static_instances, (len(static_objs), stats.static_instances)
+    # Thessia's bridge has a small terrain (planter soil): its own mesh and blended material
+    assert len(terrain_objs) == stats.terrains and stats.terrains >= 1, (len(terrain_objs), stats.terrains)
+    assert all(o.data.materials[0].get("me3_material_family") == "terrain" for o in terrain_objs)
     assert all(_base(o.name) == _base(o.data.name) for o in static_objs), [o.name for o in static_objs if _base(o.name) != _base(o.data.name)][:5]
     assert all(o["me3_actor"].rsplit("_", 1)[-1].isdigit() for o in static_objs)
     # Hide Lights is off by default

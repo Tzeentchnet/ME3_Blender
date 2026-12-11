@@ -35,6 +35,7 @@ from ..me3_io.material import (
     volumetric_kind,
 )
 from ..me3_io.package import ExportEntry, ME3Package
+from ..me3_io.terrain import WEIGHT_CHANNELS, TerrainData, layer_colour_texture, triplanar_params
 from ..me3_io.properties import parse_export_properties
 from ..me3_io.texture import CUBE_FACE_PROPS, cube_to_equirect, name_suggests_normal_map, parse_texture2d, rgba_to_dds
 
@@ -55,7 +56,7 @@ _ALPHA_FORMATS = ("PF_DXT5", "PF_DXT3", "PF_A8R8G8B8")
 _ADDRESS_EXTENSION = {"TA_Wrap": "REPEAT", "TA_Clamp": "EXTEND", "TA_Mirror": "MIRROR"}
 # Bump when material graphs change: it is part of the reuse key of materials and meshes, so
 # a new import into an older .blend builds the new graphs instead of reusing the old ones.
-MATERIAL_GRAPH_VERSION = 12
+MATERIAL_GRAPH_VERSION = 13
 
 # Parameters a cutscene may key (emissive colours, tints, a glow's colour and opacity) are
 # built as Value / RGB nodes named PARAM_NODE_PREFIX + the parameter's name, holding the
@@ -2208,6 +2209,148 @@ class MaterialBuilder:
         norm = self._add_tex_node(nodes, links, _get_tex_ci(mdata, "HMM_VSR_Norm") or mdata.normal_tex, (-420, -260), "Visor Normal", force_non_color=True)
         self._add_normal_chain(nodes, links, norm, bsdf)
         mat.surface_render_method = "BLENDED"
+
+    def build_terrain_material(self, td: "TerrainData", key: str) -> bpy.types.Material:
+        """One material for a terrain: each weighted material's diffuse and normal, at its own
+        mapping (UV = grid position through LocalToMapping), blended by its weight-map channel.
+
+        The mesh carries two UV maps: TerrainGrid (grid coordinates) and TerrainWeights (texel
+        centres of the weight maps). A layer material's own graph (several textures, height and
+        noise blends) is reduced to one colour and one normal texture (layer_colour_texture); a
+        layer that maps itself in world space (triplanar_params) is sampled that way instead.
+        """
+        cached = self._mat_cache.get(key)
+        if cached is not None:
+            return cached
+        reuse_key = f"{key}|{self.build_tag}"
+        existing = self._existing_mats.get(reuse_key)
+        if existing is not None:
+            self._mat_cache[key] = existing
+            return existing
+        mat = bpy.data.materials.new(name=f"Terrain.{td.name}")
+        self._existing_mats.add(reuse_key, mat)
+        self._mat_cache[key] = mat
+        mat["me3_material_family"] = "terrain"
+        if mat.node_tree is None:
+            mat.use_nodes = True
+        nodes, links = mat.node_tree.nodes, mat.node_tree.links
+        nodes.clear()
+        out_node = nodes.new("ShaderNodeOutputMaterial")
+        out_node.location = (600, 0)
+        bsdf = nodes.new("ShaderNodeBsdfPrincipled")
+        bsdf.location = (300, 0)
+        links.new(bsdf.outputs["BSDF"], out_node.inputs["Surface"])
+        bsdf.inputs["Roughness"].default_value = 0.85
+        bsdf.inputs["Specular IOR Level"].default_value = 0.3
+
+        wuv = nodes.new("ShaderNodeUVMap")
+        wuv.uv_map = "TerrainWeights"
+        wuv.location = (-2200, 600)
+        channels = []  # per weight map: (R, G, B, A) sockets
+        for i, (wpkg, wexp) in enumerate(td.weight_maps):
+            node = self._add_tex_node(nodes, links, TextureRef(param_name=f"Weights {i}", pkg=wpkg, export=wexp),
+                                      (-2000, 600 - 300 * i), f"Weights {i}", force_non_color=True, uv_socket=wuv.outputs["UV"])
+            if node is None:
+                channels.append(None)
+                continue
+            node.extension = "EXTEND"
+            sep = nodes.new("ShaderNodeSeparateColor")
+            sep.location = (-1720, 600 - 300 * i)
+            links.new(node.outputs["Color"], sep.inputs["Color"])
+            channels.append((sep.outputs["Red"], sep.outputs["Green"], sep.outputs["Blue"], node.outputs["Alpha"]))
+
+        guv = nodes.new("ShaderNodeUVMap")
+        guv.uv_map = "TerrainGrid"
+        guv.location = (-2200, -200)
+        gsep = nodes.new("ShaderNodeSeparateXYZ")
+        gsep.location = (-2000, -200)
+        links.new(guv.outputs["UV"], gsep.inputs["Vector"])
+        grid_xy1 = _combine_xyz(nodes, links, (gsep.outputs["X"], gsep.outputs["Y"], 1.0), (-1800, -200))
+
+        geo = None
+        planes_by_scale = {}
+        weights_by_sharpness = {}
+
+        def triplanar(scale, sharpness, y):
+            """Three (uv, weight) pairs: the XY, XZ and YZ planes of the world position.
+
+            The shaders' uv = world (Unreal units) * 2 / Texture Scale; in metres, with Blender's
+            Y and image V both flipped from Unreal's, each plane is simply (a, b) * 200 / scale.
+            Weights: pow(|world normal|, sharpness) normalised (the shaders take the z of the
+            tangent frame's rows, which on a heightfield is close to that).
+            """
+            nonlocal geo
+            if geo is None:
+                geo = nodes.new("ShaderNodeNewGeometry")
+                geo.location = (-2400, -200)
+            planes = planes_by_scale.get(scale)
+            if planes is None:
+                pos = nodes.new("ShaderNodeSeparateXYZ")
+                pos.location = (-2000, y)
+                links.new(_vmath(nodes, links, "SCALE", geo.outputs["Position"], 200.0 / scale, (-2200, y)).outputs["Vector"], pos.inputs["Vector"])
+                px, py, pz = pos.outputs["X"], pos.outputs["Y"], pos.outputs["Z"]
+                planes = [_combine_xyz(nodes, links, (a, b, 0.0), (-1800, y - 120 * i)) for i, (a, b) in enumerate(((px, py), (px, pz), (py, pz)))]
+                planes_by_scale[scale] = planes
+            weights = weights_by_sharpness.get(sharpness)
+            if weights is None:
+                nsep = nodes.new("ShaderNodeSeparateXYZ")
+                nsep.location = (-2200, y - 300)
+                links.new(geo.outputs["Normal"], nsep.inputs["Vector"])
+                powed = []
+                for i, axis in enumerate("ZYX"):  # XY plane <- |N.z|, XZ <- |N.y|, YZ <- |N.x|
+                    a = _math(nodes, links, "ABSOLUTE", nsep.outputs[axis], 0.0, (-2000, y - 300 - 100 * i))
+                    a = _math(nodes, links, "MAXIMUM", a, 1e-4, (-1850, y - 300 - 100 * i))
+                    powed.append(_math(nodes, links, "POWER", a, sharpness, (-1700, y - 300 - 100 * i)))
+                total = _math(nodes, links, "ADD", _math(nodes, links, "ADD", powed[0], powed[1], (-1550, y - 300)), powed[2], (-1400, y - 300))
+                weights = [_math(nodes, links, "DIVIDE", w, total, (-1250, y - 300 - 100 * i)) for i, w in enumerate(powed)]
+                weights_by_sharpness[sharpness] = weights
+            return list(zip(planes, weights))
+
+        def sample(ref, label, uvs, x, y, non_color):
+            """The texture at one UV, or the weighted sum of its samples at several."""
+            if ref is None:
+                return None
+            if len(uvs) == 1:
+                node = self._add_tex_node(nodes, links, ref, (x, y), label, force_non_color=non_color, uv_socket=uvs[0][0])
+                return node.outputs["Color"] if node is not None else None
+            terms = []
+            for i, (uv, w) in enumerate(uvs):
+                node = self._add_tex_node(nodes, links, ref, (x, y - 280 * i), f"{label} {'XY XZ YZ'.split()[i]}", force_non_color=non_color, uv_socket=uv)
+                if node is None:
+                    return None
+                terms.append((w, node.outputs["Color"]))
+            return _weighted_vector_sum(nodes, links, terms, (x + 300, y))
+
+        colours, normals = [], []
+        for k, tm in enumerate(td.materials):
+            ch = channels[k // 4] if k // 4 < len(channels) else None
+            if ch is None or tm.material is None:
+                continue
+            weight = ch[WEIGHT_CHANNELS[k % 4]]
+            try:
+                mdata = parse_material(tm.material[0], tm.material[1], resolver=self.resolver)
+            except Exception as ex:
+                note_issue(self.resolver, "terrain material", f"{td.name}.{tm.name}", ex)
+                continue
+            y = -200 - 1800 * k
+            tri = triplanar_params(mdata.scalars)
+            if tri is not None:
+                uvs = triplanar(tri[0], tri[1], y)
+            else:
+                u = _vmath(nodes, links, "DOT_PRODUCT", grid_xy1, tm.u_row, (-1600, y)).outputs["Value"]
+                v = _vmath(nodes, links, "DOT_PRODUCT", grid_xy1, tm.v_row, (-1600, y - 140)).outputs["Value"]
+                uvs = [(_combine_xyz(nodes, links, (u, _math(nodes, links, "MULTIPLY", v, -1.0, (-1420, y - 140)), 0.0), (-1240, y)), None)]
+            d = sample(layer_colour_texture(mdata, fallback_colour_texture), f"{tm.name} diffuse", uvs, -1000, y, False)
+            n = sample(mdata.normal_tex, f"{tm.name} normal", uvs, -1000, y - 900, True)
+            colours.append((weight, d if d is not None else (0.5, 0.5, 0.5)))
+            normals.append((weight, n if n is not None else (0.5, 0.5, 1.0)))
+        if colours:
+            links.new(_weighted_vector_sum(nodes, links, colours, (-500, 400)), bsdf.inputs["Base Color"])
+            nmap = nodes.new("ShaderNodeNormalMap")
+            nmap.location = (0, -300)
+            links.new(_weighted_vector_sum(nodes, links, normals, (-500, -600)), nmap.inputs["Color"])
+            links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+        return mat
 
     def get_or_create_material(self, pkg: ME3Package, exp: ExportEntry, overrides=None) -> bpy.types.Material:
         """`overrides`: a morph head's parameter values (me3_io.morph_face.ParameterOverrides); the

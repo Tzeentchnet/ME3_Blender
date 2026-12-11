@@ -191,10 +191,56 @@ def run_game(game: str, case: dict) -> None:
           f"frames {scene.frame_start}-{scene.frame_end}")
 
 
+def check_terrain() -> None:
+    """ME1's terrain: Therum's layout level (one 257 x 390 terrain, two weight maps, triplanar
+    layers) imports as a mesh with one blended material; the Terrain switch leaves it out."""
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    props = scene.me3_props
+    props.me3_root = LE_ROOT
+    props.game = "ME1"
+    assert bpy.ops.me3.scan_install() == {"FINISHED"}
+    names = [it.name for it in props.level_items]
+    props.active_level_index = names.index("BIOA_LAV00")
+    props.include_design_levels = True
+    bpy.ops.me3.list_sublevels()
+
+    def _import(terrain: bool):
+        for o in list(bpy.data.objects):
+            bpy.data.objects.remove(o)
+        for s in props.sublevel_items:
+            s.selected = s.name.lower() == "bioa_lav60_00_lay"
+        props.import_terrain = terrain
+        props.max_texture_size = "512"
+        assert bpy.ops.me3.import_selected_level() == {"FINISHED"}
+        return [o for o in scene.objects if o.type == "MESH" and "me3_terrain_size" in o.data]
+
+    assert _import(False) == []
+    terrains = _import(True)
+    assert len(terrains) == 1, terrains
+    obj = terrains[0]
+    me = obj.data
+    assert tuple(me["me3_terrain_size"]) == (257, 390) and me["me3_terrain_step"] == 1
+    assert len(me.polygons) == 2 * 256 * 389 and {"TerrainGrid", "TerrainWeights"} <= set(me.uv_layers.keys())
+    import numpy as np
+    normals = np.empty(3 * len(me.polygons), dtype=np.float32)
+    me.polygons.foreach_get("normal", normals)
+    up = float(np.mean(normals[2::3]))  # the terrain actor is not rotated
+    assert up > 0.5, up  # faces up after the Y flip
+    mat = me.materials[0]
+    assert mat.get("me3_material_family") == "terrain", mat.name
+    labels = [n.label for n in _image_nodes(mat)]
+    assert sum(lb.startswith("Weights") for lb in labels) == 2, labels
+    assert any(lb.endswith(" XZ") for lb in labels), labels  # a triplanar layer
+    assert not any("overlay" in (n.image.name.lower()) for n in _image_nodes(mat) if "diffuse" in n.label)
+    print(f"[PASS] ME1 terrain: {obj.name}, {len(me.polygons)} triangles, {len(labels)} textures in {mat.name}")
+
+
 def run_blender_tests() -> None:
     ext.register()
     for game, case in CASES.items():
         run_game(game, case)
+    check_terrain()
     # The original game's kind of error for the 2007 / 2010 releases is clear, not a crash
     game_mod = _sub("me3_io.game")
     try:

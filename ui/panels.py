@@ -12,6 +12,8 @@ from .operators import (
     GAME_ITEMS,
     HIDE_LIGHTS_DESC,
     HIDE_VOLUMETRICS_DESC,
+    TERRAIN_DESC,
+    TERRAIN_FULL_DESC,
     IGNORE_CHARACTERS_DESC,
     INCLUDE_HIDDEN_DESC,
     MESH_NAMES_DESC,
@@ -113,6 +115,8 @@ class ME3SceneProperties(bpy.types.PropertyGroup):
     import_skeletal_meshes: BoolProperty(name="Skeletal Meshes", default=True)
     import_lights: BoolProperty(name="Lights", default=True)
     hide_lights: BoolProperty(name="Hide Lights", description=HIDE_LIGHTS_DESC, default=False)
+    import_terrain: BoolProperty(name="Terrain", description=TERRAIN_DESC, default=True)
+    terrain_full_detail: BoolProperty(name="Full Detail", description=TERRAIN_FULL_DESC, default=False)
     mesh_names: BoolProperty(name="Mesh Names", description=MESH_NAMES_DESC, default=True)
     ignore_characters: BoolProperty(name="Ignore Characters", description=IGNORE_CHARACTERS_DESC, default=True)
     include_hidden: BoolProperty(name="Hidden Actors", description=INCLUDE_HIDDEN_DESC, default=False)
@@ -292,6 +296,11 @@ class VIEW3D_PT_me3_importer(bpy.types.Panel):
             sub = col.row()
             sub.active = props.import_lights
             sub.prop(props, "hide_lights")
+            row = col.row(align=True)
+            row.prop(props, "import_terrain")
+            sub = row.row()
+            sub.active = props.import_terrain
+            sub.prop(props, "terrain_full_detail")
             col.prop(props, "import_materials")
             sub = col.row()
             sub.active = props.import_materials

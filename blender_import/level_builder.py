@@ -26,6 +26,7 @@ from .coords import UE3_TO_BLENDER_SCALE, ue3_matrix_to_blender
 from .lightmap_builder import LightMapBuilder, exclude_from_light
 from .material_builder import MaterialBuilder
 from .mesh_builder import EmptyMeshError, MeshBuilder
+from .terrain_builder import build_terrain_mesh
 from .vertex_data import VertexDataStore
 
 
@@ -37,6 +38,10 @@ class LevelImportOptions:
     import_static_meshes: bool = True
     import_skeletal_meshes: bool = True
     import_lights: bool = True
+    # Terrain actors (the first game's uncharted worlds). Grids over about a million vertices keep
+    # every second (or fourth) vertex unless terrain_full_detail.
+    import_terrain: bool = True
+    terrain_full_detail: bool = False
     # Turn off the viewport eye of point and spot lights (final renders still use them).
     hide_lights: bool = False
     # Name static mesh objects after their mesh rather than their actor (kept in me3_actor).
@@ -66,6 +71,7 @@ class LevelImportStats:
     static_instances: int = 0
     skeletal_instances: int = 0
     lights: int = 0
+    terrains: int = 0
     lightmapped_instances: int = 0
     volumetrics_hidden: int = 0
     lights_hidden: int = 0
@@ -269,6 +275,25 @@ def _import_single_level_data(
                     note_issue(mesh_builder.resolver, "light-map", inst.name, ex)
 
             stats.static_instances += 1
+
+    if options.import_terrain:
+        for t in lvl.terrains:
+            try:
+                mesh = build_terrain_mesh(t, mesh_builder.resolver, mat_builder, full_detail=options.terrain_full_detail,
+                                          existing=mesh_builder._existing_meshes)
+            except Exception as ex:
+                note_issue(mesh_builder.resolver, "terrain", f"{lvl.package_name}.{t.name}", ex)
+                continue
+            if mesh is None:
+                continue
+            obj = bpy.data.objects.new(name=t.name, object_data=mesh)
+            obj["me3_actor"] = t.name
+            obj["me3_package"] = lvl.package_name
+            obj.matrix_world = ue3_matrix_to_blender(_offset_ue3_matrix(t.local_to_world, offset))
+            (hidden_col.get() if t.hidden else target_col).objects.link(obj)
+            if links is not None:
+                links.add_receiver(obj, t.lighting_channels)
+            stats.terrains += 1
 
     if options.import_skeletal_meshes and lvl.skeletal_instances:
         ordered_skel = order_skeletal_instances(lvl.skeletal_instances)
@@ -530,7 +555,7 @@ def import_level_package(
     print(
         f"[ME3] Imported {root_pkg.name}: {stats.sublevels_loaded} level(s), {stats.static_instances} static "
         f"({stats.unique_static_meshes} unique, {stats.lightmapped_instances} light-mapped), "
-        f"{stats.skeletal_instances} skeletal, {stats.lights} lights ({stats.lights_hidden} hidden, {stats.lights_linked} light-linked), "
+        f"{stats.skeletal_instances} skeletal, {stats.terrains} terrain(s), {stats.lights} lights ({stats.lights_hidden} hidden, {stats.lights_linked} light-linked), "
         f"{stats.volumetrics_hidden} volumetric hidden, "
         f"{stats.stages_hidden} stages hidden, {stats.stages_skipped} stages skipped, "
         f"{stats.skipped_characters} characters skipped in {time.perf_counter() - t0:.1f}s"
