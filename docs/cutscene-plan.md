@@ -7,24 +7,24 @@ This page collects what is still planned for the cutscene import (*File → Impo
 A cutscene comes in with:
 
 - its cameras, whether they ride a `Camera_World` boom or are keyed with their own Move track, with field-of-view and depth-of-field keys and the director's cuts as camera markers;
-- the characters and skeletal props it animates, playing their sequences on NLA strips, with a stand-in for the player wearing the default Shepard's head or a save's face, and the NPCs' morph heads;
+- the characters and skeletal props it animates, playing their sequences on NLA strips, with a stand-in for the player wearing the default Shepard's head or a save's face, squad mates from their henchman packages, and the NPCs' morph heads;
 - a key, fill and rim lamp per character from the cinematic light rigs;
 - the ships, props, emitters and lens flares it moves, shows or switches, with the actors attached to them;
 - the material parameters and level lights it keys.
 
-A level import gives each cinematic stage (`BioStage`) its cameras and performer marks (see *Slice 1* below), and *File → Import → Mass Effect Conversation* imports a stage conversation's lines, one or the default path back to back, with the stage's cameras, the performers on their marks and their starting poses (see *Slice 2*).
+A level import gives each cinematic stage (`BioStage`) its cameras and performer marks (see *Slice 1* below), and *File → Import → Mass Effect Conversation* imports a stage conversation's lines, one or the default path back to back, with the stage's cameras, the performers on their marks, squad mates among them, and the gestures they play over their starting poses (see *Slices 2 and 3*).
 
 The data layouts are in [file-formats](file-formats.md) 3.7, 3.8, 3.14 and 3.15, and the builders in [importer-architecture](importer-architecture.md) 3.5, 3.8 and 3.9.
 
 ## Planned steps
 
-Conversations are the step left. A survey of the stages and conversations of all three games (below) split it into three slices; the first two are done.
+A survey of the stages and conversations of all three games (below) split the conversations into three slices, all done. What is left is in the limits of each slice and in *Open items in the finished steps*.
 
 | Step | Effort | Depends on |
 | --- | --- | --- |
 | Conversations, slice 1: stage cameras on level import | S | Done |
 | Conversations, slice 2: conversation import | M | Done |
-| Conversations, slice 3: squad mates, gestures, camera adjustments | M | Slice 2 |
+| Conversations, slice 3: squad mates, gestures, camera adjustments | M | Done |
 
 ### How a stage conversation is wired
 
@@ -56,7 +56,7 @@ With *Cinematic Stages* set to Hide or Import, each stage rig gets a camera per 
 Left open in this slice:
 
 - The stage keeps no blur amounts, so on a level import depth of field is off. The focus distance is on the camera, and whether the game focuses the shot is in `me3_dof_enabled`. Slice 2 found the blur in the line's `BioEvtSysTrackDOF`, whose keys leave the focus distance to the camera.
-- The height, pitch and yaw adjustments are kept on the camera (`me3_height_delta`, `me3_pitch_delta`, `me3_yaw_delta`, `me3_no_height_adjust`), not applied. The third game's are all zero (4,201 cameras); the first two games' custom lists set them on 343 and 618 cameras.
+- The height, pitch and yaw adjustments were kept on the camera, not applied. Slice 3 applies them (see below); the third game's are all zero (4,201 cameras).
 
 ### Slice 2: conversation import (done)
 
@@ -79,11 +79,36 @@ Left open in this slice:
 - Lines imported one by one each build their own actors and stage cameras (`.001`); a play-through shares the stage cameras.
 - Characters whose room is in another level (Aria's office is in `BioA_CitHub_Afterlife`) need that level imported too.
 
-### Slice 3: later (M)
+### Slice 3: squad mates, gestures, camera adjustments (done)
 
-- Squad-mate stand-ins: squad mates are given to the conversation at runtime, like `hench_*` in cutscenes today.
-- Keyed gestures from the dynamic AnimSets in the `_LOC_` package. Only the starting pose is read now.
-- The game's camera height adjustment and the stored height, pitch and yaw deltas, whose rules are native code and not checked.
+**Squad mates.** The game gives squad mates to a level at runtime. Each is placed alone in its own henchman package, `BioH_<Name>_00` (a small level the game streams in), as the pawn the cutscenes and conversations find by tag: `hench_liara` is the `SFXPawn_Liara` of `BioH_Liara_00`. The second game's pawns carry the tag; the third game's don't, so the package's one placed pawn is taken. A group or start-action link whose tag names a squad mate that no package of the map has gets that pawn, with its body, head, hair and headgear (`me3_squad_member` names the package). This works in cutscenes as well as conversations. `SFXSeqVar_Hench`, the third game's "squad mate by priority" variable, binds the tags in its `m_aRealPriorities`, and the first one with a package stands in. The first game has no henchman packages, so its squad mates stay unresolved.
+
+A survey of the third game's start actions (every third level package): 178 `Owner` / `NodeN` links name a `hench_*` tag that no package of the map has, and 51 bind an `SFXSeqVar_Hench`.
+
+**Placement.** A character that a Move track places without AnimControl keys (it only gestures, as squad mates do in conversations) is placed by its actor, 88 units above the floor, and its body hangs half its collision cylinder below (the mesh component's `Translation`). Before this slice such characters kept the AnimControl rule (the two cancel) and floated 0.85 m up. Performers on marks are placed by their feet. On the shuttle, Garrus's feet are now 3 cm from the floor. The same rule holds in cutscenes: Anderson, who only gestures in the Normandy's arrival over Earth, stood 0.92 m above the rubble and now stands 4.5 cm from it.
+
+**Gestures.** A gesture track's `m_aGestures` are read with their `m_aTrackKeys` times ([file-formats](file-formats.md) 3.15) and laid out as clips (`me3_io/gestures.py`):
+
+- A gesture plays its sequence from `fStartOffset` to `fEndOffset` before its end, at `fPlayRate`. Chained keys (`bChainToPrevious`) split one sequence into segments this way, and each segment's duration is the time to the next key to within a frame (Aria's guard: 0.41 s of `DL_StopTwoHand` at rate 0.09 lasts the 4.54 s to the next key).
+- It blends over the pose by `fWeight`, fading in over `fStartBlendDuration` and out over `fEndBlendDuration`. The next gesture replaces it, cross-fading over its own start blend. A key with `bPlayUntilNext` repeats its segment until the next key.
+- A pose change (`nmPoseSet` / `nmPoseAnim`) plays its transition (`nmTransitionAnim`, with the key's offsets and rate), then holds the new pose until the next change. With `bSnapToPose`, or without a transition, the pose blends in over `fTransBlendTime`.
+
+The armature gets NLA tracks over *Starting pose*: *Poses* (transitions and held poses) and *Gestures*, as many of each as cross-fading clips need. Each strip's influence is keyed with its weight and fades. Sequences come from the `_LOC_` package's dynamic AnimSets (a race's copy first), else as cooked `<set>_<sequence>` or from `GesturesConfig`. `GesturesConfig` also holds the bone lists (`BioAnimSetData`) that conversation packages import from `BIOG_HMM_DL_A` and similar packages, none of which ships as a file. An actor with several gesture tracks plays the first: the others are alternatives the game picks by `ActiveCondition` (the player's pistol or rifle, `ETAC_BioSingleHandWeapon` / `ETAC_BioDualHandWeapon`).
+
+Gesture keys over all `_LOC_` packages (English), and how many name a sequence in their package's dynamic AnimSets: the third game 41,791 gesture keys (37,005), 8,396 pose changes; the second 31,212 (18,429), 5,367; the first 37,872 (32,992), 2,619. The fallbacks find more (the generic `DL_Idle` is in `GesturesConfig`). Some sequences are imported from packages the Legendary Edition doesn't ship (`BIOG_HMM_AM_A`'s pistol weight shifts) and are reported as not found.
+
+**Camera adjustments.** The stored height, pitch and yaw deltas (stage types and custom lists, the first two games) now move and turn the stage cameras (`stage.camera_frame`), in the level import and in conversations alike. The height delta is in units, up. The pitch and yaw deltas are degrees added to the camera's rotator. The game's rule is native code, so this reading was checked against the marks: over the cameras that have deltas, the view aims nearer a mark 80 units up with them than without, a median of 14.0° to 11.9° over 351 cameras in the first game and 12.3° to 11.8° over 887 in the second. Lowering instead, or pitching the other way, aims worse (17° in the first game). The sign of the yaw is not settled by this measure. The game's own height adjustment (`me3_no_height_adjust` turns it off) is not applied.
+
+Checked (Legendary Blender suite): on the third game's shuttle, line R0 brings Liara (Node2, seated, `BioH_Liara_00`) and Garrus (the line's `Hench1`, `BioH_Garrus_00`) and the player's pistol gestures (4 strips, its rifle track left out). Jacob's stage in the second game raises 7 of its 19 cameras by their height delta, and its median aim goes from 14° to 13°. Renders are in `E:\tests\ME3_Blender_20261211_slice3` (`line_g2_*`).
+
+Left open in this slice:
+
+- Gestures are this reading of the data, not the game's native blending. Wander gestures carry root motion (the `Root` bone walks up to 5 m), so the character steps while the gesture plays and steps back when it fades out. The game's pawn may stay where it walked.
+- Poses, the starting pose and new ones, are held at a frame; the game loops their idles.
+- Cutscenes outside conversations don't play gesture tracks yet (their characters that only gesture stand in their reference pose).
+- `ActiveCondition` isn't evaluated: the first of an actor's alternative gesture tracks plays.
+- Squad mates wear their `_00` package's outfit (the mission's `_01` …, `_Explore` and `_NC` variants are not chosen). A squad mate a cutscene places in its reference frame without a Move track stands where its henchman package puts it.
+- The first game's squad mates.
 
 Lip sync (FaceFX) and voice stay out of scope.
 
@@ -95,7 +120,7 @@ These steps are finished (see [workdone.md](workdone.md) §4), with the limits b
 
 This is the gap that shows most: the shots that depend on these actors still show empty sky.
 
-- **Placed groups.** 286 groups drive actors that the game spawns or binds at runtime. 206 name a tag that no package has (squad mates `hench_*`, the Normandy arrival's shuttles and husks). 80 have neither link nor tag, most of them in prefab sequences, whose variables are re-bound per prefab instance.
+- **Placed groups.** 286 groups drive actors that the game spawns or binds at runtime. 206 name a tag that no package of the map has: squad mates `hench_*`, which now stand in with their henchman package's pawn (slice 3), and the Normandy arrival's shuttles and husks. 80 have neither link nor tag, most of them in prefab sequences, whose variables are re-bound per prefab instance.
 - **Cameras.** 57 of the 426 Move-track cameras are not placed: 12 are relative to the player, 43 to an actor that a prefab is only given at runtime, and 2 to an Anchor in another package.
 
 ### Effects and toggles

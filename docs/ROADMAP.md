@@ -37,7 +37,7 @@ The first version and the shading pass are done (the *Light-Maps* option, shaded
 | Morph heads (§4.1) | A save's morph head is found and read as the community save editors describe it, but only synthetic saves were at hand: check on real saves of both games' Shepards. The face masters' make-up, scars and `HED_Addn` stubble layer are not built, and the female base heads show a lighter patch on the right cheek with or without a morph (in the face graph, not the morph). Accessory meshes and `SFXSeqAct_SetMorphHead` (Kismet-set faces of decorator crowds) are not read. Normals stay the base head's |
 | Keyed materials and lights (§4.1) | A keyed parameter drives the graph only where a builder uses it: masters translated from the shader cache (the club flicker masters' `Flicker_Club` / `LightOpac`, `LD_Hardsurfaces`' `Emissive_Switch` and `Emiss_Intensity`) and the parameters the family builders already read. Others get an unwired node (`Mechanized_MASTER_MAT`'s `Emissive_Scalar`, whose default of 10 would change the static look; the hologram `Glitch_Depth`). About 246 material tracks are bound through `SeqVar_External` in sub-sequences (the Geth Consensus), which isn't followed. Two cutscenes that key one material or light: the later import's Action replaces the earlier one. Moving lights' Move tracks, fog, bloom and post-process tracks are not keyed |
 | Depth of field (§4.1) | A lens has one aperture and no cap on its blur, so the game's sharp band around the focus (the falloff) and its near / far caps are approximated (see [workdone.md](workdone.md) §4); the kernel's size in screen pixels is assumed (a quarter-size buffer at 1280 wide), not measured; key blends are linear. Compare with in-game captures |
-| Cutscene effects and toggles (§4.1) | 286 groups drive actors the game spawns or binds at runtime (squad mates, the arrival's shuttles and husks; the shuttle prefabs), so those shots still show empty sky; gestures; particles themselves; a one-shot trigger shows for a fixed 0.5 s; an actor hidden in the level and shown by Kismet, not by a Visibility track, shows for the whole cutscene (the Earth trial's fighter waits in the sky for a minute before its flyby); moved actors get no light environment and render dark away from level lights |
+| Cutscene effects and toggles (§4.1) | 286 groups drive actors the game spawns or binds at runtime: squad mates now stand in from their henchman packages, but the arrival's shuttles and husks and the shuttle prefabs still leave those shots showing empty sky; gestures outside conversations; particles themselves; a one-shot trigger shows for a fixed 0.5 s; an actor hidden in the level and shown by Kismet, not by a Visibility track, shows for the whole cutscene (the Earth trial's fighter waits in the sky for a minute before its flyby); moved actors get no light environment and render dark away from level lights |
 
 The cutscene rows are described at more length in the [cutscene plan](cutscene-plan.md).
 
@@ -136,11 +136,7 @@ Conversations (§4.1) are as common here as in the third game: 762 `BioSeqAct_St
 
 These are bigger bets. Each needs a short spike before it's scheduled.
 
-1. **Cinematics.** ◐ Cutscenes and stage conversations are picked from lists in the sidebar. Cutscene cameras with their depth of field, the stages' cameras, characters (with Shepard's face and the NPCs' morph heads), skeletal props, light rigs, moved actors and effects, keyed material parameters and level lights are imported (see [workdone.md](workdone.md) §4). The step still planned:
-
-   | Step | Effort | Notes |
-   | --- | --- | --- |
-   | Conversations | L | In three slices. 1, stage cameras on level import: done. 2, conversation import: done (one line or the default path; stage cameras, performers on their marks, starting poses). 3 (M): squad-mate stand-ins, gestures named in `BioEvtSysTrackGesture` from AnimSets loaded at runtime, the camera height adjustment |
+1. **Cinematics.** ◐ Cutscenes and stage conversations are picked from lists in the sidebar. Cutscene cameras with their depth of field, the stages' cameras, characters (with Shepard's face, the NPCs' morph heads and squad mates from their henchman packages), skeletal props, light rigs, moved actors and effects, keyed material parameters and level lights are imported, and conversation lines play their gestures (see [workdone.md](workdone.md) §4). The conversations' three slices are done: stage cameras on level import (with their stored height, pitch and yaw deltas), conversation import, and squad mates with keyed gestures.
 
    The [cutscene plan](cutscene-plan.md) describes each step and the limits of the finished ones. For the first two games see also §3, L8.
 2. **Facial animation.** FaceFX (`FaceFXAnimSet`) drives morph targets and face bones. It depends on morph-target import and is a large reverse-engineering job.
@@ -154,7 +150,7 @@ Automatic translation of compiled material shaders to node graphs was checked an
 ## 5. Suggested order
 
 1. Baked lighting: the brightness check and the defaults under N7 (the shading itself is done).
-2. Cinematics (§4.1): conversations, slice 3 (squad mates and gestures).
+2. Cinematics (§4.1): the open items of the cutscene plan (gesture tracks in cutscenes, held idles, the first game's squad mates).
 3. Mass Effect 1 and 2: the next masters of L5, then the rest of terrain (L1).
 4. Morph targets (1.1), which facial animation waits on.
 5. The rest of 1.2 and 1.3 as needed.

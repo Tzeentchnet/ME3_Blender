@@ -643,7 +643,7 @@ Two kinds of foliage reach a level. None of the three games has the older terrai
 
 **Looping vignettes.** A Kismet `SeqAct_Interp` with `bLooping` plays its `InterpData` over and over, from the level's start. Two kinds of track put the actor to work:
 
-- `BioEvtSysTrackGesture`: `nmStartingPoseSet` / `nmStartingPoseAnim` (the idle the actor holds: `HMM_WI_Asleep` / `WI_AsleepIdle`), `m_fStartPoseOffset` (seconds into it), `eStartingPose` / `ePoseFilter`, `m_aGestures` (keyed gestures: `nmGestureSet`, `nmGestureAnim`, `fPlayRate`, `bOneShotAnim`, ...) with `m_aTrackKeys` (`KeyName`, `fTime`), and the actor: `m_nmFindActor` with `m_eFindActorMode`. `ActorTrack_UseObjectPinForActor` takes the `SeqAct_Interp`'s variable link named `m_nmFindActor` (mostly `Owner`); without the mode (the enum's first value) the name is a Tag (`nor_yeoman_dancer`), `Player` the player. The sequence is cooked as `<set>_<sequence>` (`BIOG_HMM_WI_A.HMM_WI_Asleep_WI_AsleepIdle`), often in the persistent level only.
+- `BioEvtSysTrackGesture`: `nmStartingPoseSet` / `nmStartingPoseAnim` (the idle the actor holds: `HMM_WI_Asleep` / `WI_AsleepIdle`), `m_fStartPoseOffset` (seconds into it), `eStartingPose` / `ePoseFilter`, `m_aGestures` (keyed gestures, see 3.15) with `m_aTrackKeys` (`KeyName`, `fTime`), and the actor: `m_nmFindActor` with `m_eFindActorMode`. `ActorTrack_UseObjectPinForActor` takes the `SeqAct_Interp`'s variable link named `m_nmFindActor` (mostly `Owner`); without the mode (the enum's first value) the name is a Tag (`nor_yeoman_dancer`), `Player` the player. The sequence is cooked as `<set>_<sequence>` (`BIOG_HMM_WI_A.HMM_WI_Asleep_WI_AsleepIdle`), often in the persistent level only.
 - `InterpTrackAnimControl`, as in cutscenes, on the group's actor (`GroupAnimSets` name its sets). The Matinee's `InterpLength` is the pass: 0.07 s to 0.09 s for the vignettes that only set a pose.
 
 **Kismet external variables.** A sequence takes an outside variable through a `SeqVar_External` (`VariableLabel`, `ExpectedType`, `ParentSequence`). The holder of that sequence carries a variable link whose `LinkVar` is the external variable's object name (`SeqVar_External_0`) and whose `LinkedVariables` are the outside ones: the `Sequence` itself, or, for the second game's shared vignettes, a `SequenceReference` whose `oSequenceReference` is the sequence (the sequence's own link is then empty). 116 of the second game's 209 looping gesture tracks reach their actor this way.
@@ -678,12 +678,12 @@ A `BioStage` is the rig a conversation plays on. Its skeletal mesh (`ST_*_mesh`,
 | `fFov` | Float | Horizontal field of view, degrees |
 | `fNearPlane` | Float | Near clip plane, UE3 units |
 | `tDOFData` | Struct | `bEnable`, `fFocusDistance`, `fFocusInnerRadius`: the focus alone, no blur amounts |
-| `fHeightDelta`, `fPitchDelta`, `fYawDelta` | Float | Adjustments; zero on all 4,201 cameras of the Legendary third game |
+| `fHeightDelta`, `fPitchDelta`, `fYawDelta` | Float | Adjustments: units up, degrees added to the camera's pitch and yaw (`camera_frame`); zero on all 4,201 cameras of the Legendary third game |
 | `bDisableHeightAdjustment` | Bool | Turns off the game's height adjustment for the camera |
 
 **First two games.** The stage names a `BioStageType` in `Type` (own or its archetype's). The type holds `m_Mesh` and `m_CameraList`, whose `BioStageCamera` entries have `sCameraTag`, `fFov`, `fNearPlane` and `tDOFData` as above. The stage adjusts them in `m_CameraCustomList`, an array of `BioStageCameraCustom`: `m_sCameraName` (a string, matched to the tag case aside) and `m_fCameraHeightDelta`, `m_fCameraPitchDelta`, `m_fCameraYawDelta`, `m_fCameraFOVDelta`, `m_fCameraNearPlaneDelta`, `m_fCameraFocusInnerRadiusDelta`, `m_fCameraFocusDistanceDelta`, `m_bDisableHeightAdjust`.
 
-`stage_cameras` returns `StageCamera`s with the FOV, near-plane and focus deltas added. The height, pitch and yaw deltas are kept as read: the game applies them in native code with a height adjustment of its own, and the rules are not checked. In the Legendary Edition, 436 of the first game's 447 placed stages and 402 of the second game's 446 find their cameras through `Type` (34 of the second game's name a type in a package that isn't there).
+`stage_cameras` returns `StageCamera`s with the FOV, near-plane and focus deltas added, and the height, pitch and yaw deltas summed (type and custom list). `camera_frame` applies those to the camera's bone frame: the height delta raises it along the stage's up axis, in units, and the pitch and yaw deltas are degrees added to its rotator. The game applies them in native code, so this reading was checked against the marks, not the game. Over the cameras with deltas (351 in the first game, 887 in the second), the view aims nearer a mark 80 units up with them (median 14.0° to 11.9°, and 12.3° to 11.8°). Lowering instead, or pitching the other way, aims worse; the sign of the yaw is not settled by this measure. The game's own height adjustment (off with `bDisableHeightAdjustment` / `m_bDisableHeightAdjust`) is not applied. In the Legendary Edition, 436 of the first game's 447 placed stages and 402 of the second game's 446 find their cameras through `Type` (34 of the second game's name a type in a package that isn't there).
 
 ### 3.15 Conversations (`BioConversation`, `SFXSeqAct_StartConversation`, `BioEvtSysTrackSwitchCamera`) ([`me3_io/conversation.py`](../me3_io/conversation.py))
 
@@ -694,7 +694,7 @@ A conversation is started in a level package and stored in the level's `_LOC_` p
 | Link | Binds |
 | --- | --- |
 | `Stage` | The placed `BioStage` (a `SeqVar_Object`, or a `BioSeqVar_ObjectFindByTag` naming its Tag) |
-| `Owner` | The conversation's owner: a placed actor, or a squad mate by tag (`hench_liara`), given at runtime |
+| `Owner` | The conversation's owner: a placed actor, or a squad mate by tag (`hench_liara`) or by `SFXSeqVar_Hench`, given at runtime |
 | `Node1` to `Node11` | The actors standing on the stage's marks of the same name: the player (`SeqVar_Player`), placed actors, squad mates. The owner is usually on one of them too |
 | `Puppet*`, `Extras` | Puppets and background actors |
 
@@ -716,6 +716,8 @@ A conversation is started in a level package and stored in the level's `_LOC_` p
 - The `SeqAct_Interp`'s `Anchor` link is empty: anchored Move keys (`IMF_AnchorObject`) sit on the conversation's stage.
 - `BioEvtSysTrackSwitchCamera` picks the stage camera. It keeps the cameras in `m_aCameras` (`nmStageSpecificCam`, the stage camera's tag, with `bForceCrossingLineOfAction` and `bUseForNextCamera`) and their times in `m_aTrackKeys` (`fTime`), paired by index. In a sample of the third game's English packages (every 15th), 756 of the 779 such tracks sit on the group named `Conversation`.
 
+- `BioEvtSysTrackGesture` keys gestures and pose changes in `m_aGestures`, paired by index with `m_aTrackKeys` (`fTime`); see *Gestures* below. An actor can have several gesture tracks, alternatives the game picks by the track's `ActiveCondition` (the player's `ETAC_BioSingleHandWeapon` pistol or `ETAC_BioDualHandWeapon` rifle variant).
+
 **What the view shows** (`view_cuts`). Every line that both cuts and switches cameras (235 sampled in the third game) starts with a director cut. The stage camera is live while the director's last cut went to the `Conversation` group (or to any group carrying a SwitchCamera track), and from the start in a line with no cuts. While it is live, each SwitchCamera key cuts to its camera. A cut to another group shows that group's camera. A key at the same time as a cut is taken with it.
 
 Coverage in the Legendary Edition (all level packages, English):
@@ -729,3 +731,20 @@ Coverage in the Legendary Edition (all level packages, English):
 | Stage cameras the lines use / found on their stage | 9,187 / 9,059 | 14,218 / 13,647 | 9,855 / 8,535 |
 
 The cameras not found are named by lines the stage has no camera for (a conversation's lines can be shared by stages), or sit on stages whose type is in a package that isn't there.
+
+**Gestures** (`matinee.GestureKey`, `me3_io/gestures.py`). Each `m_aGestures` entry is a struct:
+
+| Field | Meaning |
+| --- | --- |
+| `nmGestureSet`, `nmGestureAnim` | The gesture played (a sequence of the set, `<set>_<anim>` in the dynamic AnimSets) |
+| `fStartOffset`, `fEndOffset`, `fPlayRate` | The part played: from `fStartOffset` seconds in to `fEndOffset` seconds before the end, at the rate. A gesture lasts (length − start − end) / rate; chained keys meet their next key to within a frame |
+| `fWeight`, `fStartBlendDuration`, `fEndBlendDuration` | Blend over the pose, and its fades |
+| `nmPoseSet`, `nmPoseAnim` | A pose change: the idle the actor holds from here |
+| `nmTransitionSet`, `nmTransitionAnim`, `fTransBlendTime` | The transition into the new pose (with the key's offsets and rate), or the blend time when `bSnapToPose` |
+| `bChainToPrevious`, `aChainedGestures` | The key continues the previous one's sequence (indices of the chained keys) |
+| `bPlayUntilNext`, `bOneShotAnim`, `bTerminateAllGestures`, `bInvalidData` | Repeat until the next key; play once; stop the others; an editor's broken key (left out) |
+| `ePose`, `ePoseFilter`, `eGesture`, `eGestureFilter` | Editor categories |
+
+Over the `_LOC_` packages (English): the third game 50,424 keys on 28,234 of 47,611 tracks (41,791 gestures, 8,396 pose changes), the second 36,841 (31,212, 5,367), the first 40,451 (37,872, 2,619). The gesture sets' sequences are full-body (every bone of the set's `BioAnimSetData`), and wander gestures carry root motion on `Root`. A sequence imported from a gesture package the Legendary Edition doesn't ship (`BIOG_HMM_DL_A`) finds its bone list in `GesturesConfig`.
+
+**Squad mates.** A start action or a group names a squad mate by tag (`hench_<name>`), and the third game's `SFXSeqVar_Hench` by priority (`m_aRealPriorities`: `hench_garrus`, `hench_kaidan`, …; empty for the squad's first or second slot, `m_bFirst` / `m_bSecond`). No level package has them. The game streams in the henchman package `BioH_<Name>_00` (`BioH_Liara_00`, the second game's `BioH_Vixen_00` for Miranda), a small level with the squad mate's pawn placed in it (`SFXPawn_Liara`), whose body, head, hair and headgear come through its archetype (`char_henchmen.Archetypes.Liara.VariantA.LiaraA_Combat`). The second game's pawns carry the `hench_*` tag; the third game's don't. Other variants of the package (`_01` …, `_Explore`, `_NC`) dress the squad mate for a mission. The first game has no henchman packages.
