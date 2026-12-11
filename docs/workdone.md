@@ -277,6 +277,22 @@ Before this work the add-on read only the 2012 Mass Effect 3, and the roadmap li
 
 **Left out** (roadmap L1): terrain light-maps, foliage and decorations, and the rest of the layer materials' graphs.
 
+### Five more of the first game's masters (L5)
+
+Translated from the Legendary Edition's SM5 shader cache like `Opaque_MM` and the APL masters, at time 0 where the shaders animate. They are the first game's most used after the APL masters: 512 of the 2,047 instances in 150 sampled level packages. With the APL masters, 783 of the 2,047 now get their shader's graph.
+
+| Master | What was done |
+| --- | --- |
+| `HMM_ARM_MASTER_MAT` (149, human armour and helmets) | Specular colour from the `SPwr_Stack`'s green, Phong power 100 S.r^0.45, the cube map's reflection (`CubeMap_Intensity_Scalar`, 0.1 to 0.5 on instances) masked by its alpha, and the glow `Diff_Stack`.a x `HMM_ARM_ALL_Emis_Vector` x the pulse at time 0 (0.454). Before, the generic graph used no specular map |
+| `Blank`, `Blank_1sided` (126, hologram cards and screens) | Additive: the card's texture times the video lines and distortion pattern, `Color` and `Intensity`, at the flicker's low point (`Minimum_Intensity`). The generic graph was already close (renders differ by about 2/255 on average) |
+| `ElevatorConsole02_Material01` (99) | Its textures are fixed in the master, not parameters: the generic graph had taken the `Damaged` detail texture for the normal map. Now the console's own normal map, Phong power 27, specular from the shade map's red, and the red lights the normal map's alpha marks (`N.a x (4, 0.01, 0)`). `Emissive` is 0 on all 99, so the toggle colours stay dark |
+| `VI_ARM_NKD_Master_Mat` (76, Avina and the VI heads) | Additive. The VI's diffuse stack seen through the holo distortion, the scan pattern, the rim brightening n^10 and the fade toward the silhouette n^0.9 (n = N.V). Before, the stack's mask channels showed as green and blue lines on a red head. The shader's bump offsets along the view are left out |
+| `Containment_Cells_Master_Mat` (62) | `DiffuseColour` tints only where the diffuse alpha marks it (stripes), instead of the whole prop; specular 1.7 S.rgb x tint, Phong power 70 S.a |
+
+The `Damaged` layers (a detail normal and a darkening) are left out: `Damaged` is 0 on every instance seen.
+
+**Checked:** a bake check (`E:\tests\ME3_Blender_20261210_l5b\check_l5_bake.py`) puts 18 instances of the five families on a plane, bakes the sockets feeding base colour, specular, roughness and emission with Closest sampling and compares them with the shader formulas in NumPy on the decoded textures: worst 99th-percentile error 0.009 (the VI hologram's distorted UVs were checked by render only). Before/after renders of armour (`BIOG_HMM_ARM_LGT_R`), the VI materials on a head, containment cells (`BIOA_UNC13`) and Noveria's holograms and elevator consoles (`BIOA_ICE60`) are in the same folder. The Legendary Blender suite now checks for `holo_card` materials in the first game's Normandy and `hmm_arm` on its armour models, and passes on Blender 5.2.2 and 5.3.0; the 2012 game's Blender suite (5.2.2) and the 192 unit tests pass.
+
 What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3).
 
 ---
@@ -300,3 +316,4 @@ What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3)
 15. The armour tint masters (1.1).
 16. Mass Effect 1 and 2: material names (L4), the Legendary Edition's shader caches (L6), `Opaque_MM` and the APL masters (L5).
 17. Mass Effect 1 and 2: terrain (L1).
+18. Mass Effect 1: five more masters (L5): armour, hologram cards, elevator consoles, VI holograms and containment cells.
