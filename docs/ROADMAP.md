@@ -136,11 +136,11 @@ Conversations (§4.1) are as common here as in the third game: 762 `BioSeqAct_St
 
 These are bigger bets. Each needs a short spike before it's scheduled.
 
-1. **Cinematics.** ◐ Cutscenes are picked from a list in the sidebar. Cutscene cameras with their depth of field, the stages' cameras, characters (with Shepard's face and the NPCs' morph heads), skeletal props, light rigs, moved actors and effects, keyed material parameters and level lights are imported (see [workdone.md](workdone.md) §4). The step still planned:
+1. **Cinematics.** ◐ Cutscenes and stage conversations are picked from lists in the sidebar. Cutscene cameras with their depth of field, the stages' cameras, characters (with Shepard's face and the NPCs' morph heads), skeletal props, light rigs, moved actors and effects, keyed material parameters and level lights are imported (see [workdone.md](workdone.md) §4). The step still planned:
 
    | Step | Effort | Notes |
    | --- | --- | --- |
-   | Conversations | L | In three slices. 1, stage cameras on level import: done. 2, conversation import (M): one `InterpData` per line, cameras cut to the stage cameras or keyed relative to the `BioStage`; needs `BioConversation` parsing. 3 (M): squad-mate stand-ins, gestures named in `BioEvtSysTrackGesture` from AnimSets loaded at runtime, the camera height adjustment |
+   | Conversations | L | In three slices. 1, stage cameras on level import: done. 2, conversation import: done (one line or the default path; stage cameras, performers on their marks, starting poses). 3 (M): squad-mate stand-ins, gestures named in `BioEvtSysTrackGesture` from AnimSets loaded at runtime, the camera height adjustment |
 
    The [cutscene plan](cutscene-plan.md) describes each step and the limits of the finished ones. For the first two games see also §3, L8.
 2. **Facial animation.** FaceFX (`FaceFXAnimSet`) drives morph targets and face bones. It depends on morph-target import and is a large reverse-engineering job.
@@ -154,7 +154,7 @@ Automatic translation of compiled material shaders to node graphs was checked an
 ## 5. Suggested order
 
 1. Baked lighting: the brightness check and the defaults under N7 (the shading itself is done).
-2. Cinematics (§4.1): conversations, after a spike on `BioConversation`.
+2. Cinematics (§4.1): conversations, slice 3 (squad mates and gestures).
 3. Mass Effect 1 and 2: the next masters of L5, then the rest of terrain (L1).
 4. Morph targets (1.1), which facial animation waits on.
 5. The rest of 1.2 and 1.3 as needed.

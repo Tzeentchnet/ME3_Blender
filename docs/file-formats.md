@@ -684,3 +684,48 @@ A `BioStage` is the rig a conversation plays on. Its skeletal mesh (`ST_*_mesh`,
 **First two games.** The stage names a `BioStageType` in `Type` (own or its archetype's). The type holds `m_Mesh` and `m_CameraList`, whose `BioStageCamera` entries have `sCameraTag`, `fFov`, `fNearPlane` and `tDOFData` as above. The stage adjusts them in `m_CameraCustomList`, an array of `BioStageCameraCustom`: `m_sCameraName` (a string, matched to the tag case aside) and `m_fCameraHeightDelta`, `m_fCameraPitchDelta`, `m_fCameraYawDelta`, `m_fCameraFOVDelta`, `m_fCameraNearPlaneDelta`, `m_fCameraFocusInnerRadiusDelta`, `m_fCameraFocusDistanceDelta`, `m_bDisableHeightAdjust`.
 
 `stage_cameras` returns `StageCamera`s with the FOV, near-plane and focus deltas added. The height, pitch and yaw deltas are kept as read: the game applies them in native code with a height adjustment of its own, and the rules are not checked. In the Legendary Edition, 436 of the first game's 447 placed stages and 402 of the second game's 446 find their cameras through `Type` (34 of the second game's name a type in a package that isn't there).
+
+### 3.15 Conversations (`BioConversation`, `SFXSeqAct_StartConversation`, `BioEvtSysTrackSwitchCamera`) ([`me3_io/conversation.py`](../me3_io/conversation.py))
+
+A conversation is started in a level package and stored in the level's `_LOC_` package (`<level>_LOC_INT` for English).
+
+**Start action.** `SFXSeqAct_StartConversation` (the first game: `BioSeqAct_StartConversation`) is a Kismet action. `Conv` is an object reference to the `BioConversation`, an import in the level package (`cat002_shuttle_ride_m_d.cat002_shuttle_ride_m_dlg`). Its variable links bind the cast:
+
+| Link | Binds |
+| --- | --- |
+| `Stage` | The placed `BioStage` (a `SeqVar_Object`, or a `BioSeqVar_ObjectFindByTag` naming its Tag) |
+| `Owner` | The conversation's owner: a placed actor, or a squad mate by tag (`hench_liara`), given at runtime |
+| `Node1` to `Node11` | The actors standing on the stage's marks of the same name: the player (`SeqVar_Player`), placed actors, squad mates. The owner is usually on one of them too |
+| `Puppet*`, `Extras` | Puppets and background actors |
+
+**The conversation.** `BioConversation`'s properties:
+
+| Property | Type | Meaning |
+| --- | --- | --- |
+| `m_StartingList` | Array of Int | Entry indices the conversation can open with |
+| `m_EntryList` | Array of struct | What the other characters say: `ReplyListNew` (`nIndex` into `m_ReplyList`, a `Category`, a paraphrase), `nSpeakerIndex` (-1 the owner, -2 the player, else an index into the speaker list), `nListenerIndex`, `srText` (a string reference into the talk tables), `nExportID`, `nCameraIntimacy`, `bAmbient`, `bNonTextLine`, conditions and plot transitions |
+| `m_ReplyList` | Array of struct | What the player says: `EntryList` (entry indices), `ReplyType`, `srText`, `nExportID`, the same flags |
+| `m_aSpeakerList` | Array of Name | Speaker tags (third game). The first game's `m_SpeakerList` is an array of structs with `sSpeakerTag`; the second game's conversations keep no speaker list |
+| `MatineeSequence` | Object | The Kismet sequence of the lines (`Node_Data_Sequence`). The first game: `m_pEvtSystemSeq` |
+
+`nExportID` ties a node to its line: the sequence holds a `BioSeqEvt_ConvNode` per line, whose `m_nNodeID` is that id and whose output links start the line's `SeqAct_Interp` (directly, or through a `SeqAct_Delay`), and so its `InterpData`. Nodes without an event (most replies on the wheel, and `bNonTextLine` entries) take no time. Events of other conversations in the same package carry other ids; the reader only follows those inside the conversation's sequence.
+
+**A line's `InterpData`** is a Matinee like the cutscenes (3.7), with these differences:
+
+- Groups find their actors by name at runtime in `m_nmSFXFindActor` (and gesture tracks in `m_nmFindActor`): `Owner`, `Player`, `Node1` …, squad mates (`hench_*`), or a level actor's Tag (cameras placed in the level as `shuttle_cam1`).
+- The `SeqAct_Interp`'s `Anchor` link is empty: anchored Move keys (`IMF_AnchorObject`) sit on the conversation's stage.
+- `BioEvtSysTrackSwitchCamera` picks the stage camera. It keeps the cameras in `m_aCameras` (`nmStageSpecificCam`, the stage camera's tag, with `bForceCrossingLineOfAction` and `bUseForNextCamera`) and their times in `m_aTrackKeys` (`fTime`), paired by index. In a sample of the third game's English packages (every 15th), 756 of the 779 such tracks sit on the group named `Conversation`.
+
+**What the view shows** (`view_cuts`). Every line that both cuts and switches cameras (235 sampled in the third game) starts with a director cut. The stage camera is live while the director's last cut went to the `Conversation` group (or to any group carrying a SwitchCamera track), and from the start in a line with no cuts. While it is live, each SwitchCamera key cuts to its camera. A cut to another group shows that group's camera. A key at the same time as a cut is taken with it.
+
+Coverage in the Legendary Edition (all level packages, English):
+
+| | Third game | Second game | First game |
+| --- | --- | --- | --- |
+| Start actions | 1,460 | 1,441 | 749 |
+| Conversations found (no start's conversation missing) | 1,190 | 1,158 | 627 |
+| Stages linked / found | 643 / 643 | 493 / 492 | 361 / 360 |
+| Lines (nodes with a Matinee) / nodes | 35,683 / 60,751 | 26,488 / 39,183 | 27,158 / 40,625 |
+| Stage cameras the lines use / found on their stage | 9,187 / 9,059 | 14,218 / 13,647 | 9,855 / 8,535 |
+
+The cameras not found are named by lines the stage has no camera for (a conversation's lines can be shared by stages), or sit on stages whose type is in a package that isn't there.

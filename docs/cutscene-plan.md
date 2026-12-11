@@ -12,18 +12,18 @@ A cutscene comes in with:
 - the ships, props, emitters and lens flares it moves, shows or switches, with the actors attached to them;
 - the material parameters and level lights it keys.
 
-A level import gives each cinematic stage (`BioStage`) its cameras and performer marks, so a conversation's stage shots can be looked through by hand (see *Stage cameras* below).
+A level import gives each cinematic stage (`BioStage`) its cameras and performer marks (see *Slice 1* below), and *File → Import → Mass Effect Conversation* imports a stage conversation's lines, one or the default path back to back, with the stage's cameras, the performers on their marks and their starting poses (see *Slice 2*).
 
-The data layouts are in [file-formats](file-formats.md) 3.7, 3.8 and 3.14, and the builders in [importer-architecture](importer-architecture.md) 3.5 and 3.8.
+The data layouts are in [file-formats](file-formats.md) 3.7, 3.8, 3.14 and 3.15, and the builders in [importer-architecture](importer-architecture.md) 3.5, 3.8 and 3.9.
 
 ## Planned steps
 
-Conversations are the step left. A survey of the stages and conversations of all three games (below) split it into three slices; the first is done.
+Conversations are the step left. A survey of the stages and conversations of all three games (below) split it into three slices; the first two are done.
 
 | Step | Effort | Depends on |
 | --- | --- | --- |
 | Conversations, slice 1: stage cameras on level import | S | Done |
-| Conversations, slice 2: conversation import | M | `BioConversation` parsing; the stage cameras |
+| Conversations, slice 2: conversation import | M | Done |
 | Conversations, slice 3: squad mates, gestures, camera adjustments | M | Slice 2 |
 
 ### How a stage conversation is wired
@@ -55,15 +55,29 @@ With *Cinematic Stages* set to Hide or Import, each stage rig gets a camera per 
 
 Left open in this slice:
 
-- The stage keeps no blur amounts, so depth of field is off. The focus distance is on the camera, and whether the game focuses the shot is in `me3_dof_enabled`. The blur may come from the line's `BioEvtSysTrackDOF`; slice 2 reads it.
+- The stage keeps no blur amounts, so on a level import depth of field is off. The focus distance is on the camera, and whether the game focuses the shot is in `me3_dof_enabled`. Slice 2 found the blur in the line's `BioEvtSysTrackDOF`, whose keys leave the focus distance to the camera.
 - The height, pitch and yaw adjustments are kept on the camera (`me3_height_delta`, `me3_pitch_delta`, `me3_yaw_delta`, `me3_no_height_adjust`), not applied. The third game's are all zero (4,201 cameras); the first two games' custom lists set them on 343 and 618 cameras.
 
-### Slice 2: conversation import (M)
+### Slice 2: conversation import (done)
 
-- List a level's stage conversations in the sidebar, from its `SFXSeqAct_StartConversation` actions.
-- Import one line, or the default path through the tree back to back. The cutscene builder does the work, with the stage as the anchor and `SwitchCamera` keys becoming cuts to the stage cameras of slice 1.
-- Actors come from the Node links, with the existing player stand-in.
-- Needs `BioConversation` parsing to put the lines in order.
+*File → Import → Mass Effect Conversation* and the sidebar's **Conversations** panel take a level package, list its start actions with their conversation and stage, and import one line (`E<n>` / `R<n>`) or the default path back to back ([file-formats](file-formats.md) 3.15, [importer-architecture](importer-architecture.md) 3.9):
+
+- `BioConversation` is parsed in all three games (entries, replies, speakers, the starting list), and each node is matched to its `InterpData` through the `BioSeqEvt_ConvNode` whose node ID is the node's export ID.
+- The cutscene builder does the work. A line with an empty `Anchor` sits on the stage; `SwitchCamera` keys become cuts to the stage cameras of slice 1, built once and shared by the lines of a play-through, and the director's cuts to groups go to the line's own cameras. The view rule (a stage camera is live while the director's last cut is to the `Conversation` group) is in file-formats 3.15.
+- Depth of field on stage cameras: a line's DOF key without a focus distance takes the camera's own (its `tDOFData`).
+- Actors: the line's groups, with `Owner` and `NodeN` bound by the start action (the player stand-in when they are bound to the player); the performers the line doesn't move stand on their stage mark (`Node1` …, location and yaw of the bone). Each gesture track's starting pose is held on an NLA track.
+
+Coverage, from the `_LOC_` packages of all levels: the third game 1,460 start actions, 1,190 conversations, 643 of 643 stages loaded, 35,683 of 60,751 nodes with a line; 9,187 stage cameras named by lines are found and 128 missing. The second game 1,441 / 1,158 / 492 of 493 (28 stages with no cameras), 14,218 found, 571 missing. The first game 749 / 627 / 360 of 361, 9,855 found, 1,320 missing (its lines name cameras the stage type lacks).
+
+Checked (Legendary Blender suite, `check_conversations`): the third game's shuttle line R0 cuts to stage cameras equal to the level import's (0.00 cm, 0.000°), with the player on Node1 in its starting pose; Jacob's relationship conversation in the second game plays through 11 lines in 1,188 frames sharing 6 stage cameras, each line shown only over its frames; the first game's locker room E0 cuts to `Cam2_0_3`. Renders of the shuttle (R0, E1) and Aria's office (performers Node1 to 4 and 8 on their marks, facing the right way) are in `E:\tests\ME3_Blender_20261211_conversations`.
+
+Left open in this slice:
+
+- Stage cameras with depth of field look softer than the game's: the focus is right (the shuttle's 2.29 m on Shepard at 1.7 m), but the lens has no sharp band (see *Depth of field* in workdone.md).
+- Lines that name a camera the stage lacks keep the previous shot (numbers above).
+- The second game has no speaker list; its speakers are shown as `Speaker<n>`.
+- Lines imported one by one each build their own actors and stage cameras (`.001`); a play-through shares the stage cameras.
+- Characters whose room is in another level (Aria's office is in `BioA_CitHub_Afterlife`) need that level imported too.
 
 ### Slice 3: later (M)
 
