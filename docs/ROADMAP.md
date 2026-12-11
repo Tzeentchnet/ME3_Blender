@@ -136,11 +136,11 @@ Conversations (§4.1) are as common here as in the third game: 762 `BioSeqAct_St
 
 These are bigger bets. Each needs a short spike before it's scheduled.
 
-1. **Cinematics.** ◐ Cutscenes are picked from a list in the sidebar. Cutscene cameras with their depth of field, characters (with Shepard's face and the NPCs' morph heads), skeletal props, light rigs, moved actors and effects, keyed material parameters and level lights are imported (see [workdone.md](workdone.md) §4). The step still planned:
+1. **Cinematics.** ◐ Cutscenes are picked from a list in the sidebar. Cutscene cameras with their depth of field, the stages' cameras, characters (with Shepard's face and the NPCs' morph heads), skeletal props, light rigs, moved actors and effects, keyed material parameters and level lights are imported (see [workdone.md](workdone.md) §4). The step still planned:
 
    | Step | Effort | Notes |
    | --- | --- | --- |
-   | Conversations | L | One `InterpData` per line; cameras relative to the `BioStage`, gestures named in `BioEvtSysTrackGesture` from AnimSets loaded at runtime. Needs `BioConversation` parsing |
+   | Conversations | L | In three slices. 1, stage cameras on level import: done. 2, conversation import (M): one `InterpData` per line, cameras cut to the stage cameras or keyed relative to the `BioStage`; needs `BioConversation` parsing. 3 (M): squad-mate stand-ins, gestures named in `BioEvtSysTrackGesture` from AnimSets loaded at runtime, the camera height adjustment |
 
    The [cutscene plan](cutscene-plan.md) describes each step and the limits of the finished ones. For the first two games see also §3, L8.
 2. **Facial animation.** FaceFX (`FaceFXAnimSet`) drives morph targets and face bones. It depends on morph-target import and is a large reverse-engineering job.

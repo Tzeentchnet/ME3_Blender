@@ -12,25 +12,66 @@ A cutscene comes in with:
 - the ships, props, emitters and lens flares it moves, shows or switches, with the actors attached to them;
 - the material parameters and level lights it keys.
 
-The data layouts are in [file-formats](file-formats.md) 3.7 and 3.8, and the builders in [importer-architecture](importer-architecture.md) 3.8.
+A level import gives each cinematic stage (`BioStage`) its cameras and performer marks, so a conversation's stage shots can be looked through by hand (see *Stage cameras* below).
+
+The data layouts are in [file-formats](file-formats.md) 3.7, 3.8 and 3.14, and the builders in [importer-architecture](importer-architecture.md) 3.5 and 3.8.
 
 ## Planned steps
 
-Conversations are the one step left.
+Conversations are the step left. A survey of the stages and conversations of all three games (below) split it into three slices; the first is done.
 
 | Step | Effort | Depends on |
 | --- | --- | --- |
-| Conversations | L | `BioConversation` parsing; gesture AnimSets |
+| Conversations, slice 1: stage cameras on level import | S | Done |
+| Conversations, slice 2: conversation import | M | `BioConversation` parsing; the stage cameras |
+| Conversations, slice 3: squad mates, gestures, camera adjustments | M | Slice 2 |
 
-### Conversations (L)
+### How a stage conversation is wired
 
-Conversations live in the `_LOC_` packages and work differently from authored cutscenes:
+In-level cinematics that play on a `BioStage` are conversations, in all three games:
 
-- there is one `InterpData` per dialogue line, under `<conversation>.Node_Data_Sequence`;
-- the camera is keyed relative to the conversation's `BioStage`;
-- `BioEvtSysTrackGesture` names gestures (`nmGestureSet` / `nmGestureAnim`) from AnimSets that the game loads at runtime.
+- **The level package.** An `SFXSeqAct_StartConversation` action links `Stage` to the placed `BioStage`, `Node1` to `Node11` to the actors who stand on the stage (the player, stunt actors placed in the level, squad mates by tag or `SFXSeqVar_Hench`), and `Owner`, the `Puppet*` links and `Extras`. `Conv` points at the `BioConversation` in `<level>_LOC_INT`.
+- **The stage.** Its mesh (`ST_*_mesh`) has one bone per camera and one per performer mark (`Node1`, `node11`, `pup1`, …). The camera list is on the stage in the third game (`m_aCameraList`), and on the `BioStageType` the stage names in `Type` in the first two (`m_CameraList`, adjusted per stage by `m_CameraCustomList`). Each camera has a tag, a field of view, a near plane and a focus ([file-formats](file-formats.md) 3.14).
+- **The `_LOC_` package.** The conversation tree (entries and replies), with one `InterpData` per line under `<conversation>.Node_Data_Sequence`. A line picks its camera in one of two ways: `BioEvtSysTrackSwitchCamera` keys name a stage camera, or the director cuts to a camera with its own Move track, as in the cutscenes imported now. `BioEvtSysTrackGesture` names gestures (`nmGestureSet` / `nmGestureAnim`) from AnimSets that the game loads at runtime.
 
-The step needs `BioConversation` parsing to put the lines in order, and a way to find the gesture AnimSets.
+What the survey established (third game, English packages, unless stated):
+
+| Question | Result |
+| --- | --- |
+| How many conversations and lines? | 1,592 conversations, 47,658 lines. 6,401 lines use only stage cameras, 7,286 only Move-track cameras, 3,513 both, and 30,458 set none (they keep the previous shot, or are ambient) |
+| Does a stage camera sit on its bone, looking down +X? | Yes. Over the 495 placed stages with a mesh, the camera bones aim at a node with a median error of 6° (94% within 20°); 4,473 of 4,474 camera tags have a bone |
+| What fills the empty `Anchor` link of 44k lines? | The conversation's stage. Composed on the stage, the `IMF_AnchorObject` keys of 447 paired conversations aim cameras at their targets (median 7°) and put actors 80 units above the floor, a pawn's half-height |
+| How many start actions bind a stage? | 509 of 1,286. The rest are barks and ambient conversations with no cameras |
+| The first two games? | The same scheme: 447 and 446 placed stages, 54k and 70k SwitchCamera tracks in their `_LOC_` packages. 436 and 402 stages find their cameras through `Type`; 34 of the second game's name a type in a package that isn't there |
+
+The survey scripts are in `E:\tests\ME3_Blender_20261211_stages`, the slice 1 checks in `E:\tests\ME3_Blender_20261211_stagecams`.
+
+### Slice 1: stage cameras (done)
+
+With *Cinematic Stages* set to Hide or Import, each stage rig gets a camera per camera-list entry, on the bone its tag names, with the entry's field of view, near plane and focus distance, and an arrows empty per performer mark, all parented to the rig in its collection ([importer-architecture](importer-architecture.md) 3.5, step 4c). With Hide, ticking `<level>_Stages` in the Outliner shows them. Checked:
+
+- on the Cat002 shuttle (third game), the six cameras equal the prototype's within 0.00 cm and 0.00°, and their renders frame the seats where these lines seat Liara;
+- in the Legendary Blender suite, a stage in each game (`BIOA_NOR10_06locker_DSG`, `BioD_Nor_141aJacob`, `BioA_Cat002_050Shuttle`: 11, 19 and 6 cameras) aims within a median 10°, 14° and 31° of a mark 0.8 m up. The shuttle's lines are seated, so its marks sit lower than that.
+
+Left open in this slice:
+
+- The stage keeps no blur amounts, so depth of field is off. The focus distance is on the camera, and whether the game focuses the shot is in `me3_dof_enabled`. The blur may come from the line's `BioEvtSysTrackDOF`; slice 2 reads it.
+- The height, pitch and yaw adjustments are kept on the camera (`me3_height_delta`, `me3_pitch_delta`, `me3_yaw_delta`, `me3_no_height_adjust`), not applied. The third game's are all zero (4,201 cameras); the first two games' custom lists set them on 343 and 618 cameras.
+
+### Slice 2: conversation import (M)
+
+- List a level's stage conversations in the sidebar, from its `SFXSeqAct_StartConversation` actions.
+- Import one line, or the default path through the tree back to back. The cutscene builder does the work, with the stage as the anchor and `SwitchCamera` keys becoming cuts to the stage cameras of slice 1.
+- Actors come from the Node links, with the existing player stand-in.
+- Needs `BioConversation` parsing to put the lines in order.
+
+### Slice 3: later (M)
+
+- Squad-mate stand-ins: squad mates are given to the conversation at runtime, like `hench_*` in cutscenes today.
+- Keyed gestures from the dynamic AnimSets in the `_LOC_` package. Only the starting pose is read now.
+- The game's camera height adjustment and the stored height, pitch and yaw deltas, whose rules are native code and not checked.
+
+Lip sync (FaceFX) and voice stay out of scope.
 
 ## Open items in the finished steps
 

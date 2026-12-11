@@ -663,3 +663,24 @@ Cooking strips a `Material`'s expressions (3.4), but [LegendaryExplorer](https:/
 - **Columns (`graphs`).** `u7` block count, `u7` channel count, then per channel a field byte (`MaterialGraphColumns.Field`, 39 values) and a class-name string. Next, per channel, the blocks it occurs in (`u7` count, then gaps), then each occurrence's byte length. The data follows, channel by channel. One block is a small Unreal package of up to 64 graphs from one source package. Its names, imports (package file, class, outer, name) and exports (class, parent, descriptor bits `Public`/`ExtendedHeader`/`RawData`/`AbsoluteParent`/`ExplicitName`, name, archetype, super, flags) each read from their own field's column, and so do the tagged properties. A property stream is a sequence of `MaterialGraphPropertyCodec.Kind` values (34: `Int`, `Float`, `Object`, `Name`, `Enum`, `Struct`, `LinearColor`, arrays, and `ExpressionReference` / `ExpressionMask` for expression inputs), with the property name, static index and value in their own columns.
 - **Graphs.** The `Material` (or `DecalMaterial`) export's properties hold its inputs (`DiffuseColor`, `Normal`, …) as `ColorMaterialInput`-style structs: `Expression` (an export reference) and `Mask`/`MaskR`…`MaskA`. Its expression exports are its children, with the authored properties (`ParameterName`, `DefaultValue`, `Texture`, `Coordinates`, …). Their class names are the engine's (`MaterialExpressionMultiply`) and BioWare's (`BioMaterialExpressionSpecPower`, which multiplies by 100).
 - **Coverage.** Materials in 150 sampled level packages per game whose root master is in the archive (the run-time `CombinedEffect` variants left aside): 3,192 of 3,195 in the first game, 3,548 of 3,550 in the second and 15,849 of 15,850 in the third. In the 2012 game, 17,192 of 17,226 match the third game's archive by path. A material instance is matched to its graph by its root `Material`'s full path (`MaterialData.root_path`). The match is refused when the cooked master has a parameter the graph lacks, which can happen when the 2012 copy differs.
+
+---
+
+### 3.14 Cinematic Stages (`BioStage`, `BioStageType`) ([`me3_io/stage.py`](../me3_io/stage.py))
+
+A `BioStage` is the rig a conversation plays on. Its skeletal mesh (`ST_*_mesh`, through the stage's mesh component) has one bone per camera and one per performer mark: `Node1`, `node11`, … for the actors a conversation's Node links bind, `pup1`, … for its puppets. A camera sits on the bone its tag names, in the mesh's reference pose, and looks down the bone's +X with +Z up, as a UE3 camera actor does. Composed with the stage's placement, this puts the camera in the world.
+
+**Third game.** The camera list is on the placed stage (or its archetype): `m_aCameraList`, an array of `BioStageCamera`:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `nmCameraTag` | Name | The camera's bone (`cam2_1_1`: the FName `cam2_1` with number 2) |
+| `fFov` | Float | Horizontal field of view, degrees |
+| `fNearPlane` | Float | Near clip plane, UE3 units |
+| `tDOFData` | Struct | `bEnable`, `fFocusDistance`, `fFocusInnerRadius`: the focus alone, no blur amounts |
+| `fHeightDelta`, `fPitchDelta`, `fYawDelta` | Float | Adjustments; zero on all 4,201 cameras of the Legendary third game |
+| `bDisableHeightAdjustment` | Bool | Turns off the game's height adjustment for the camera |
+
+**First two games.** The stage names a `BioStageType` in `Type` (own or its archetype's). The type holds `m_Mesh` and `m_CameraList`, whose `BioStageCamera` entries have `sCameraTag`, `fFov`, `fNearPlane` and `tDOFData` as above. The stage adjusts them in `m_CameraCustomList`, an array of `BioStageCameraCustom`: `m_sCameraName` (a string, matched to the tag case aside) and `m_fCameraHeightDelta`, `m_fCameraPitchDelta`, `m_fCameraYawDelta`, `m_fCameraFOVDelta`, `m_fCameraNearPlaneDelta`, `m_fCameraFocusInnerRadiusDelta`, `m_fCameraFocusDistanceDelta`, `m_bDisableHeightAdjust`.
+
+`stage_cameras` returns `StageCamera`s with the FOV, near-plane and focus deltas added. The height, pitch and yaw deltas are kept as read: the game applies them in native code with a height adjustment of its own, and the rules are not checked. In the Legendary Edition, 436 of the first game's 447 placed stages and 402 of the second game's 446 find their cameras through `Type` (34 of the second game's name a type in a package that isn't there).
