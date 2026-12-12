@@ -5,6 +5,7 @@ from __future__ import annotations
 import bpy
 from bpy.props import PointerProperty, StringProperty
 
+from .ui.assets import ASSET_CLASSES, clear_index_jobs
 from .ui.operators import (
     IMPORT_SCENE_OT_me3_animset,
     IMPORT_SCENE_OT_me3_conversation,
@@ -22,25 +23,7 @@ from .ui.operators import (
     ME3_OT_select_sublevels,
     clear_resolver_cache,
 )
-from .ui.panels import (
-    ME3AnimSequenceItem,
-    ME3ConvLineItem,
-    ME3ConversationItem,
-    ME3CutsceneItem,
-    ME3LevelListItem,
-    ME3SceneProperties,
-    ME3SubLevelItem,
-    ME3_UL_anim_list,
-    ME3_UL_conv_line_list,
-    ME3_UL_conversation_list,
-    ME3_UL_cutscene_list,
-    ME3_UL_level_list,
-    ME3_UL_sublevel_list,
-    VIEW3D_PT_me3_animations,
-    VIEW3D_PT_me3_conversations,
-    VIEW3D_PT_me3_cutscenes,
-    VIEW3D_PT_me3_importer,
-)
+from .ui.panels import PANEL_CLASSES, ME3SceneProperties
 
 
 class ME3AddonPreferences(bpy.types.AddonPreferences):
@@ -66,21 +49,7 @@ def _menu_func_import(self, context):
     self.layout.operator(IMPORT_SCENE_OT_me3_conversation.bl_idname, text="Mass Effect Conversation (.pcc)")
 
 
-_CLASSES = (
-    ME3AddonPreferences,
-    ME3LevelListItem,
-    ME3SubLevelItem,
-    ME3AnimSequenceItem,
-    ME3CutsceneItem,
-    ME3ConversationItem,
-    ME3ConvLineItem,
-    ME3SceneProperties,
-    ME3_UL_level_list,
-    ME3_UL_sublevel_list,
-    ME3_UL_anim_list,
-    ME3_UL_cutscene_list,
-    ME3_UL_conversation_list,
-    ME3_UL_conv_line_list,
+_OPERATOR_CLASSES = (
     ME3_OT_scan_install,
     ME3_OT_import_selected_level,
     IMPORT_SCENE_OT_me3_level,
@@ -95,11 +64,10 @@ _CLASSES = (
     ME3_OT_list_conversations,
     ME3_OT_select_sublevels,
     ME3_OT_list_sublevels,
-    VIEW3D_PT_me3_importer,
-    VIEW3D_PT_me3_animations,
-    VIEW3D_PT_me3_cutscenes,
-    VIEW3D_PT_me3_conversations,
 )
+
+# Property groups and lists before the panels that use them (PANEL_CLASSES keeps that order)
+_CLASSES = (ME3AddonPreferences,) + _OPERATOR_CLASSES + ASSET_CLASSES + PANEL_CLASSES
 
 
 def register():
@@ -115,4 +83,5 @@ def unregister():
         del bpy.types.Scene.me3_props
     for cls in reversed(_CLASSES):
         bpy.utils.unregister_class(cls)
+    clear_index_jobs()
     clear_resolver_cache()

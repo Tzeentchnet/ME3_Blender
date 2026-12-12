@@ -6,7 +6,8 @@
 
 | | |
 | --- | --- |
-| **Levels** | Persistent levels with their streaming sub-levels: meshes, characters, lights (with their lighting channels), terrain, foliage, decals and cinematic stages, organised into collections. Optional baked light-maps give the in-game look without re-lighting |
+| **Levels** | Whole maps with their streaming sub-levels (including the areas hub levels stream in turn): meshes, characters, lights (with their lighting channels), terrain, foliage, decals and cinematic stages, organised into collections. Optional baked light-maps give the in-game look without re-lighting |
+| **Assets** | The game's models browsed by category: characters (whole, or one part), weapons with their in-game names, vehicles, props, architecture, effects and AnimSets, each in groups, with import options of their own |
 | **Models** | Static meshes, and skeletal meshes with their armatures, weights and sockets. Heads, hair and headgear are bound to the body, and characters get their customised faces (morph heads) |
 | **Materials** | Node materials with block-compressed textures packed into the `.blend`. Hand-built graphs for many master materials, and the Legendary Edition's authored material graphs translated into Blender nodes |
 | **Animations** | AnimSequences as Blender 5 layered Actions, picked one by one or imported in bulk. Placed characters can loop their in-game idle |
@@ -37,9 +38,9 @@ DLC is read in place, from the 2012 game's `Default.sfar` archives or the Legend
 ## Quick start
 
 1. Open **3D Viewport → Sidebar (N) → Mass Explorer** and set **Game Directory** to your game folder.
-2. Click **Scan Game Installation**.
-3. Pick a level, choose which sub-levels to tick, and click **Import Selected Level**.
-4. Use the **Animations**, **Cutscenes** and **Conversations** sub-panels, or **File → Import**, for the rest.
+2. Click **Scan Game Installation**. The first scan of a game also sorts its models into categories in the background (10 to 30 seconds), and later scans reuse the result.
+3. Under **Browse**, keep **Levels**: pick a map, choose which sub-levels to tick, and click **Import <map> (Whole Map)**. Or pick **Characters**, **Weapons**, **Vehicles**, **Props** or another category, and import single assets.
+4. With the map picked, the **Cutscenes** and **Conversations** sub-panels list the cutscenes and conversations that play in it, step by step. The **Animations** sub-panel puts animations on an armature. **File → Import** takes any `.pcc` file.
 
 The [usage guide](USAGE.md) walks through each import in detail.
 
@@ -76,7 +77,7 @@ The root can be the Mass Effect 3 folder, its `BIOGame` folder, the `Mass Effect
 | Hide Volumetrics | On | Hide light shafts, glow shells and fog sheets in the viewport (they still render) |
 | Max Tex Size | 1024 | Largest mip imported: 512 to 4096 px |
 
-For each option's full behaviour, see [USAGE.md](USAGE.md#level-options). The cutscene, conversation, model and animation imports have options of their own. They are listed in [USAGE.md](USAGE.md#file--import-menu).
+For each option's full behaviour, see [USAGE.md](USAGE.md#level-options). Assets browsed by category, cutscenes, conversations, models and animations have options of their own. They are listed in [USAGE.md](USAGE.md#asset-import-options) and [USAGE.md](USAGE.md#file--import-menu).
 
 ### Environment variables
 
@@ -88,7 +89,7 @@ For each option's full behaviour, see [USAGE.md](USAGE.md#level-options). The cu
 
 ## Documentation
 
-- [USAGE.md](USAGE.md): the full user guide, covering every option, baked lighting, cutscenes, conversations, conventions and limitations
+- [USAGE.md](USAGE.md): the full user guide, covering every option, baked lighting, the asset categories, cutscenes, conversations, conventions and limitations
 - [docs/materials.md](docs/materials.md): how materials are rebuilt, the authored graphs, and the hand-built masters
 - [docs/development.md](docs/development.md): development setup, tests, building and project layout
 - [docs/](docs/README.md): file formats, importer architecture, roadmap and the record of finished work

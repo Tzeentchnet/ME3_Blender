@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import io
 import os
 import struct
 import zlib
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Tuple
 
 from . import oodle
@@ -51,6 +52,24 @@ class ExportEntry:
     class_name: str = ""
 
 
+@dataclass(slots=True)
+class _Summary:
+    """Where the tables are in the decompressed package, and its compressed chunks."""
+
+    name_count: int = 0
+    name_offset: int = 0
+    export_count: int = 0
+    export_offset: int = 0
+    import_count: int = 0
+    import_offset: int = 0
+    # (uncompressed offset, uncompressed size, compressed offset, compressed size)
+    chunks: List[Tuple[int, int, int, int]] = field(default_factory=list)
+
+
+# Bytes read for a package summary when reading only its tables (more is read when it is longer)
+_SUMMARY_READ = 1 << 16
+
+
 _POOL: Optional[ThreadPoolExecutor] = None
 
 
@@ -67,12 +86,12 @@ class ME3Package:
     `game` is the profile of the game it was cooked for, read from the header versions.
     """
 
-    def __init__(self, path: str, raw_bytes: Optional[bytes] = None) -> None:
+    def __init__(self, path: str, raw_bytes: Optional[bytes] = None, tables_only: bool = False) -> None:
+        """`tables_only`: read just the name, import and export tables (decoding only the blocks
+        that hold them), for indexing a whole install; the exports' data is then not available."""
         self.path = path
         self.name = os.path.splitext(os.path.basename(path))[0]
-        if raw_bytes is None:
-            with open(path, "rb") as f:
-                raw_bytes = f.read()
+        self.tables_only = tables_only
 
         self.game: GameProfile = None  # type: ignore[assignment]  # set by _parse
         self.version: int = 0
@@ -94,10 +113,26 @@ class ME3Package:
         # Derived data readers keep with the package, so it lives exactly as long (level.actor_index)
         self.memo: Dict[str, object] = {}
 
+        if tables_only:
+            try:
+                if raw_bytes is not None:
+                    self._parse_tables_only(io.BytesIO(raw_bytes))
+                else:
+                    with open(path, "rb") as f:
+                        self._parse_tables_only(f)
+                return
+            except (EOFError, struct.error, IndexError):
+                # The tables ran past the blocks read for them (a header size that understates
+                # them): read the whole package, then drop its data
+                self.names, self.imports, self.exports = [], [], []
+                self._exports_by_class, self._exports_by_path, self._path_cache = {}, {}, {}
+        if raw_bytes is None:
+            with open(path, "rb") as f:
+                raw_bytes = f.read()
         self._parse(raw_bytes)
 
-    def _parse(self, raw: bytes) -> None:
-        r = BinaryReader(raw)
+    def _read_summary(self, r: BinaryReader) -> "_Summary":
+        """The package summary up to the compressed chunk table; sets the header fields."""
         sig = r.read_u32()
         if sig != PCC_MAGIC:
             raise ValueError(f"Invalid PCC magic {sig:#x} in {self.path}")
@@ -111,12 +146,13 @@ class ME3Package:
         if self.game.package_type_id:
             _package_type_id = r.read_u32()
 
-        name_count = r.read_i32()
-        name_offset = r.read_i32()
-        export_count = r.read_i32()
-        export_offset = r.read_i32()
-        import_count = r.read_i32()
-        import_offset = r.read_i32()
+        sm = _Summary()
+        sm.name_count = r.read_i32()
+        sm.name_offset = r.read_i32()
+        sm.export_count = r.read_i32()
+        sm.export_offset = r.read_i32()
+        sm.import_count = r.read_i32()
+        sm.import_offset = r.read_i32()
         _depends_offset = r.read_i32()
         _unk_offset = r.read_i32()
 
@@ -132,13 +168,40 @@ class ME3Package:
 
         self.compression_flags = r.read_u32()
         chunk_count = r.read_i32()
-
         if (self.package_flags & PKG_STORE_COMPRESSED) and chunk_count > 0:
-            chunks = [r.unpack("<IIII") for _ in range(chunk_count)]
-            max_end = max(uoff + usize for uoff, usize, _, _ in chunks)
+            sm.chunks = [r.unpack("<IIII") for _ in range(chunk_count)]
+        return sm
+
+    def _decode_blocks(self, buf: bytearray, blocks: List[Tuple[int, bytes, int]]) -> None:
+        """Decompress (output offset, compressed bytes, size) blocks into `buf`."""
+        if self.compression_flags == COMPRESSION_ZLIB:
+            # zlib releases the GIL, so a package's blocks decompress in parallel.
+            decoded = _decompress_pool().map(zlib.decompress, [b[1] for b in blocks])
+            for (out_pos, _comp, bu), dec in zip(blocks, decoded):
+                if len(dec) != bu:
+                    raise ValueError(f"Chunk block size mismatch: {len(dec)} != {bu}")
+                buf[out_pos:out_pos + bu] = dec
+        elif self.compression_flags == COMPRESSION_OODLE:
+            if not oodle.is_available():
+                near = oodle.find_library_near(self.path)
+                if near:
+                    oodle.register_library(near)
+            # Blocks decode straight into the package buffer, in parallel (ctypes releases the GIL)
+            list(_decompress_pool().map(lambda b: oodle.decompress_into(b[1], buf, b[0], b[2]), blocks))
+        elif self.compression_flags == COMPRESSION_NONE:
+            for out_pos, comp, bu in blocks:
+                buf[out_pos:out_pos + bu] = comp
+        else:
+            # 2 = LZO, 4 = LZX, 8 = LZMA: the 2007 / 2010 games and console builds
+            raise NotImplementedError(f"Unsupported PCC compression_flags={self.compression_flags} in {self.path}")
+
+    def _parse(self, raw: bytes) -> None:
+        sm = self._read_summary(BinaryReader(raw))
+        if sm.chunks:
+            max_end = max(uoff + usize for uoff, usize, _, _ in sm.chunks)
             buf = bytearray(max_end)
             blocks: List[Tuple[int, bytes, int]] = []  # (output offset, compressed bytes, size)
-            for uoff, usize, coff, _csize in chunks:
+            for uoff, usize, coff, _csize in sm.chunks:
                 cr = BinaryReader(raw, coff)
                 csig = cr.read_u32()
                 if csig != PCC_MAGIC:
@@ -154,39 +217,78 @@ class ME3Package:
                 for bc, bu in blks:
                     blocks.append((out_pos, cr.read_bytes(bc), bu))
                     out_pos += bu
-            if self.compression_flags == COMPRESSION_ZLIB:
-                # zlib releases the GIL, so a package's blocks decompress in parallel.
-                decoded = _decompress_pool().map(zlib.decompress, [b[1] for b in blocks])
-                for (out_pos, _comp, bu), dec in zip(blocks, decoded):
-                    if len(dec) != bu:
-                        raise ValueError(f"Chunk block size mismatch: {len(dec)} != {bu}")
-                    buf[out_pos:out_pos + bu] = dec
-            elif self.compression_flags == COMPRESSION_OODLE:
-                if not oodle.is_available():
-                    near = oodle.find_library_near(self.path)
-                    if near:
-                        oodle.register_library(near)
-                # Blocks decode straight into the package buffer, in parallel (ctypes releases the GIL)
-                list(_decompress_pool().map(lambda b: oodle.decompress_into(b[1], buf, b[0], b[2]), blocks))
-            elif self.compression_flags == COMPRESSION_NONE:
-                for out_pos, comp, bu in blocks:
-                    buf[out_pos:out_pos + bu] = comp
-            else:
-                # 2 = LZO, 4 = LZX, 8 = LZMA: the 2007 / 2010 games and console builds
-                raise NotImplementedError(f"Unsupported PCC compression_flags={self.compression_flags} in {self.path}")
+            self._decode_blocks(buf, blocks)
             self._buffer = bytes(buf)
         else:
             self._buffer = raw
+        self._parse_tables(sm)
 
+    def _parse_tables_only(self, f) -> None:
+        """Read the summary, then decode only the blocks that overlap the tables."""
+        head = f.read(_SUMMARY_READ)
+        try:
+            sm = self._read_summary(BinaryReader(head))
+        except (struct.error, IndexError, ValueError) as ex:
+            if len(head) < _SUMMARY_READ or "magic" in str(ex):
+                raise
+            f.seek(0)  # a summary past the first read (thousands of generations or chunks)
+            head = f.read()
+            sm = self._read_summary(BinaryReader(head))
+        lo = min(sm.name_offset, sm.import_offset, sm.export_offset)
+        # The tables end by the first export's data (the header size); an export entry is at least
+        # 68 bytes, an import 28, in case a header understates them
+        hi = max(
+            self.total_header_size,
+            sm.name_offset + 1,
+            sm.import_offset + sm.import_count * 28,
+            sm.export_offset + sm.export_count * 72,
+        )
+        if not sm.chunks:
+            f.seek(0)
+            self._buffer = f.read(hi)
+            self._parse_tables(sm)
+            return
+        first_u = min(uoff for uoff, _, _, _ in sm.chunks)
+        blocks: List[Tuple[int, bytes, int]] = []
+        for uoff, usize, coff, _csize in sm.chunks:
+            if uoff >= hi or uoff + usize <= lo:
+                continue
+            f.seek(coff)
+            ch = f.read(16)
+            csig, blk_size, _sum_c, sum_u = struct.unpack("<IIII", ch)
+            if csig != PCC_MAGIC:
+                raise ValueError(f"Invalid chunk signature {csig:#x} in {self.path}")
+            if blk_size == 0:
+                blk_size = 0x20000
+            num_blks = (sum_u + blk_size - 1) // blk_size
+            table = f.read(num_blks * 8)
+            data_pos = coff + 16 + num_blks * 8
+            out_pos = uoff
+            for i in range(num_blks):
+                bc, bu = struct.unpack_from("<II", table, i * 8)
+                if out_pos < hi and out_pos + bu > lo:
+                    f.seek(data_pos)
+                    blocks.append((out_pos, f.read(bc), bu))
+                data_pos += bc
+                out_pos += bu
+        end = max([hi] + [b[0] + b[2] for b in blocks])
+        buf = bytearray(end)
+        pre = min(first_u, len(head), end)
+        buf[:pre] = head[:pre]  # a summary region the chunks don't cover is stored as is
+        self._decode_blocks(buf, blocks)
+        self._buffer = bytes(buf)
+        self._parse_tables(sm)
+
+    def _parse_tables(self, sm: "_Summary") -> None:
         br = BinaryReader(self._buffer)
 
         # Parse Name Table
-        br.seek(name_offset)
-        self.names = [br.read_fstring() for _ in range(name_count)]
+        br.seek(sm.name_offset)
+        self.names = [br.read_fstring() for _ in range(sm.name_count)]
 
         # Parse Import Table (28 bytes each)
-        br.seek(import_offset)
-        for i in range(import_count):
+        br.seek(sm.import_offset)
+        for i in range(sm.import_count):
             cp_idx, _cp_num, cl_idx, _cl_num, outer_idx, obj_idx, obj_num = br.unpack("<iiiiiii")
             self.imports.append(
                 ImportEntry(
@@ -200,8 +302,8 @@ class ME3Package:
             )
 
         # Parse Export Table
-        br.seek(export_offset)
-        for i in range(export_count):
+        br.seek(sm.export_offset)
+        for i in range(sm.export_count):
             cls_i, sup_i, out_i, name_i, name_n, arch_i, flags, size, off, eflags, gcnt = br.unpack("<iiiiiiQIIii")
             if gcnt > 0:
                 br.skip(gcnt * 4)
@@ -223,6 +325,8 @@ class ME3Package:
                     package_flags=pflags,
                 )
             )
+        if self.tables_only:
+            self._buffer = b""  # the tables are read; the rest of the buffer is not the package's
 
         # Resolve export class names & build lookup tables
         for exp in self.exports:
@@ -336,6 +440,8 @@ class ME3Package:
         return len(self._buffer)
 
     def get_export_bytes(self, exp: ExportEntry) -> memoryview:
+        if self.tables_only:
+            raise ValueError(f"{self.name} was read for its tables only: export data is not available")
         start = exp.serial_offset
         end = start + exp.serial_size
         return memoryview(self._buffer)[start:end]

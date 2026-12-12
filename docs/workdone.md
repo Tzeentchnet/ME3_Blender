@@ -607,6 +607,12 @@ What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3)
 
 ---
 
+### Asset categories, hub levels and the cinematic panels' steps
+
+- **Hub levels.** `BioP_CerJcb` imported as two directional lights: it streams only `BioA_CerJcb` and `BioD_CerJcb` (and `BioP_Global`, `BioSnd_CerJcb`), and those two are hubs whose own `LevelStreamingKismet` list the 61 real areas. A survey of every map found such hubs in 42 of 62 maps of the Legendary Edition's third game, 31 of 41 of the 2012 game's and 71 of 77 of the second game's (most of the extra levels there being `BioP_Global`'s squad, which is not followed), and in one of the first game's 43. The level import now follows a sub-level's own streaming list (`hub_streaming_levels`, offsets added); the sidebar lists hub levels' areas indented under them. Through the installed extension, `BioP_CerJcb` now imports 65 levels: 4,861 meshes, 323 lights and 62 skeletal actors in 28 s. Other maps that gain: the third game's ProMar (+49 levels), KroN7a (+39), ProEar (+31), Cat002 (+10); the second game's ArvLvl2 (+37).
+- **Asset categories.** After a scan the sidebar browses the game's models by category (Characters, Weapons, Vehicles, Props, Architecture, Effects, Animations, Other), in groups, with options of their own (`me3_io/asset_index.py`, `ui/assets.py`). Packages are read tables only (7 ms each instead of 80 ms); building the index takes 12 s (first game) to 31 s (Legendary third game: 10,968 assets) and is cached per install. Weapons named in the game carry their name (`WPN_ASLi_MDL (Argus)`); squad mates', enemies' and player packages import whole.
+- **Cutscenes and conversations** start from the picked map: the panels list the map's packages that hold cutscenes or start conversations (from the index), say whether the map is in the scene and offer to import it, and number their steps. The import dialogs group their options (*Timeline & Cameras*, *Cast*, *Shepard*, *Lighting & Materials*, *Textures*).
+
 ## 6. Order the work was done in
 
 1. Release 1.0.1 in full.
@@ -644,3 +650,4 @@ What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3)
 33. Cinematics: the first game's squad mates, built from their pawn types' appearances.
 34. Cinematics: the first game's conversation characters, named by their gesture tracks, on the stage's marks.
 35. Cinematics: the second game's players from its shared sequences (and the first and third games' sequence outputs and named variables).
+36. Hub levels followed on level import; the sidebar's asset categories; the cinematic panels start from the map.

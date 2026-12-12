@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Collection, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
+from typing import Callable, Collection, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
 
@@ -300,17 +300,18 @@ def actor_index(pkg: ME3Package) -> Dict[int, ActorInfo]:
         tag = props.get("Tag")
         base = props.get("Base", 0)
         bone = props.get("BaseBoneName")
-        ds = _prop_ci(props, "DrawScale", default=1.0)
+        inherited = archetype_actor_props(pkg, exp, props)
+        ds = _actor_prop(props, inherited, "DrawScale", default=1.0)
         info = ActorInfo(
             uindex=exp.uindex,
             name=f"{exp.object_name}_{exp.object_number - 1}" if exp.object_number > 0 else exp.object_name,
             class_name=exp.class_name,
             tag=str(tag) if tag is not None and str(tag) != "None" else "",
-            location=_vec3(_prop_ci(props, "location", "Location"), (0.0, 0.0, 0.0)),
-            rotation=_vec3(_prop_ci(props, "Rotation"), (0, 0, 0)),
+            location=_vec3(_actor_prop(props, inherited, "Location"), (0.0, 0.0, 0.0)),
+            rotation=_vec3(_actor_prop(props, inherited, "Rotation"), (0, 0, 0)),
             draw_scale=float(ds) if isinstance(ds, (int, float)) else 1.0,
-            draw_scale3d=_vec3(_prop_ci(props, "DrawScale3D"), (1.0, 1.0, 1.0)),
-            hidden=bool(props.get("bHidden", False)),
+            draw_scale3d=_vec3(_actor_prop(props, inherited, "DrawScale3D"), (1.0, 1.0, 1.0)),
+            hidden=bool(_actor_prop(props, inherited, "bHidden", default=False)),
             base=base if isinstance(base, int) and base > 0 else 0,
             base_bone=str(bone) if bone is not None and str(bone) != "None" else "",
         )
@@ -362,12 +363,93 @@ def _prop_ci(props: PropertyCollection, *names: str, default=None):
     return default
 
 
-def _actor_matrix(props: PropertyCollection, default_scale3d: Tuple[float, float, float] = (1.0, 1.0, 1.0)) -> Tuple[float, ...]:
-    """`default_scale3d`: the class's DrawScale3D, for an actor that does not set its own."""
-    loc = _prop_ci(props, "location", "Location", default=(0.0, 0.0, 0.0))
-    rot = _prop_ci(props, "Rotation", default=(0, 0, 0))
-    ds = float(_prop_ci(props, "DrawScale", default=1.0) or 1.0)
-    ds3 = _prop_ci(props, "DrawScale3D", default=default_scale3d)
+# What a placed actor takes from its archetype when it does not save its own (lower case)
+_ARCHETYPE_ACTOR_KEYS = ("location", "rotation", "drawscale", "drawscale3d", "prepivot", "bhidden")
+
+
+def in_level(pkg: ME3Package, exp: ExportEntry) -> bool:
+    """True for an actor placed in a level (its outers reach a Level). The actors of a Prefab
+    (BioVFX_Env_Galaxymap.Prefabs.<prefab>.<prefab>_Arc0) and archetypes kept in a package folder
+    are templates: the game spawns only the level's copies of them."""
+    seen = set()
+    e: Optional[ExportEntry] = exp
+    while e is not None and e.uindex not in seen:
+        seen.add(e.uindex)
+        if e.class_name == "Level":
+            return True
+        e = pkg.get_export(e.outer_index) if e.outer_index > 0 else None
+    return False
+
+
+def archetype_actor_props(
+    pkg: ME3Package,
+    exp: ExportEntry,
+    props: PropertyCollection,
+    resolver: Optional[AssetResolver] = None,
+) -> Dict[str, object]:
+    """The transform keys and bHidden (lower case) an actor leaves to its archetype chain.
+
+    A package saves only what differs from the archetype, so a prefab's copy of an actor keeps
+    the prefab's DrawScale3D, Rotation, ... there: BioA_Nor_210CIC's Normandy hologram
+    (SkeletalMeshActor_2) has its 0.035 scale only on Nor2_Deck_Hologram_wUpgrades_Prefab_Arc0.
+    Class defaults (Default__*) are left to the callers' own defaults."""
+    own = {it.name.lower() for it in props.items if it.array_index == 0}
+    want = [k for k in _ARCHETYPE_ACTOR_KEYS if k not in own]
+    out: Dict[str, object] = {}
+    cur_pkg, cur_exp = pkg, exp
+    seen = set()
+    for _ in range(8):
+        if not want:
+            break
+        arch_uid = cur_exp.archetype_index
+        if arch_uid == 0 or (id(cur_pkg), arch_uid) in seen:
+            break
+        seen.add((id(cur_pkg), arch_uid))
+        if cur_pkg.resolve_object_name(arch_uid).startswith("Default__"):
+            break  # not resolved: that would load the class's package for every actor
+        ares = (
+            resolver.resolve_object(cur_pkg, arch_uid)
+            if resolver
+            else ((cur_pkg, cur_pkg.get_export(arch_uid)) if arch_uid > 0 else None)
+        )
+        if ares is None or ares[1] is None:
+            break
+        cur_pkg, cur_exp = ares
+        try:
+            aprops, _ = parse_export_properties(cur_pkg, cur_exp)
+        except Exception as ex:
+            note_issue(resolver, "actor archetype", f"{cur_pkg.name}.{cur_exp.object_name}", ex)
+            break
+        alow = {it.name.lower(): it.value for it in aprops.items if it.array_index == 0}
+        for k in list(want):
+            if k in alow:
+                out[k] = alow[k]
+                want.remove(k)
+    return out
+
+
+_MISSING = object()
+
+
+def _actor_prop(props: PropertyCollection, inherited: Optional[Dict[str, object]], name: str, default=None):
+    """`name` from the actor's own properties, else from its archetypes (archetype_actor_props)."""
+    v = _prop_ci(props, name, default=_MISSING)
+    if v is _MISSING:
+        v = (inherited or {}).get(name.lower(), default)
+    return v
+
+
+def _actor_matrix(
+    props: PropertyCollection,
+    default_scale3d: Tuple[float, float, float] = (1.0, 1.0, 1.0),
+    inherited: Optional[Dict[str, object]] = None,
+) -> Tuple[float, ...]:
+    """`default_scale3d`: the class's DrawScale3D, for an actor that does not set its own.
+    `inherited`: what its archetypes set (archetype_actor_props)."""
+    loc = _actor_prop(props, inherited, "Location", default=(0.0, 0.0, 0.0))
+    rot = _actor_prop(props, inherited, "Rotation", default=(0, 0, 0))
+    ds = float(_actor_prop(props, inherited, "DrawScale", default=1.0) or 1.0)
+    ds3 = _actor_prop(props, inherited, "DrawScale3D", default=default_scale3d)
     if not isinstance(loc, tuple) or len(loc) != 3:
         loc = (0.0, 0.0, 0.0)
     if not isinstance(rot, tuple) or len(rot) != 3:
@@ -375,7 +457,7 @@ def _actor_matrix(props: PropertyCollection, default_scale3d: Tuple[float, float
     if not isinstance(ds3, tuple) or len(ds3) != 3:
         ds3 = default_scale3d
     base_mat = compose_ue3_matrix(loc, rot, ds, ds3)
-    pre_pivot = _prop_ci(props, "PrePivot", default=None)
+    pre_pivot = _actor_prop(props, inherited, "PrePivot", default=None)
     if isinstance(pre_pivot, tuple) and len(pre_pivot) == 3 and any(abs(v) > 1e-6 for v in pre_pivot):
         pre_mat = (
             1.0, 0.0, 0.0, 0.0,
@@ -759,30 +841,88 @@ def select_streaming_levels(
     only: Optional[Collection[str]] = None,
     max_levels: int = 0,
     game: GameProfile = ME3,
+    listed: Optional[Collection[str]] = None,
+    visited: Optional[Set[str]] = None,
 ) -> List[StreamingLevelRef]:
     """The streaming levels a level import loads, in World order.
 
     Leaves out the root itself, repeats, and the levels with nothing to see: localisation
     (`_LOC_`) and sound levels (BioS_*; the first game's *_SND). `only` (lower-case package
     names) keeps just the ticked levels; without it, design levels (BioD_*; the first game's
-    *_DSG, *_PLC, *_CIN) follow `include_design_levels`. `max_levels` caps the list before
-    filtering (0 = all). `game` says how the game names its levels.
+    *_DSG, *_PLC, *_CIN) follow `include_design_levels`. With `listed` (the names the checklist
+    shows), `only` decides only for those: a level it doesn't show (one a hub streams, see
+    hub_streaming_levels) follows `include_design_levels`. `max_levels` caps the list before
+    filtering (0 = all). `game` says how the game names its levels. `visited` (lower-case names)
+    carries the levels already seen across calls; every level of `refs` is added to it, picked or not.
     """
     if max_levels > 0:
         refs = refs[:max_levels]
-    visited = {root_name.lower()}
+    if visited is None:
+        visited = set()
+    visited.add(root_name.lower())
     out: List[StreamingLevelRef] = []
     for sref in refs:
         low = sref.package_name.lower()
         if low in visited or game.is_skipped_level(low):
             continue
         visited.add(low)
-        if only is not None:
+        if only is not None and (listed is None or low in listed):
             if low not in only:
                 continue
         elif not include_design_levels and game.is_design_level(low):
             continue
         out.append(sref)
+    return out
+
+
+def hub_streaming_levels(
+    hub: StreamingLevelRef,
+    hub_refs: Sequence[StreamingLevelRef],
+    game: GameProfile = ME3,
+) -> List[StreamingLevelRef]:
+    """The levels a streamed sub-level streams itself, offset by the hub's own offset.
+
+    Many maps stream their areas through hub levels: BioP_CerJcb streams BioA_CerJcb and
+    BioD_CerJcb, whose own StreamingLevels hold the facility's 22 art and 39 design levels (the
+    hub itself holds only two lights). Only a hub that is a sub-level of a map is followed, and
+    only to levels: BioP_Global streams the henchmen's BioH_* packages, the party the game
+    spawns, which are not part of the map. Empty for any other `hub`."""
+    if not game.is_sub_level(hub.package_name.lower()):
+        return []
+    ox, oy, oz = hub.offset
+    out: List[StreamingLevelRef] = []
+    for r in hub_refs:
+        low = r.package_name.lower()
+        if not game.is_sub_level(low) or game.is_skipped_level(low):
+            continue
+        x, y, z = r.offset
+        out.append(StreamingLevelRef(package_name=r.package_name, offset=(ox + x, oy + y, oz + z)))
+    return out
+
+
+def expand_streaming_levels(
+    refs: Sequence[StreamingLevelRef],
+    root_name: str,
+    hub_refs: Callable[[str], Optional[Sequence[StreamingLevelRef]]],
+    game: GameProfile = ME3,
+    max_depth: int = 4,
+) -> List[Tuple[StreamingLevelRef, str]]:
+    """Every level a persistent level streams, with the hub each came through ('' for its own
+    list), depth first: each hub's levels follow it. `hub_refs(name)` gives a level's own
+    StreamingLevels (None or empty for none, or when it is not worth reading). Levels with
+    nothing to see are left out (select_streaming_levels); nothing is listed twice."""
+    seen: Set[str] = set()
+    out: List[Tuple[StreamingLevelRef, str]] = []
+
+    def walk(level_refs: Sequence[StreamingLevelRef], name: str, via: str, depth: int) -> None:
+        for r in select_streaming_levels(level_refs, name, game=game, visited=seen):
+            out.append((r, via))
+            if depth < max_depth:
+                kids = hub_refs(r.package_name)
+                if kids:
+                    walk(hub_streaming_levels(r, kids, game), r.package_name, r.package_name, depth + 1)
+
+    walk(refs, root_name, "", 1)
     return out
 
 
@@ -854,7 +994,8 @@ def parse_level(
             # The class scan below still finds collection, mesh and light actors
             note_issue(resolver, "level actor list", f"{pkg.name}.{lvl_exp.object_name}", ex)
 
-    # Also ensure any CollectionActors or Mesh/Light actors in exports are included if Level list missed them
+    # Also ensure any CollectionActors or Mesh/Light actors in exports are included if Level list
+    # missed them; only those placed in a level, not a Prefab's or a package's templates (in_level)
     for cls_name in (
         "StaticMeshCollectionActor",
         "StaticLightCollectionActor",
@@ -867,7 +1008,7 @@ def parse_level(
         "DecalActor",
     ):
         for exp in pkg.find_exports_by_class(cls_name):
-            if exp.uindex not in seen_uids:
+            if exp.uindex not in seen_uids and in_level(pkg, exp):
                 seen_uids.add(exp.uindex)
                 actor_exps.append(exp)
 
@@ -892,8 +1033,10 @@ def parse_level(
 
         # Hidden actors are mostly shown by Kismet during scenes. With include_hidden they
         # are kept, and their meshes are flagged hidden.
+        # Transform keys and bHidden the actor leaves to its archetype (a prefab's copy)
+        inherited = archetype_actor_props(pkg, a_exp, aprops, resolver)
         actor_hidden = (
-            bool(aprops.get("bHidden", False))
+            bool(_actor_prop(aprops, inherited, "bHidden", default=False))
             or bool(aprops.get("bHiddenEd", False))
             or bool(aprops.get("bOnlyOwnerSee", False))
         )
@@ -903,7 +1046,7 @@ def parse_level(
         if cls == "Terrain":
             level_data.terrains.append(TerrainActor(
                 name=pkg.resolve_object_name(a_exp.uindex), pkg=pkg, export=a_exp,
-                local_to_world=_actor_matrix(aprops, TERRAIN_DEFAULT_SCALE3D), hidden=actor_hidden,
+                local_to_world=_actor_matrix(aprops, TERRAIN_DEFAULT_SCALE3D, inherited), hidden=actor_hidden,
                 lighting_channels=primitive_lighting_channels(aprops.get("LightingChannels"), movable=False)))
             continue
 
@@ -1030,7 +1173,7 @@ def parse_level(
             continue
 
         # C. Individual Actors with StaticMeshComponent, SkeletalMeshComponent, or LightComponent
-        actor_mat = _actor_matrix(aprops)
+        actor_mat = _actor_matrix(aprops, inherited=inherited)
 
         cand_comp_uids: List[int] = []
         seen_comp_uids: Set[int] = set()

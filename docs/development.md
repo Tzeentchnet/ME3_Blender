@@ -78,9 +78,9 @@ The script overwrites the files in `material_graphs`. LegendaryExplorer compress
 | Path | Purpose |
 | --- | --- |
 | `__init__.py` | Extension entry point: preferences, File → Import menu entries, registration |
-| `me3_io/` | Blender-independent readers: game profiles (`game.py`), `.pcc` packages, `.sfar` DLC archives, `.tfc` texture caches, UE3 properties, meshes, textures, materials, animations, levels, light-maps |
+| `me3_io/` | Blender-independent readers: game profiles (`game.py`), `.pcc` packages, `.sfar` DLC archives, `.tfc` texture caches, UE3 properties, meshes, textures, materials, animations, levels, light-maps, and the asset index that sorts a game's models into categories (`asset_index.py`) |
 | `blender_import/` | Scene construction: coordinate conversion, mesh/armature, material, animation, level and baked-lighting builders |
-| `ui/` | Operators and the Mass Explorer sidebar panel |
+| `ui/` | Operators (`operators.py`), the Mass Explorer sidebar panels (`panels.py`), and the asset browser's index jobs and operators (`assets.py`) |
 | `tools/` | `convert_graph_archives.py`: repacks LegendaryExplorer's material graph archives (not part of the extension zip) |
 | `material_graphs/` | LegendaryExplorer's material graph archives, repacked (`LE<n>.graphs.xz`) |
 | `tests/` | `unit/`: game-free pytest suite. Parser and Blender integration scripts (need a game install) |

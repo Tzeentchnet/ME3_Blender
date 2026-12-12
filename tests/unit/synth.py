@@ -43,6 +43,7 @@ class _Export:
     archetype: int
     flags: int
     data: bytes
+    export_flags: int = 0  # 1: EF_ForcedExport (a cooked copy's source package)
 
 
 @dataclass
@@ -74,9 +75,10 @@ class PccBuilder:
         flags: int = 0,
         archetype: int = 0,
         number: int = 0,
+        export_flags: int = 0,
     ) -> int:
         self.name(name)
-        self.exports.append(_Export(class_index, outer, name, number, archetype, flags, data))
+        self.exports.append(_Export(class_index, outer, name, number, archetype, flags, data, export_flags))
         return len(self.exports)
 
     def build(
@@ -132,7 +134,7 @@ class PccBuilder:
             exp_tbl += struct.pack(
                 "<iiiiiiQIIii",
                 e.class_index, 0, e.outer, self.name(e.name), e.number, e.archetype, e.flags,
-                len(e.data), data_off + len(blobs), 0, 0,
+                len(e.data), data_off + len(blobs), e.export_flags, 0,
             )
             exp_tbl += b"\0" * 16 + struct.pack("<I", 0)
             blobs += e.data

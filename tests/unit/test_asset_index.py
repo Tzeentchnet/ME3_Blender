@@ -1,0 +1,224 @@
+"""The asset index: tables-only package reads, category rules, merging copies, the cache."""
+
+import os
+
+import pytest
+
+from me3_io import asset_index as ai
+from me3_io.game import LE1, ME3
+from me3_io.package import ME3Package
+from synth import PccBuilder
+
+FORCED = 1  # EF_ForcedExport: a cooked copy's source package
+
+
+def _package(compressed: bool = True, big: bool = False, extra: int = 0) -> bytes:
+    """A level package with cooked copies (under forced-export source packages) of a weapon, a
+    crate, a character part and an AnimSet, a cutscene's own AnimSet, its own architecture mesh,
+    a cutscene, a conversation start and a streaming level."""
+    b = PccBuilder()
+    c_pkg = b.add_import("Core", "Class", "Package")
+    c_sm = b.add_import("Engine", "Class", "StaticMesh")
+    c_sk = b.add_import("Engine", "Class", "SkeletalMesh")
+    c_as = b.add_import("Engine", "Class", "AnimSet")
+
+    def source(name: str) -> int:
+        return b.add_export(c_pkg, name, export_flags=FORCED)
+
+    grp = b.add_export(c_pkg, "ASLi", outer=source("BIOG_WPN_ASL_R"))
+    b.add_export(c_sk, "WPN_ASLi_MDL", data=b"\0" * 4, outer=grp)
+    b.add_export(c_sm, "Crate02_M", data=(b"\x5a" * 300_000) if big else b"\0" * 4, outer=source("BioApl_Cra_Crate02_M"))
+    hvy = b.add_export(c_pkg, "HVYa", outer=source("BIOG_HMM_ARM_HVY_R"))
+    b.add_export(c_sk, "HMM_ARM_HVYa_MDL", data=b"\0" * 4, outer=hvy)
+    b.add_export(c_as, "HMF_Shep", data=b"\0" * 4, outer=source("norrom_liara_part01_A"))
+    b.add_export(c_as, "HMF_CB_PistolCover", data=b"\0" * 4, outer=source("BIOG_HMF_CB_A"))
+    b.add_export(c_sm, "Wall_8x8", data=b"\0" * 4)  # made in this package: its own art
+    for cls in ("InterpData", "InterpGroupDirector", "SFXSeqAct_StartConversation", "LevelStreamingKismet"):
+        b.add_export(b.add_import("Engine", "Class", cls), cls, data=b"\0" * 4)
+    for i in range(extra):
+        b.add_export(c_sm, f"Filler{i}", data=b"\0" * 4)
+    return b.build(compressed=compressed)
+
+
+# ---------------------------------------------------------------------------
+# Tables-only reads
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("compressed,big", [(False, False), (True, False), (True, True)])
+def test_tables_only_matches_full_read(tmp_path, compressed, big):
+    raw = _package(compressed, big, extra=3000 if big else 0)
+    path = tmp_path / "BioA_Test.pcc"
+    path.write_bytes(raw)
+    full = ME3Package(str(path))
+    tab = ME3Package(str(path), tables_only=True)
+    raw_tab = ME3Package("BioA_Test.pcc", raw_bytes=raw, tables_only=True)
+    for t in (tab, raw_tab):
+        assert t.names == full.names
+        assert [(e.object_name, e.class_name, e.outer_index, e.serial_offset) for e in t.exports] == [
+            (e.object_name, e.class_name, e.outer_index, e.serial_offset) for e in full.exports
+        ]
+        assert [i.object_name for i in t.imports] == [i.object_name for i in full.imports]
+        assert t.get_full_object_path(3) == full.get_full_object_path(3)
+        with pytest.raises(ValueError):
+            t.get_export_bytes(t.exports[2])
+
+
+# ---------------------------------------------------------------------------
+# Categories
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "cls,source,name,want",
+    [
+        ("SkeletalMesh", "BIOG_HMM_ARM_HVY_R", "HMM_ARM_HVYa_MDL", ("CHARACTER", "Human Male")),
+        ("SkeletalMesh", "BIOG_ASA_HED_PROLiara_R", "ASA_HED_PROBASE_MDL", ("CHARACTER", "Asari")),
+        ("SkeletalMesh", "Review", "HMF_ARM_CTHa_MDL_Old", ("CHARACTER", "Human Female")),
+        ("SkeletalMesh", "biog_rpr_hsk_nkd_r", "RPR_HSK_NKDa_MDL", ("CHARACTER", "Reaper Forces")),
+        ("SkeletalMesh", "BioChar_Crowds_Omega", "CRD_Talking_DISP", ("CHARACTER", "Crowds")),
+        ("SkeletalMesh", "BIOG_WPN_ASL_R", "WPN_ASLi_MDL", ("WEAPON", "Assault Rifles")),
+        ("SkeletalMesh", "BIOG_WPN_BLS_R", "WPN_BLSa_MDL", ("WEAPON", "Shotguns")),
+        ("StaticMesh", "BIOG_WPN_PST_R", "WPN_PST_BARa_MDL", ("WEAPON", "Weapon Mods")),
+        ("SkeletalMesh", "BioApl_Veh_TurFighterB", "TurFighterB_MDL", ("VEHICLE", "Fighters")),
+        ("StaticMesh", "BioApl_Veh_HoverCar01", "HoverCar01", ("VEHICLE", "Cars & Skycars")),
+        ("StaticMesh", "BioApl_Veh_Kro001Elevator", "Elevator", ("VEHICLE", "Other Vehicles")),
+        ("SkeletalMesh", "bioapl_veh_makoa", "MakoA_Low", ("VEHICLE", "Ground Vehicles")),
+        ("StaticMesh", "bioapl_veh_sovereign_lod02", "SovereignA_Body_LOD02", ("VEHICLE", "Starships")),
+        ("SkeletalMesh", "BioApl_Veh_NR2_CargoDoor", "RM_Plate", ("VEHICLE", "Starships")),
+        ("StaticMesh", "biovfx_cine_movietextures", "Screen_Mesh", ("EFFECT", "Cinematic")),
+        ("StaticMesh", "biovfx_int_bird", "Bird_Mesh", ("EFFECT", "Int Bird")),
+        ("StaticMesh", "BIOG_V_P_Generator_Explosion_Z", "Shell", ("EFFECT", "Props")),
+        ("StaticMesh", "BIOG_V_AsteroidBelt_Z", "Rock", ("EFFECT", "AsteroidBelt")),
+        ("SkeletalMesh", "BioApl_Veh_AlliDropShip", "AlliDropShip_MDL_Cine", ("VEHICLE", "Shuttles & Pods")),
+        ("SkeletalMesh", "BIOG_VEH_ROV_A", "BIOG_VEH_ROV_MDL", ("VEHICLE", "Ground Vehicles")),
+        ("StaticMesh", "bioapl_veh_forklift01", "Forklift01", ("VEHICLE", "Ground Vehicles")),
+        ("StaticMesh", "BioApl_Cra_Crate02_M", "Crate02_M", ("PROP", "Crates")),
+        ("StaticMesh", "BioApl_Fur_Desk01", "Desk01_Straight", ("PROP", "Furniture")),
+        ("StaticMesh", "biog_apl_std_geth_bomb_l", "GethBomb01", ("PROP", "Standard")),
+        ("SkeletalMesh", "BIOA_STA60_APL_DOR_Door01_L", "STA60_Door01_MDL", ("PROP", "Doors")),
+        ("StaticMesh", "BioS_Citadel_Int", "CeilingBrace_1x4", ("ARCHITECTURE", "Citadel Int")),
+        ("StaticMesh", "BioG_Glass", "Glass_pile_01", ("ARCHITECTURE", "Glass")),
+        ("StaticMesh", "BioA_CerJcb_500Landing", "Rock01", ("ARCHITECTURE", "CERJCB")),
+        ("StaticMesh", "BioVFX_B_Warp", "GoodSphereStretch", ("EFFECT", "Biotic Powers")),
+        ("StaticMesh", "BIOG_V_Cin_MassRelay", "MassRelay_WarpSpeed", ("EFFECT", "Cinematic")),
+        ("SkeletalMesh", "BioStage_Common", "ST_4P_300_mesh", ("OTHER", "Cinematic Stages")),
+        ("SkeletalMesh", "End01_ShotDown_Intro_A", "Camera_World_MDL", ("OTHER", "Cutscene Cameras")),
+        ("AnimSet", "BIOG_HMF_CB_A", "HMF_CB_PistolCover", ("ANIMATION", "Human Female")),
+        ("AnimSet", "BioApl_Dor_Neon_Door01", "Neon_Door01_Animset", ("ANIMATION", "Doors")),
+    ],
+)
+def test_categorize(cls, source, name, want):
+    assert ai.categorize(cls, source, name, ME3.map_name) == want
+
+
+def test_first_game_level_art_groups_by_map():
+    assert ai.categorize("StaticMesh", "BIOA_JUG20_S", "JUG20_WaterTower01", LE1.map_name) == ("ARCHITECTURE", "JUG")
+
+
+def test_names_from_packages():
+    assert ai.weapon_label("SFXGUI_W_A_Argus") == ("Assault Rifles", "Argus")
+    assert ai.weapon_label("SFXWeapon_SniperRifle_BlackWidow") == ("Sniper Rifles", "BlackWidow")
+    assert ai.weapon_label("SFXGUI_W_SMG_Hurricane") == ("SMGs", "Hurricane")
+    assert ai.weapon_label("BioD_Nor_100") == ("", "")
+    assert ai.character_package_group("BioH_Liara_00") == "Squad & Henchmen"
+    assert ai.character_package_group("BioH_SelectGUI") is None
+    assert ai.character_package_group("SFXPawn_Banshee") == "Enemies & NPCs"
+    assert ai.character_package_group("HumanMale_Adept_MP") == "Multiplayer"
+    assert ai.character_package_group("BIOG_Asari_Hench_C") == "Squad & Henchmen"
+    assert ai.character_package_group("BioH_Liara_00_LOC_INT") is None
+    assert ai.is_cutscene_source("norrom_liara_part01_A") and not ai.is_cutscene_source("BIOG_HMF_CB_A")
+
+
+# ---------------------------------------------------------------------------
+# Building an index
+# ---------------------------------------------------------------------------
+
+
+class _Resolver:
+    """What the index reads of an AssetResolver: its package files, names and game."""
+
+    def __init__(self, folder: str, files: dict, game=ME3):
+        self.me3_root = folder
+        self.game = game
+        self.pcc_index = {}
+        self._names = {}
+        self._sfars = []
+        for name, raw in files.items():
+            p = os.path.join(folder, name + ".pcc")
+            with open(p, "wb") as f:
+                f.write(raw)
+            self.pcc_index[name.lower()] = ("disk", p)
+            self._names[name.lower()] = name
+
+    def display_name(self, stem):
+        return self._names.get(stem.lower(), stem)
+
+
+def test_index_lists_each_asset_once_from_the_smallest_package(tmp_path):
+    files = {
+        "BioA_Big_100": _package(extra=400),
+        "BioD_Small_100": _package(),
+        "SFXGUI_W_A_Argus": _package(),
+        "BioH_Liara_00": _package(),
+    }
+    res = _Resolver(str(tmp_path), files)
+    index = ai.build_index(res, workers=2)
+    assert not index.errors
+    by_name = {e.name: e for e in index.entries}
+    wpn = by_name["WPN_ASLi_MDL"]
+    assert (wpn.category, wpn.group, wpn.label, wpn.copies) == ("WEAPON", "Assault Rifles", "Argus", 4)
+    assert wpn.path == "BIOG_WPN_ASL_R.ASLi.WPN_ASLi_MDL" and wpn.kind == ai.KIND_SKELETAL
+    assert by_name["Crate02_M"].category == "PROP" and by_name["Crate02_M"].package != "BioA_Big_100"
+    assert by_name["HMM_ARM_HVYa_MDL"].group == "Human Male"
+    assert by_name["HMF_CB_PistolCover"].category == "ANIMATION"
+    assert "HMF_Shep" not in by_name  # a cutscene's own AnimSet
+    # Each package's own art stays its own: four Wall_8x8, one per package
+    walls = [e for e in index.entries if e.name == "Wall_8x8"]
+    assert len(walls) == 4 and {w.path for w in walls} == {f"{n}.Wall_8x8" for n in files}
+    whole = [e for e in index.entries if e.kind == ai.KIND_PACKAGE]
+    assert [(e.name, e.group) for e in whole] == [("BioH_Liara_00", "Squad & Henchmen")]
+    info = index.info("BioD_Small_100")
+    assert (info.cutscenes, info.directors, info.conversations, info.streams) == (1, 1, 1, 1)
+    cats = [e.category for e in index.entries]
+    assert cats == sorted(cats, key=ai.CATEGORY_IDS.index)
+
+
+def test_index_cache_round_trip(tmp_path):
+    res = _Resolver(str(tmp_path), {"BioD_Small_100": _package()})
+    index = ai.build_index(res, workers=1)
+    path = ai.cache_file(str(tmp_path), res)
+    index.save(path)
+    again = ai.load_cached(path, res)
+    assert again is not None and [e.name for e in again.entries] == [e.name for e in index.entries]
+    assert again.info("biod_small_100").conversations == 1
+    # A changed install makes the cache stale
+    with open(res.pcc_index["biod_small_100"][1], "ab") as f:
+        f.write(b"\0" * 10)
+    os.utime(res.pcc_index["biod_small_100"][1], (1, 1))
+    assert ai.load_cached(path, res) is None
+
+
+def test_build_reports_unreadable_packages_and_cancels(tmp_path):
+    import threading
+
+    res = _Resolver(str(tmp_path), {"BioD_Small_100": _package(), "BioD_Broken": b"not a package"})
+    index = ai.build_index(res, workers=1)
+    assert [e[0] for e in index.errors] == ["biod_broken"]
+    stop = threading.Event()
+    stop.set()
+    with pytest.raises(ai.IndexCancelled):
+        ai.build_index(res, cancel=stop)
+
+
+def test_group_spellings_merge():
+    """Packages spell one name in several cases; the index lists one group for it."""
+    E = ai.AssetEntry
+    entries = [
+        E("A", "BioApl_Veh_AlliCruiserA.A", "STATIC", "VEHICLE", "AlliCruiserA", "p1"),
+        E("B", "BioApl_Veh_AlliCruiserA.B", "STATIC", "VEHICLE", "AlliCruiserA", "p1"),
+        E("C", "bioapl_veh_allicruisera.C", "STATIC", "VEHICLE", "Allicruisera", "p2"),
+        E("D", "x.D", "STATIC", "PROP", "Allicruisera", "p3"),  # another category keeps its own
+    ]
+    ai._merge_group_spellings(entries)
+    assert [e.group for e in entries] == ["AlliCruiserA", "AlliCruiserA", "AlliCruiserA", "Allicruisera"]

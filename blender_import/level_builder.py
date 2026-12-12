@@ -18,6 +18,7 @@ from ..me3_io.level import (
     SkeletalMeshInstance,
     mul_ue3_row_matrices,
     parse_level,
+    hub_streaming_levels,
     parse_streaming_levels,
     select_streaming_levels,
     stage_component_uids,
@@ -78,6 +79,10 @@ class LevelImportOptions:
     # Lower-case names of the streaming levels to import (the sidebar checklist). None: all,
     # with BioD_* levels following include_design_levels.
     streaming_level_filter: Optional[FrozenSet[str]] = None
+    # Lower-case names the checklist shows. A level it doesn't show (one a hub level streams,
+    # when the checklist didn't read the hub) follows include_design_levels. None: the filter
+    # decides for every level
+    streaming_level_listed: Optional[FrozenSet[str]] = None
 
 
 @dataclass(slots=True)
@@ -735,29 +740,40 @@ def _import_level_tree(
 
     root_lvl = _parse(root_pkg)
 
-    # Work out the sub-levels first so progress has a known total.
+    # The root's own sub-levels; a hub among them (a sub-level that streams levels itself, as
+    # BioA_CerJcb streams the facility's areas) adds its levels after it as it is read
     todo: list = []
-    if options.import_streaming_levels and root_lvl.streaming_levels:
-        todo = select_streaming_levels(
-            root_lvl.streaming_levels,
-            root_pkg.name,
+    seen_levels: Set[str] = set()
+
+    def _select(refs, name: str) -> list:
+        return select_streaming_levels(
+            refs,
+            name,
             include_design_levels=options.include_design_levels,
             only=options.streaming_level_filter,
-            max_levels=options.max_streaming_levels,
+            max_levels=options.max_streaming_levels if name == root_pkg.name else 0,
             game=resolver.game,
+            listed=options.streaming_level_listed,
+            visited=seen_levels,
         )
 
-    total = 1 + len(todo)
+    if options.import_streaming_levels and root_lvl.streaming_levels:
+        todo = _select(root_lvl.streaming_levels, root_pkg.name)
+
     wm = getattr(bpy.context, "window_manager", None)
     if wm is not None:
-        wm.progress_begin(0, total)
+        wm.progress_begin(0, 1 + len(todo))
     try:
         _import_one_level(
-            root_lvl, root_col, mesh_builder, mat_builder, options, stats, seen_unique_meshes, 1, total,
+            root_lvl, root_col, mesh_builder, mat_builder, options, stats, seen_unique_meshes, 1, 1 + len(todo),
             lm_builder=lm_builder, links=links, vertex_data=vertex_data, poser=poser, decals=decals,
         )
 
-        for idx, sref in enumerate(todo, start=2):
+        i = 0
+        while i < len(todo):
+            sref = todo[i]
+            idx, total = i + 2, 1 + len(todo)
+            i += 1
             if wm is not None:
                 wm.progress_update(idx - 1)
             sub_pkg = resolver.get_package(sref.package_name)
@@ -767,6 +783,13 @@ def _import_level_tree(
                 continue
             sub_col = _get_or_create_collection(sub_pkg.name, root_col)
             sub_lvl = _parse(sub_pkg)
+            if options.max_streaming_levels <= 0 and sub_lvl.streaming_levels:
+                nested = _select(hub_streaming_levels(sref, sub_lvl.streaming_levels, resolver.game), sub_pkg.name)
+                if nested:
+                    todo[i:i] = nested
+                    resolver.extend_hints(r.package_name for r in nested)
+                    total = 1 + len(todo)
+                    print(f"[ME3] {sub_pkg.name} streams {len(nested)} more level(s)")
             _import_one_level(
                 sub_lvl, sub_col, mesh_builder, mat_builder, options, stats, seen_unique_meshes, idx, total,
                 offset=sref.offset, lm_builder=lm_builder, links=links, vertex_data=vertex_data, poser=poser,

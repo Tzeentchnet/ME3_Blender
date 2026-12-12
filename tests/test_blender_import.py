@@ -538,13 +538,16 @@ def run_blender_tests() -> None:
     bpy.data.collections["BioD_Nor_100Cabin"].name = "BioD_Nor_100Cabin_Default"
     import_level_package("BioD_Nor_100Cabin", resolver, options=LevelImportOptions(
         import_streaming_levels=False, import_materials=False, import_lights=False, include_hidden=True,
-        ignore_characters=False))  # the hidden armour stations have a character rig
+        ignore_characters=False))
     hid_col = bpy.data.collections["BioD_Nor_100Cabin_Hidden"]
     assert hid_col.name in bpy.data.collections["BioD_Nor_100Cabin"].children
     hid_lc = level_builder._find_layer_collection(bpy.context.view_layer.layer_collection, hid_col)
     assert hid_lc is not None and hid_lc.exclude
     hid_types = {o.type for o in hid_col.objects}
-    assert {"MESH", "ARMATURE"} <= hid_types, hid_types
+    assert "MESH" in hid_types, hid_types
+    # The hidden armour stations of Armor_Station_Prefab are the prefab's templates, never spawned
+    cabin_all = bpy.data.collections["BioD_Nor_100Cabin"].all_objects
+    assert not [o.name for o in cabin_all if "Armor_Station_Prefab" in o.name]
     print(f"[PASS] Hidden actors: {len(hid_col.objects)} objects in the excluded {hid_col.name} collection")
 
     # 6b. With characters, BioD_Nor_134RomGarrus shares one Armature between Garrus body & head

@@ -1,7 +1,21 @@
 """Streaming sub-level selection and package name lookup."""
 
+import struct
+
 from me3_io.asset_resolver import AssetResolver
-from me3_io.level import StreamingLevelRef, select_streaming_levels
+from me3_io.level import (
+    StreamingLevelRef,
+    _actor_matrix,
+    actor_index,
+    archetype_actor_props,
+    expand_streaming_levels,
+    hub_streaming_levels,
+    in_level,
+    select_streaming_levels,
+)
+from me3_io.package import ME3Package
+from me3_io.properties import parse_export_properties
+from synth import PccBuilder, Props
 
 
 def _refs(*names):
@@ -28,6 +42,55 @@ def test_checklist_overrides_design_switch():
     # BioS_* stays out even when ticked; the BioD tick wins over include_design_levels.
     assert _names(select_streaming_levels(REFS, "BioP_Nor", include_design_levels=False, only=only)) == ["BioD_Nor_100"]
     assert select_streaming_levels(REFS, "BioP_Nor", only=frozenset()) == []
+
+
+# BioP_CerJcb streams two hubs, BioA_CerJcb and BioD_CerJcb, whose own lists hold the facility's
+# areas, and BioP_Global, whose list holds the henchmen (the party, not the map)
+CERJCB = [StreamingLevelRef("BioA_CerJcb", (10.0, 0.0, 0.0))] + _refs("BioD_CerJcb", "BioP_Global", "BioSnd_CerJcb")
+HUBS = {
+    "bioa_cerjcb": _refs("BioA_CerJcb_500Landing", "BioA_CerJcb_600DockingBay", "BioA_CerJcb_500Landing_LOC_INT"),
+    "biod_cerjcb": _refs("BioD_CerJcb_500Landing", "BioA_CerJcb_600DockingBay", "BioD_CerJcb"),
+    "biop_global": _refs("BioH_Liara_00", "BioH_Garrus_00"),
+    "bioa_cerjcb_500landing": _refs("BioA_CerJcb_510LandPads"),
+}
+
+
+def test_hub_levels_follow_their_hub():
+    hub = CERJCB[0]
+    kids = hub_streaming_levels(hub, HUBS["bioa_cerjcb"])
+    # Offset by the hub's own; localisation left out
+    assert _names(kids) == ["BioA_CerJcb_500Landing", "BioA_CerJcb_600DockingBay"]
+    assert kids[1].offset == (11.0, 0.0, 0.0)
+    # A persistent level (BioP_Global) is not a hub of the map: its henchmen are not followed
+    assert hub_streaming_levels(CERJCB[2], HUBS["biop_global"]) == []
+
+
+def test_expand_lists_hub_levels_after_their_hub_once():
+    out = expand_streaming_levels(CERJCB, "BioP_CerJcb", lambda name: HUBS.get(name.lower()))
+    assert [(r.package_name, via) for r, via in out] == [
+        ("BioA_CerJcb", ""),
+        ("BioA_CerJcb_500Landing", "BioA_CerJcb"),
+        ("BioA_CerJcb_510LandPads", "BioA_CerJcb_500Landing"),
+        ("BioA_CerJcb_600DockingBay", "BioA_CerJcb"),
+        ("BioD_CerJcb", ""),
+        ("BioD_CerJcb_500Landing", "BioD_CerJcb"),
+        ("BioP_Global", ""),
+    ]
+
+
+def test_listed_levels_follow_the_checklist_others_the_design_switch():
+    only = frozenset({"bioa_cerjcb"})
+    listed = frozenset({"bioa_cerjcb", "biod_cerjcb"})
+    refs = _refs("BioA_CerJcb", "BioD_CerJcb", "BioA_CerJcb_500Landing", "BioD_CerJcb_500Landing")
+    assert _names(select_streaming_levels(refs, "BioP_CerJcb", only=only, listed=listed)) == [
+        "BioA_CerJcb", "BioA_CerJcb_500Landing", "BioD_CerJcb_500Landing",
+    ]
+    assert _names(select_streaming_levels(refs, "BioP_CerJcb", include_design_levels=False, only=only, listed=listed)) == [
+        "BioA_CerJcb", "BioA_CerJcb_500Landing",
+    ]
+    # Levels seen before are not listed again
+    seen = {"bioa_cerjcb_500landing"}
+    assert _names(select_streaming_levels(refs, "BioP_CerJcb", visited=seen)) == ["BioA_CerJcb", "BioD_CerJcb", "BioD_CerJcb_500Landing"]
 
 
 def test_offsets_kept_and_cap():
@@ -103,3 +166,48 @@ def test_lighting_channels():
     assert primitive_lighting_channels(_channels(Unnamed_1=True), movable=False) == {"Static", "Unnamed_1"}
     assert primitive_lighting_channels(_channels(bInitialized=True, Unnamed_1=True), movable=False) == {"Unnamed_1"}
     assert primitive_lighting_channels(None, movable=True, light_environment=True) == {"Dynamic", "CompositeDynamic"}
+
+
+def _prefab_package():
+    """BioA_Nor_210CIC's Normandy hologram in miniature: a Prefab's template actor (location relative
+    to the prefab, its scale and yaw) and the level's copy, which saves only its own location and yaw."""
+    b = PccBuilder()
+    cls = {c: b.add_import("Engine", "Class", c) for c in ("Level", "Prefab", "SkeletalMeshActor", "StaticMeshActor")}
+    net = struct.pack("<i", 0)
+    vec = lambda *v: struct.pack("<3f", *v)
+    rot = lambda *v: struct.pack("<3i", *v)
+    level = b.add_export(cls["Level"], "PersistentLevel")
+    prefab = b.add_export(cls["Prefab"], "Nor2_Deck_Hologram_wUpgrades_Prefab")
+    template = b.add_export(cls["SkeletalMeshActor"], "Nor2_Deck_Hologram_wUpgrades_Prefab_Arc0", net + Props(b)
+                            .struct("location", "Vector", vec(0.0, 0.45, 90.0)).struct("Rotation", "Rotator", rot(0, -16384, 0))
+                            .struct("DrawScale3D", "Vector", vec(0.035, 0.035, 0.035)).bool("bHidden", True).end(), outer=prefab)
+    copy = b.add_export(cls["SkeletalMeshActor"], "SkeletalMeshActor", net + Props(b)
+                        .struct("location", "Vector", vec(0.0, 2479.55, 88.0)).struct("Rotation", "Rotator", rot(0, 16384, 0))
+                        .bool("bHidden", False).end(), outer=level, archetype=template, number=3)
+    # A copy of the copy: what it leaves unset comes from the nearest archetype that sets it
+    nested = b.add_export(cls["StaticMeshActor"], "StaticMeshActor", net + Props(b)
+                          .struct("location", "Vector", vec(1.0, 2.0, 3.0)).end(), outer=level, archetype=copy, number=1)
+    pkg = ME3Package("Synth.pcc", raw_bytes=b.build())
+    return pkg, pkg.get_export(template), pkg.get_export(copy), pkg.get_export(nested)
+
+
+def test_prefab_templates_are_not_placed():
+    pkg, template, copy, nested = _prefab_package()
+    assert not in_level(pkg, template) and in_level(pkg, copy) and in_level(pkg, nested)
+    assert sorted(actor_index(pkg)) == [copy.uindex, nested.uindex]
+
+
+def test_actor_keeps_its_archetypes_transform():
+    pkg, template, copy, nested = _prefab_package()
+    props, _ = parse_export_properties(pkg, copy)
+    inherited = archetype_actor_props(pkg, copy, props)
+    # Its own location, yaw and bHidden; the template's scale
+    assert set(inherited) == {"drawscale3d"} and abs(inherited["drawscale3d"][0] - 0.035) < 1e-6
+    m = _actor_matrix(props, inherited=inherited)
+    assert abs(m[12 + 1] - 2479.55) < 1e-2 and abs(m[12 + 2] - 88.0) < 1e-4
+    assert abs(sum(v * v for v in m[0:3]) ** 0.5 - 0.035) < 1e-6  # scaled, not 1.0
+    assert abs(sum(v * v for v in _actor_matrix(props)[0:3]) ** 0.5 - 1.0) < 1e-6  # what was built before
+
+    info = actor_index(pkg)[nested.uindex]
+    assert info.location == (1.0, 2.0, 3.0) and info.rotation == (0, 16384, 0) and not info.hidden
+    assert abs(info.draw_scale3d[2] - 0.035) < 1e-6

@@ -182,6 +182,25 @@ def run_all() -> None:
     assert len(ammo_insts) >= 19, f"Expected >=19 ammo/grenade instances via archetypes (14 ammo + 5 grenade), got {len(ammo_insts)}"
     print(f"[PASS] BioD_MPNov archetype props: {len(ammo_insts)} ammo/grenade instances")
 
+    # Prefabs: a prefab's own actors are templates the game never spawns, and the level's copies
+    # save only what differs from them. BioA_Nor_210CIC's Normandy hologram (two actors) is 0.035
+    # scale on the template alone; BioD_Nor_500's armour station is hidden by its template's bHidden.
+    cic = resolver.get_package("BioA_Nor_210CIC")
+    lvl_cic = parse_level(cic, resolver=resolver)
+    holo = [i for i in lvl_cic.skeletal_instances if i.mesh_export.object_name == "NR2_InGame_MDL"]
+    assert sorted(i.name for i in holo) == ["SkeletalMeshActor_1880", "SkeletalMeshActor_1881"], [i.name for i in holo]
+    for i in holo:
+        sx = sum(v * v for v in i.local_to_world[0:3]) ** 0.5
+        assert abs(sx - 0.035) < 1e-5 and abs(i.local_to_world[14] - 88.0) < 1e-3, (i.name, sx, i.local_to_world[12:15])
+    assert not [i.name for i in lvl_cic.static_instances + lvl_cic.skeletal_instances if "Prefab_Arc" in i.name]
+    nor500 = resolver.get_package("BioD_Nor_500")
+    station = nor500.find_export_by_path("TheWorld.PersistentLevel.SkeletalMeshActor_2")
+    assert station is not None
+    assert not [i for i in parse_level(nor500, resolver=resolver).skeletal_instances if i.actor_uid == station.uindex]
+    shown = [i for i in parse_level(nor500, resolver=resolver, include_hidden=True).skeletal_instances if i.actor_uid == station.uindex]
+    assert shown and all(i.hidden for i in shown)
+    print("[PASS] Prefab copies: templates left out, hologram at 0.035 scale, armour station hidden by its template")
+
     # Regression checks: Material FMaterialResource, StaticSwitchParameters, and slot classification
     nov_bg = resolver.get_package("BioA_MPNov_000_BG")
     for mname in ("Floor_Grate_01", "CerFighterA_Mat"):

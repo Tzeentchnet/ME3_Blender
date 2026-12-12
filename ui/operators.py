@@ -43,7 +43,7 @@ from ..me3_io.game import (
     profile_for_versions,
     read_header_versions,
 )
-from ..me3_io.level import parse_streaming_levels, select_streaming_levels
+from ..me3_io.level import expand_streaming_levels, parse_streaming_levels
 from ..me3_io.matinee import find_cutscene, list_cutscenes, parse_cutscene
 from ..me3_io.skeletal_mesh import resolve_skeletal_mesh_parents
 
@@ -254,7 +254,10 @@ TEX_SIZE_ITEMS = (
 class ME3_OT_scan_install(bpy.types.Operator):
     bl_idname = "me3.scan_install"
     bl_label = "Scan Game Installation"
-    bl_description = "Index CookedPCConsole and DLC packages/TFCs from the game directory"
+    bl_description = (
+        "Find the game's packages (CookedPCConsole and DLC): list its maps at once, and index its characters, "
+        "weapons, vehicles, props and other assets (read once, then cached)"
+    )
 
     def execute(self, context):
         me3_root = get_me3_root(context)
@@ -292,12 +295,19 @@ class ME3_OT_scan_install(bpy.types.Operator):
             it = props.level_items.add()
             it.name = res.display_name(name)
             it.kind = res.game.level_kind(name)
+        from .assets import fill_asset_items, start_index
+
+        job = start_index(context, res)
+        if job.state == "ready":
+            fill_asset_items(props, job.index)
         props.active_level_index = 0
         refresh_sublevel_list(context)
-        self.report(
-            {"INFO"},
-            f"{res.game.title}: indexed {len(res.pcc_index)} PCCs, {len(biop)} persistent levels, {len(subs)} sub-levels",
-        )
+        msg = f"{res.game.title}: {len(res.pcc_index)} packages, {len(biop)} maps, {len(subs)} sub-levels"
+        if job.state == "ready":
+            msg += f"; {job.message}"
+        elif job.state == "building":
+            msg += "; reading the packages' assets (see the sidebar)"
+        self.report({"INFO"}, msg)
         return {"FINISHED"}
 
 
@@ -370,21 +380,34 @@ def refresh_sublevel_list(context, force: bool = False) -> None:
     try:
         resolver = get_resolver(me3_root, get_game(context))
         pkg = resolver.get_package(item.name)
-        refs = (
-            select_streaming_levels(parse_streaming_levels(pkg), pkg.name, game=resolver.game)
-            if pkg is not None
-            else []
-        )
+        refs = expand_streaming_levels(
+            parse_streaming_levels(pkg), pkg.name, lambda name: _hub_refs(context, resolver, name), game=resolver.game,
+        ) if pkg is not None else []
     except Exception as ex:
         print(f"[ME3] Could not list streaming levels of {item.name}: {type(ex).__name__}: {ex}")
         return
-    for ref in refs:
+    for ref, via in refs:
         low = ref.package_name.lower()
         sub = props.sublevel_items.add()
         sub.name = resolver.display_name(ref.package_name)
         sub.kind = resolver.game.level_kind(ref.package_name)
+        sub.hub = resolver.display_name(via) if via else ""
         sub.found = low in resolver.pcc_index
         sub.selected = sub.found and (props.include_design_levels or not resolver.game.is_design_level(low))
+
+
+def _hub_refs(context, resolver: AssetResolver, name: str):
+    """The streaming levels of `name` when it is a hub level (one that streams levels itself),
+    which the asset index knows from its tables; without the index, none (an import still
+    follows every hub)."""
+    from .assets import current_index  # the asset browser imports this module
+
+    index = current_index(context)
+    info = index.info(name) if index is not None else None
+    if info is None or not info.streams:
+        return None
+    hub = resolver.get_package(name)
+    return parse_streaming_levels(hub) if hub is not None else None
 
 
 def sublevel_filter_for(props, item) -> Optional[frozenset]:
@@ -394,15 +417,31 @@ def sublevel_filter_for(props, item) -> Optional[frozenset]:
     return frozenset(s.name.lower() for s in props.sublevel_items if s.selected)
 
 
+def sublevel_listed_for(props, item) -> Optional[frozenset]:
+    """Every sub-level the checklist shows for an import of `item` (the levels a hub streams that
+    it doesn't show follow Design Levels), or None when the checklist doesn't apply."""
+    if sublevel_filter_for(props, item) is None:
+        return None
+    return frozenset(s.name.lower() for s in props.sublevel_items)
+
+
 class ME3_OT_import_selected_level(bpy.types.Operator):
     bl_idname = "me3.import_selected_level"
     bl_label = "Import Selected Level"
-    bl_description = "Import the selected level and its streaming sub-levels"
+    bl_description = "Import the selected level and its streaming sub-levels, with the options above"
     bl_options = {"REGISTER", "UNDO"}
+
+    # A level to import instead of the selected one (the cinematic panels import their map)
+    level: StringProperty(default="", options={"HIDDEN", "SKIP_SAVE"})
 
     def execute(self, context):
         props = context.scene.me3_props
         item = _active_level_item(props)
+        if self.level:
+            item = next((it for it in props.level_items if it.name.lower() == self.level.lower()), None)
+            if item is None:
+                self.report({"ERROR"}, f"{self.level} is not in the level list; scan the game installation")
+                return {"CANCELLED"}
         if item is None:
             self.report({"ERROR"}, "No level selected; click Scan Game Installation first.")
             return {"CANCELLED"}
@@ -433,6 +472,7 @@ class ME3_OT_import_selected_level(bpy.types.Operator):
             import_decals=props.import_decals,
             mesh_names=props.mesh_names,
             streaming_level_filter=sublevel_filter_for(props, item),
+            streaming_level_listed=sublevel_listed_for(props, item),
         )
         return _run_guarded(self, f"Importing {item.name}", lambda: _import_level(self, item.name, resolver, opts))
 
@@ -552,118 +592,162 @@ class IMPORT_SCENE_OT_me3_models(bpy.types.Operator, ImportHelper):
         if pkg is None:
             self.report({"ERROR"}, f"Failed to open {self.filepath}")
             return {"CANCELLED"}
-
-        filt = self.name_filter.strip().lower()
-        sm_exps = (
-            [e for e in pkg.find_exports_by_class("StaticMesh") if not filt or filt in e.object_name.lower()]
-            if self.import_static
-            else []
+        result = import_package_models(
+            context, resolver, pkg,
+            static=self.import_static, skeletal=self.import_skeletal, link_attachments=self.link_attachments,
+            sockets=self.import_sockets, hide_effect_meshes=self.hide_static_with_skeletal,
+            materials=self.import_materials, max_texture_size=int(self.max_texture_size), name_filter=self.name_filter,
         )
-        sk_exps = (
-            [e for e in pkg.find_exports_by_class("SkeletalMesh") if not filt or filt in e.object_name.lower()]
-            if self.import_skeletal
-            else []
-        )
-
-        col = bpy.data.collections.new(f"{pkg.name}_Models")
-        context.scene.collection.children.link(col)
-
-        mat_builder = (
-            MaterialBuilder(resolver=resolver, max_texture_size=int(self.max_texture_size), import_textures=True)
-            if self.import_materials
-            else None
-        )
-        mesh_builder = MeshBuilder(resolver=resolver, mat_builder=mat_builder)
-
-        wm = context.window_manager
-        wm.progress_begin(0, max(1, len(sm_exps) + len(sk_exps)))
-        try:
-            with resolver.collect_issues() as issues:
-                sm_cnt, static_hidden = self._import_static(context, pkg, col, sm_exps, bool(sk_exps), mesh_builder, wm)
-                sk_cnt = self._import_skeletal(pkg, col, sk_exps, resolver, mesh_builder, wm, len(sm_exps))
-        finally:
-            wm.progress_end()
-
-        issues.print_report(f"{pkg.name} models import")
-        msg = f"Imported {sm_cnt} StaticMeshes and {sk_cnt} SkeletalMeshes from {pkg.name}"
-        if static_hidden:
+        msg = f"Imported {result.static} StaticMeshes and {result.skeletal} SkeletalMeshes from {pkg.name}"
+        if result.static_hidden:
             msg += " (StaticMeshes are in the hidden _EffectMeshes collection)"
-        _report_result(self, msg, issues)
+        _report_result(self, msg, result.issues)
         return {"FINISHED"}
 
-    def _import_static(self, context, pkg, col, sm_exps, has_skeletal, mesh_builder, wm):
-        if not sm_exps:
-            return 0, False
-        static_col = col
-        hidden = False
-        if self.hide_static_with_skeletal and has_skeletal:
-            static_col = bpy.data.collections.new(f"{pkg.name}_EffectMeshes")
-            col.children.link(static_col)
-            hidden = exclude_from_view_layer(static_col, context)
-        count = 0
-        for i, exp in enumerate(sm_exps):
-            wm.progress_update(i)
+
+class ModelsResult:
+    """What import_package_models built."""
+
+    def __init__(self, collection, static: int, skeletal: int, static_hidden: bool, issues: IssueLog) -> None:
+        self.collection = collection
+        self.static = static
+        self.skeletal = skeletal
+        self.static_hidden = static_hidden
+        self.issues = issues
+
+
+def import_package_models(
+    context,
+    resolver: AssetResolver,
+    pkg,
+    *,
+    static: bool = True,
+    skeletal: bool = True,
+    link_attachments: bool = True,
+    sockets: bool = True,
+    hide_effect_meshes: bool = True,
+    materials: bool = True,
+    max_texture_size: int = 2048,
+    name_filter: str = "",
+    parent_collection: Optional[bpy.types.Collection] = None,
+) -> ModelsResult:
+    """Import a package's StaticMeshes and SkeletalMeshes into a new <package>_Models collection:
+    heads, hair and headgear bound to their body's armature (link_attachments), sockets as
+    empties, and with a character's StaticMeshes (mostly its powers' effect meshes) in an
+    excluded _EffectMeshes collection (hide_effect_meshes)."""
+    filt = name_filter.strip().lower()
+    sm_exps = (
+        [e for e in pkg.find_exports_by_class("StaticMesh") if not filt or filt in e.object_name.lower()]
+        if static
+        else []
+    )
+    sk_exps = (
+        [e for e in pkg.find_exports_by_class("SkeletalMesh") if not filt or filt in e.object_name.lower()]
+        if skeletal
+        else []
+    )
+
+    col = bpy.data.collections.new(f"{pkg.name}_Models")
+    (parent_collection or context.scene.collection).children.link(col)
+
+    mat_builder = (
+        MaterialBuilder(resolver=resolver, max_texture_size=max_texture_size, import_textures=True)
+        if materials
+        else None
+    )
+    mesh_builder = MeshBuilder(resolver=resolver, mat_builder=mat_builder)
+
+    wm = context.window_manager
+    wm.progress_begin(0, max(1, len(sm_exps) + len(sk_exps)))
+    try:
+        with resolver.collect_issues() as issues:
+            sm_cnt, static_hidden = _import_package_static(
+                context, pkg, col, sm_exps, bool(sk_exps) and hide_effect_meshes, mesh_builder, wm
+            )
+            sk_cnt = _import_package_skeletal(
+                pkg, col, sk_exps, resolver, mesh_builder, wm, len(sm_exps), link_attachments, sockets
+            )
+    finally:
+        wm.progress_end()
+
+    issues.print_report(f"{pkg.name} models import")
+    return ModelsResult(col, sm_cnt, sk_cnt, static_hidden, issues)
+
+
+def _import_package_static(context, pkg, col, sm_exps, hide, mesh_builder, wm):
+    if not sm_exps:
+        return 0, False
+    static_col = col
+    hidden = False
+    if hide:
+        static_col = bpy.data.collections.new(f"{pkg.name}_EffectMeshes")
+        col.children.link(static_col)
+        hidden = exclude_from_view_layer(static_col, context)
+    count = 0
+    for i, exp in enumerate(sm_exps):
+        wm.progress_update(i)
+        try:
+            m = mesh_builder.get_or_create_static_mesh(pkg, exp)
+            obj = bpy.data.objects.new(exp.object_name, m)
+            static_col.objects.link(obj)
+            count += 1
+        except Exception as ex:
+            note_issue(mesh_builder.resolver, "static mesh", f"{pkg.name}.{exp.object_name}", ex)
+    return count, hidden
+
+
+def _import_package_skeletal(pkg, col, sk_exps, resolver, mesh_builder, wm, progress_base, link_attachments, sockets) -> int:
+    if not sk_exps:
+        return 0
+    sk_by_uid = {e.uindex: e for e in sk_exps}
+    parent_map = (
+        resolve_skeletal_mesh_parents(pkg, resolver=resolver)
+        if link_attachments and len(sk_exps) > 1
+        else {}
+    )
+
+    # Build parents before children so attachments can bind to an existing armature.
+    ordered_exps = []
+    visited_uids = set()
+
+    def _visit_sk(uid: int) -> None:
+        if uid in visited_uids or uid not in sk_by_uid:
+            return
+        visited_uids.add(uid)
+        p_uid = parent_map.get(uid)
+        if p_uid is not None and p_uid in sk_by_uid and p_uid not in visited_uids:
+            _visit_sk(p_uid)
+        ordered_exps.append(sk_by_uid[uid])
+
+    for exp in sk_exps:
+        _visit_sk(exp.uindex)
+
+    count = 0
+    built_armatures: dict[int, bpy.types.Object] = {}
+    for i, exp in enumerate(ordered_exps):
+        wm.progress_update(progress_base + i)
+        p_uid = parent_map.get(exp.uindex)
+        target_arm = built_armatures.get(p_uid) if p_uid is not None else None
+        try:
+            arm_obj, _mesh_obj, _sk = mesh_builder.build_skeletal_mesh(
+                pkg,
+                exp,
+                col,
+                target_armature=target_arm,
+            )
+            built_armatures[exp.uindex] = arm_obj
+            count += 1
+        except EmptyMeshError:
+            continue
+        except Exception as ex:
+            note_issue(resolver, "skeletal mesh", f"{pkg.name}.{exp.object_name}", ex)
+            continue
+        if sockets:
             try:
-                m = mesh_builder.get_or_create_static_mesh(pkg, exp)
-                obj = bpy.data.objects.new(exp.object_name, m)
-                static_col.objects.link(obj)
-                count += 1
+                mesh_builder.add_sockets(arm_obj, pkg, exp, col)
             except Exception as ex:
-                note_issue(mesh_builder.resolver, "static mesh", f"{pkg.name}.{exp.object_name}", ex)
-        return count, hidden
-
-    def _import_skeletal(self, pkg, col, sk_exps, resolver, mesh_builder, wm, progress_base) -> int:
-        if not sk_exps:
-            return 0
-        sk_by_uid = {e.uindex: e for e in sk_exps}
-        parent_map = (
-            resolve_skeletal_mesh_parents(pkg, resolver=resolver)
-            if self.link_attachments and len(sk_exps) > 1
-            else {}
-        )
-
-        # Build parents before children so attachments can bind to an existing armature.
-        ordered_exps = []
-        visited_uids = set()
-
-        def _visit_sk(uid: int) -> None:
-            if uid in visited_uids or uid not in sk_by_uid:
-                return
-            visited_uids.add(uid)
-            p_uid = parent_map.get(uid)
-            if p_uid is not None and p_uid in sk_by_uid and p_uid not in visited_uids:
-                _visit_sk(p_uid)
-            ordered_exps.append(sk_by_uid[uid])
-
-        for exp in sk_exps:
-            _visit_sk(exp.uindex)
-
-        count = 0
-        built_armatures: dict[int, bpy.types.Object] = {}
-        for i, exp in enumerate(ordered_exps):
-            wm.progress_update(progress_base + i)
-            p_uid = parent_map.get(exp.uindex)
-            target_arm = built_armatures.get(p_uid) if p_uid is not None else None
-            try:
-                arm_obj, _mesh_obj, _sk = mesh_builder.build_skeletal_mesh(
-                    pkg,
-                    exp,
-                    col,
-                    target_armature=target_arm,
-                )
-                built_armatures[exp.uindex] = arm_obj
-                count += 1
-            except EmptyMeshError:
-                continue
-            except Exception as ex:
-                note_issue(resolver, "skeletal mesh", f"{pkg.name}.{exp.object_name}", ex)
-                continue
-            if self.import_sockets:
-                try:
-                    mesh_builder.add_sockets(arm_obj, pkg, exp, col)
-                except Exception as ex:
-                    note_issue(resolver, "sockets", f"{pkg.name}.{exp.object_name}", ex)
-        return count
+                note_issue(resolver, "sockets", f"{pkg.name}.{exp.object_name}", ex)
+    return count
 
 
 PUSH_TO_NLA_DESC = (
@@ -1041,6 +1125,66 @@ class _CinematicOptions:
     max_texture_size: EnumProperty(name="Max Texture Size", items=TEX_SIZE_ITEMS, default="1024")
 
 
+def _option_box(layout, title: str, icon: str, note: str = ""):
+    box = layout.box()
+    head = box.row()
+    head.label(text=title, icon=icon)
+    if note:
+        sub = head.row()
+        sub.alignment = "RIGHT"
+        sub.enabled = False
+        sub.label(text=note)
+    return box.column(align=True)
+
+
+def draw_cinematic_options(layout, op, conversation: bool = False) -> None:
+    """A cinematic import's options in groups, each saying what it builds."""
+    col = _option_box(layout, "Timeline & Cameras", "CAMERA_DATA")
+    col.prop(op, "fit_scene_range")
+    col.prop(op, "camera_markers")
+    col.prop(op, "depth_of_field")
+
+    col = _option_box(layout, "Cast", "COMMUNITY", "who appears")
+    row = col.row(align=True)
+    row.prop(op, "characters", toggle=True)
+    row.prop(op, "props", toggle=True)
+    if conversation:
+        col.prop(op, "performers")
+    col.prop(op, "moved_actors")
+    col.prop(op, "effects")
+    sub = col.column(align=True)
+    sub.active = op.characters or (conversation and op.performers)
+    sub.prop(op, "starting_poses")
+    sub.prop(op, "gestures")
+    col.prop(op, "hide_level_copies")
+
+    col = _option_box(layout, "Shepard", "USER", "filled in by the game")
+    col.active = op.characters or (conversation and op.performers)
+    col.row().prop(op, "player", expand=True)
+    sub = col.column()
+    sub.active = op.player != "NONE"
+    sub.prop(op, "player_save", text="Face From Save")
+
+    col = _option_box(layout, "Lighting & Materials", "LIGHT", "keys the imported level")
+    sub = col.column(align=True)
+    sub.active = op.characters
+    sub.prop(op, "light_rigs")
+    col.prop(op, "keyed_lights")
+    col.prop(op, "keyed_materials")
+
+    col = _option_box(layout, "Textures", "TEXTURE")
+    col.prop(op, "import_materials")
+    sub = col.column()
+    sub.active = op.import_materials
+    sub.prop(op, "max_texture_size")
+
+
+def draw_cinematic_intro(layout, lines) -> None:
+    col = layout.column(align=True)
+    for i, text in enumerate(lines):
+        col.label(text=text, icon="INFO" if i == 0 else "BLANK1")
+
+
 class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper, _CinematicOptions):
     bl_idname = "import_scene.me3_cutscene"
     bl_label = "Import Mass Effect Cutscene (.pcc)"
@@ -1071,15 +1215,27 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper, _CinematicO
     def invoke(self, context, event):
         if self.from_sidebar:
             return context.window_manager.invoke_props_dialog(
-                self, width=420, title=f"Import {self.cutscene}", confirm_text="Import", translate=False,
+                self, width=460, title=f"Import Cutscene {self.cutscene}", confirm_text="Import", translate=False,
             )
         return ImportHelper.invoke(self, context, event)
+
+    def draw(self, context):
+        layout = self.layout
+        if self.from_sidebar:
+            draw_cinematic_intro(layout, (
+                "Builds the cutscene in this scene: its cameras with the director's cuts as",
+                "timeline markers, the characters and props it animates, and the lights and",
+                "materials it changes. Lights and materials are keyed on the imported level.",
+            ))
+        else:
+            layout.prop(self, "cutscene")
+        draw_cinematic_options(layout, self)
 
     def execute(self, context):
         return _run_guarded(self, f"Importing {os.path.basename(self.filepath)}", lambda: self._import(context))
 
     def _import(self, context) -> set:
-        resolver = resolver_for_file(context, self.filepath)
+        resolver = resolver_for_file(context, self.filepath) if os.path.isfile(self.filepath) else get_context_resolver(context)
         pkg = resolver.get_package(self.filepath)
         if pkg is None:
             self.report({"ERROR"}, f"Failed to open {self.filepath}")
@@ -1228,13 +1384,42 @@ class IMPORT_SCENE_OT_me3_conversation(bpy.types.Operator, ImportHelper, _Cinema
     )
     from_sidebar: BoolProperty(default=False, options={"HIDDEN", "SKIP_SAVE"})
 
+    # The conversation's name, for the sidebar dialog (conversation holds its start action's path)
+    title_name: StringProperty(default="", options={"HIDDEN", "SKIP_SAVE"})
+
     def invoke(self, context, event):
         if self.from_sidebar:
-            what = self.conversation + (f" {self.line}" if self.line and not self.play_through else "")
+            name = self.title_name or self.conversation
+            what = f"line {self.line} of {name}" if self.line and not self.play_through else f"{name}, played through"
             return context.window_manager.invoke_props_dialog(
-                self, width=420, title=f"Import {what}", confirm_text="Import", translate=False,
+                self, width=460, title=f"Import {what}", confirm_text="Import", translate=False,
             )
         return ImportHelper.invoke(self, context, event)
+
+    def draw(self, context):
+        layout = self.layout
+        if self.from_sidebar:
+            if self.play_through:
+                intro = (
+                    "Builds the conversation from its first line, taking the first reply at every",
+                    "choice, the lines back to back on the timeline: each line's cameras and cuts,",
+                    "the actors on the stage's marks, and what each line animates and keys.",
+                )
+            else:
+                intro = (
+                    "Builds one line on the stage the conversation plays on: the stage's cameras,",
+                    "the line's own cameras and cuts, the actors on the stage's marks in their",
+                    "starting poses, and the characters, lights and materials the line keys.",
+                )
+            draw_cinematic_intro(layout, intro)
+        else:
+            col = layout.column(align=True)
+            col.prop(self, "conversation")
+            row = col.row(align=True)
+            row.active = not self.play_through
+            row.prop(self, "line")
+            col.prop(self, "play_through")
+        draw_cinematic_options(layout, self, conversation=True)
 
     def execute(self, context):
         return _run_guarded(self, f"Importing {os.path.basename(self.filepath)}", lambda: self._import(context))
@@ -1249,7 +1434,7 @@ class IMPORT_SCENE_OT_me3_conversation(bpy.types.Operator, ImportHelper, _Cinema
         )
 
     def _import(self, context) -> set:
-        resolver = resolver_for_file(context, self.filepath)
+        resolver = resolver_for_file(context, self.filepath) if os.path.isfile(self.filepath) else get_context_resolver(context)
         pkg = resolver.get_package(self.filepath)
         if pkg is None:
             self.report({"ERROR"}, f"Failed to open {self.filepath}")
@@ -1364,6 +1549,50 @@ def _gesture_message(posed, poses_missing, gs) -> str:
     return msg
 
 
+def list_conversations_into(context, src: str) -> tuple:
+    """Fill the scene's conversation list with the conversations level package `src` starts.
+    Returns (level, message) as list_cutscenes_into."""
+    props = context.scene.me3_props
+    src = bpy.path.abspath(src.strip())
+    if not src:
+        return "ERROR", "Choose a level package first"
+    resolver, pkg = _open_package(context, src)
+    if pkg is None:
+        return "ERROR", f"Package not found: {src}"
+    starts = list_start_conversations(pkg)
+    props.conversation_items.clear()
+    props.conv_line_items.clear()
+    seen = set()
+    for s in starts:
+        key = (s.conv_path.lower(), tuple(s.stage.actors), tuple(s.stage.tags))
+        if key in seen:
+            continue
+        seen.add(key)
+        it = props.conversation_items.add()
+        it.name = s.conv_name
+        it.start = s.name
+        if s.stage.tags:
+            it.stage = s.stage.tags[0]
+        elif s.stage.actors:
+            exp = pkg.get_export(s.stage.actors[0]) if s.stage.actors[0] > 0 else None
+            it.stage = (f"{exp.object_name}_{exp.object_number - 1}" if exp.object_number > 0 else exp.object_name) if exp else "bound"
+        try:
+            hit = find_conversation(resolver, pkg, s)
+            if hit is not None:
+                conv = parse_conversation(*hit)
+                it.lines = len(conv.lines())
+                it.path_lines = sum(1 for n in conv.default_path() if n.interp_uindex)
+        except Exception as ex:
+            note_issue(resolver, "conversation", s.conv_path, ex)
+    props.conversation_package_loaded = src if os.path.isfile(src) else (pkg.path if os.path.isfile(pkg.path) else pkg.name)
+    props.conversation_package_name = pkg.name
+    items = props.conversation_items
+    first = next((i for i, it in enumerate(items) if it.stage and it.lines), 0)
+    props.active_conversation_index = first  # fills the line list
+    staged = sum(1 for it in items if it.stage)
+    return "INFO", f"{pkg.name}: {len(items)} conversations, {staged} on a stage"
+
+
 class ME3_OT_list_conversations(bpy.types.Operator):
     bl_idname = "me3.list_conversations"
     bl_label = "List Conversations"
@@ -1373,47 +1602,9 @@ class ME3_OT_list_conversations(bpy.types.Operator):
         return _run_guarded(self, "Listing conversations", lambda: self._list(context))
 
     def _list(self, context) -> set:
-        props = context.scene.me3_props
-        src = bpy.path.abspath(props.conversation_package.strip())
-        if not src:
-            self.report({"ERROR"}, "Choose a level package (.pcc path or package name) first.")
-            return {"CANCELLED"}
-        resolver, pkg = _open_package(context, src)
-        if pkg is None:
-            self.report({"ERROR"}, f"Package not found: {src}")
-            return {"CANCELLED"}
-        starts = list_start_conversations(pkg)
-        props.conversation_items.clear()
-        props.conv_line_items.clear()
-        seen = set()
-        for s in starts:
-            key = (s.conv_path.lower(), tuple(s.stage.actors), tuple(s.stage.tags))
-            if key in seen:
-                continue
-            seen.add(key)
-            it = props.conversation_items.add()
-            it.name = s.conv_name
-            it.start = s.name
-            if s.stage.tags:
-                it.stage = s.stage.tags[0]
-            elif s.stage.actors:
-                exp = pkg.get_export(s.stage.actors[0]) if s.stage.actors[0] > 0 else None
-                it.stage = (f"{exp.object_name}_{exp.object_number - 1}" if exp.object_number > 0 else exp.object_name) if exp else "bound"
-            try:
-                hit = find_conversation(resolver, pkg, s)
-                if hit is not None:
-                    conv = parse_conversation(*hit)
-                    it.lines = len(conv.lines())
-                    it.path_lines = sum(1 for n in conv.default_path() if n.interp_uindex)
-            except Exception as ex:
-                note_issue(resolver, "conversation", s.conv_path, ex)
-        props.conversation_package_loaded = src if os.path.isfile(src) else (pkg.path if os.path.isfile(pkg.path) else pkg.name)
-        items = props.conversation_items
-        first = next((i for i, it in enumerate(items) if it.stage and it.lines), 0)
-        props.active_conversation_index = first  # fills the line list
-        staged = sum(1 for it in items if it.stage)
-        self.report({"INFO"}, f"{pkg.name}: {len(items)} conversations, {staged} on a stage")
-        return {"FINISHED"}
+        level, msg = list_conversations_into(context, context.scene.me3_props.conversation_package)
+        self.report({level}, msg)
+        return {"FINISHED"} if level == "INFO" else {"CANCELLED"}
 
 
 def refresh_conversation_lines(context) -> None:
@@ -1485,6 +1676,37 @@ class ME3_OT_list_anim_sequences(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def list_cutscenes_into(context, src: str) -> tuple:
+    """Fill the scene's cutscene list from `src` (a .pcc path or a package name). Returns
+    (level, message): level is 'INFO' or 'ERROR'."""
+    props = context.scene.me3_props
+    src = bpy.path.abspath(src.strip())
+    if not src:
+        return "ERROR", "Choose a cutscene package first"
+    _, pkg = _open_package(context, src)
+    if pkg is None:
+        return "ERROR", f"Package not found: {src}"
+    infos = list_cutscenes(pkg)
+    props.cutscene_items.clear()
+    for info in infos:
+        it = props.cutscene_items.add()
+        it.name = info.name
+        it.length = info.length
+        it.groups = info.groups
+        it.cameras = info.cameras
+        it.cuts = info.cuts
+    # The import reads the file the list came from: a path when there is one on disk, else the
+    # name (a package inside a DLC archive), which the import looks up in the install
+    if os.path.isfile(src):
+        props.cutscene_package_loaded = src
+    else:
+        props.cutscene_package_loaded = pkg.path if os.path.isfile(pkg.path) else pkg.name
+    props.cutscene_package_name = pkg.name
+    props.active_cutscene_index = next((i for i, info in enumerate(infos) if info.cameras), 0)
+    n_cams = sum(1 for info in infos if info.cameras)
+    return "INFO", f"{pkg.name}: {len(infos)} Matinee sequences, {n_cams} with cameras"
+
+
 class ME3_OT_list_cutscenes(bpy.types.Operator):
     bl_idname = "me3.list_cutscenes"
     bl_label = "List Cutscenes"
@@ -1494,34 +1716,9 @@ class ME3_OT_list_cutscenes(bpy.types.Operator):
         return _run_guarded(self, "Listing cutscenes", lambda: self._list(context))
 
     def _list(self, context) -> set:
-        props = context.scene.me3_props
-        src = bpy.path.abspath(props.cutscene_package.strip())
-        if not src:
-            self.report({"ERROR"}, "Choose a cutscene package (.pcc path or package name) first.")
-            return {"CANCELLED"}
-        _, pkg = _open_package(context, src)
-        if pkg is None:
-            self.report({"ERROR"}, f"Package not found: {src}")
-            return {"CANCELLED"}
-        infos = list_cutscenes(pkg)
-        props.cutscene_items.clear()
-        for info in infos:
-            it = props.cutscene_items.add()
-            it.name = info.name
-            it.length = info.length
-            it.groups = info.groups
-            it.cameras = info.cameras
-            it.cuts = info.cuts
-        # The import reads the file the list came from: a path when there is one on disk, else the
-        # name (a package inside a DLC archive), which the import looks up in the install
-        if os.path.isfile(src):
-            props.cutscene_package_loaded = src
-        else:
-            props.cutscene_package_loaded = pkg.path if os.path.isfile(pkg.path) else pkg.name
-        props.active_cutscene_index = next((i for i, info in enumerate(infos) if info.cameras), 0)
-        n_cams = sum(1 for info in infos if info.cameras)
-        self.report({"INFO"}, f"{pkg.name}: {len(infos)} Matinee sequences, {n_cams} with cameras")
-        return {"FINISHED"}
+        level, msg = list_cutscenes_into(context, context.scene.me3_props.cutscene_package)
+        self.report({level}, msg)
+        return {"FINISHED"} if level == "INFO" else {"CANCELLED"}
 
 
 _SELECT_ITEMS = (

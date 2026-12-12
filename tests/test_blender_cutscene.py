@@ -949,6 +949,8 @@ class _StubLayout:
                 op = types.SimpleNamespace(idname=args[0], **kwargs)
                 self.ops.append(op)
                 return op
+            if name == "panel":
+                return self, self  # a sub-panel's header and its open body
             return self
         return call
 
@@ -1026,6 +1028,26 @@ def run_sidebar_tests() -> None:
     assert coll["me3_cutscene"] == shown[0], coll["me3_cutscene"]
     print(f"[PASS] Sidebar list: {PACKAGE} by name and BioD_Cat002_100Intro by path ({len(items)} cutscenes, "
           f"{len(with_cams)} with cameras), filtered, picked and imported")
+
+    # The map first: after a scan, picking BioP_ProEar lists its packages that hold cutscenes, from
+    # the asset index; picking one lists its cutscenes
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    props = bpy.context.scene.me3_props
+    props.me3_root = ME3_ROOT
+    assert bpy.ops.me3.scan_install() == {"FINISHED"}
+    names = [it.name for it in props.level_items]
+    props.active_level_index = names.index("BioP_ProEar")
+    pkgs = {p.name: p for p in props.map_packages}
+    assert PACKAGE in pkgs and pkgs[PACKAGE].directors >= 1, sorted(pkgs)
+    layout = _StubLayout()
+    panels.VIEW3D_PT_me3_cutscenes.draw(types.SimpleNamespace(layout=layout), bpy.context)
+    op = next(o for o in layout.ops if o.idname == "me3.import_selected_level")  # the map isn't in the scene
+    assert op.level == "BioP_ProEar", op.level
+    props.active_cutscene_pkg_index = list(props.map_packages).index(pkgs[PACKAGE])
+    assert props.cutscene_package_name == PACKAGE, props.cutscene_package_name
+    assert CUTSCENE in [it.name for it in props.cutscene_items], [it.name for it in props.cutscene_items]
+    print(f"[PASS] Sidebar map first: BioP_ProEar lists {sum(1 for p in pkgs.values() if p.cutscenes)} packages "
+          f"with cutscenes; {PACKAGE} picked lists {CUTSCENE}")
 
 
 if __name__ == "__main__":

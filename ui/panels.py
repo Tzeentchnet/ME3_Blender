@@ -1,28 +1,55 @@
-"""Blender 5.2 View3D N-Panel and property group for the Mass Effect importer."""
+"""Blender 5.2 View3D N-Panel and property group for the Mass Effect importer.
+
+The Mass Explorer tab, top to bottom:
+
+    Mass Effect Importer   the game folder and Scan; then a browser of what the install holds:
+                           its maps (with their sub-levels and level options) or one asset
+                           category (characters, weapons, vehicles, props, ...) with its options
+      Animations           an AnimSet's sequences, onto the selected armature
+      Cutscenes            the picked map's packages with cutscenes, a package's cutscenes
+      Conversations        the picked map's packages with conversations, a conversation's lines
+"""
 
 from __future__ import annotations
 
 import bpy
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
+from ..me3_io import asset_index as ai
+from .assets import (
+    LEVELS,
+    asset_group_items,
+    asset_item_shown,
+    current_index,
+    current_job,
+    fill_asset_items,
+    kind_icon,
+    shown_asset_items,
+    ticked_or_active,
+)
 from .operators import (
+    AMBIENT_POSES_DESC,
     BAKED_LIGHTING_DESC,
     CINEMATIC_STAGES_DESC,
     CINEMATIC_STAGES_ITEMS,
+    DECALS_DESC,
+    FOLIAGE_DESC,
     GAME_ITEMS,
     HIDE_LIGHTS_DESC,
     HIDE_VOLUMETRICS_DESC,
-    DECALS_DESC,
-    FOLIAGE_DESC,
-    TERRAIN_DESC,
-    TERRAIN_FULL_DESC,
     IGNORE_CHARACTERS_DESC,
-    AMBIENT_POSES_DESC,
     INCLUDE_HIDDEN_DESC,
     MESH_NAMES_DESC,
     PERSISTENT_KINDS,
     PUSH_TO_NLA_DESC,
+    TERRAIN_DESC,
+    TERRAIN_FULL_DESC,
     TEX_SIZE_ITEMS,
+    get_game,
+    get_me3_root,
+    get_resolver,
+    list_conversations_into,
+    list_cutscenes_into,
     refresh_conversation_lines,
     refresh_sublevel_list,
 )
@@ -37,6 +64,10 @@ def cutscene_item_shown(item, props) -> bool:
     return anim_item_shown(item, props.cutscene_filter) and (item.cameras > 0 or not props.cutscene_cameras_only)
 
 
+def level_item_shown(item, props) -> bool:
+    return anim_item_shown(item, props.level_filter) and (item.kind in PERSISTENT_KINDS or not props.level_maps_only)
+
+
 class ME3LevelListItem(bpy.types.PropertyGroup):
     name: StringProperty(name="Package")
     kind: StringProperty(name="Type")
@@ -45,19 +76,71 @@ class ME3LevelListItem(bpy.types.PropertyGroup):
 class ME3SubLevelItem(bpy.types.PropertyGroup):
     name: StringProperty(name="Package")
     kind: StringProperty(name="Type")
+    hub: StringProperty(name="Streamed By")  # the sub-level that streams it ("" for the map's own list)
     found: BoolProperty(name="In Install", default=True)
     selected: BoolProperty(name="Import", default=True)
 
 
+class ME3AssetItem(bpy.types.PropertyGroup):
+    name: StringProperty(name="Asset")  # shown: the object name, with a friendlier label
+    object_name: StringProperty(name="Object")
+    path: StringProperty(name="Object Path")
+    kind: StringProperty(name="Kind")  # asset_index.KIND_*
+    group: StringProperty(name="Group")
+    package: StringProperty(name="Package")
+    copies: IntProperty(name="Copies")
+    selected: BoolProperty(name="Import", default=False)
+
+
+class ME3MapPackageItem(bpy.types.PropertyGroup):
+    """A package of the picked map with cutscenes or conversations (from the asset index)."""
+
+    name: StringProperty(name="Package")
+    cutscenes: IntProperty(name="Matinee Sequences")
+    directors: IntProperty(name="Cutscenes With Cameras")
+    conversations: IntProperty(name="Conversations")
+
+
 def _on_active_level_changed(self, context):
     refresh_sublevel_list(context)
+    refresh_map_packages(context)
 
 
 def _on_game_changed(self, context):
-    """The scanned level list belongs to one game of one folder: drop it when either changes."""
+    """The scanned lists belong to one game of one folder: drop them when either changes."""
     self.level_items.clear()
     self.sublevel_items.clear()
     self.sublevel_parent = ""
+    self.asset_items.clear()
+    self.asset_items_category = ""
+    self.map_packages.clear()
+    self.map_packages_for = ""
+
+
+def _on_browse_changed(self, context):
+    fill_asset_items(self, current_index(context))
+
+
+def _on_cutscene_pkg_picked(self, context):
+    i = self.active_cutscene_pkg_index
+    if 0 <= i < len(self.map_packages) and self.map_packages[i].cutscenes:
+        name = self.map_packages[i].name
+        if name != self.cutscene_package_name:
+            try:
+                list_cutscenes_into(context, name)
+            except Exception as ex:  # a list callback has nowhere to report
+                print(f"[ME3] cutscenes of {name}: {type(ex).__name__}: {ex}")
+
+
+def _on_conversation_pkg_picked(self, context):
+    i = self.active_conversation_pkg_index
+    if 0 <= i < len(self.map_packages) and self.map_packages[i].conversations:
+        name = self.map_packages[i].name
+        if name != self.conversation_package_name:
+            try:
+                list_conversations_into(context, name)
+            except Exception as ex:
+                print(f"[ME3] conversations of {name}: {type(ex).__name__}: {ex}")
 
 
 class ME3AnimSequenceItem(bpy.types.PropertyGroup):
@@ -105,6 +188,11 @@ def _on_conversation_picked(self, context):
         print(f"[ME3] conversation lines: {ex}")
 
 
+_BROWSE_ITEMS = [(LEVELS, "Levels", "Maps and their sub-levels", "WORLD", 0)] + [
+    (cid, label, desc, icon, i + 1) for i, (cid, label, desc, icon) in enumerate(ai.CATEGORIES)
+]
+
+
 class ME3SceneProperties(bpy.types.PropertyGroup):
     me3_root: StringProperty(
         name="Game Directory",
@@ -121,8 +209,27 @@ class ME3SceneProperties(bpy.types.PropertyGroup):
         default="AUTO",
         update=_on_game_changed,
     )
+    browse: EnumProperty(
+        name="Browse",
+        description="What the scanned install lists: its levels, or one category of its assets",
+        items=_BROWSE_ITEMS,
+        default=LEVELS,
+        update=_on_browse_changed,
+    )
+
+    # -- levels -------------------------------------------------------------------------------
     level_items: CollectionProperty(type=ME3LevelListItem)
     active_level_index: IntProperty(name="Active Level", default=0, update=_on_active_level_changed)
+    level_filter: StringProperty(
+        name="Filter", description="Show only levels whose name contains this text (case ignored)",
+        default="", options={"TEXTEDIT_UPDATE"},
+    )
+    level_maps_only: BoolProperty(
+        name="Maps Only",
+        description="Show only whole maps (BioP_*; the first game's BIOA_<map>00), which import with their "
+        "sub-levels. Off, every sub-level is listed too, to import on its own",
+        default=True,
+    )
     sublevel_items: CollectionProperty(type=ME3SubLevelItem)
     sublevel_parent: StringProperty(name="Listed Level", default="")  # lower-case BioP name
     active_sublevel_index: IntProperty(name="Active Sub-Level", default=0)
@@ -161,9 +268,53 @@ class ME3SceneProperties(bpy.types.PropertyGroup):
     baked_lighting: BoolProperty(name="Light-Maps", description=BAKED_LIGHTING_DESC, default=False)
     hide_volumetrics: BoolProperty(name="Hide Volumetrics", description=HIDE_VOLUMETRICS_DESC, default=True)
 
+    # -- assets -------------------------------------------------------------------------------
+    asset_items: CollectionProperty(type=ME3AssetItem)
+    asset_items_category: StringProperty(name="Listed Category", default="")
+    active_asset_index: IntProperty(name="Active Asset", default=0)
+    asset_filter: StringProperty(
+        name="Filter",
+        description="Show only assets whose name, object path or group contains this text (case ignored). "
+        "All / None / Invert act on the shown assets only",
+        default="",
+        options={"TEXTEDIT_UPDATE"},
+    )
+    asset_group: EnumProperty(name="Group", description="Show one group of the category", items=asset_group_items)
+    asset_materials: BoolProperty(name="Materials & Textures", default=True)
+    asset_max_texture_size: EnumProperty(name="Max Tex Size", items=TEX_SIZE_ITEMS, default="2048")
+    asset_sockets: BoolProperty(
+        name="Sockets",
+        description="Add each skeletal mesh's sockets (weapon, prop and effect attachment points) as empties "
+        "parented to their bones",
+        default=True,
+    )
+    asset_link_parts: BoolProperty(
+        name="Bind Parts to the Body",
+        description="A whole character: bind its head, hair and headgear to the body's armature, so they move "
+        "with it",
+        default=True,
+    )
+    asset_hide_effects: BoolProperty(
+        name="Hide Effect Meshes",
+        description="A whole character: put its static meshes (mostly its powers' effect shells, which would "
+        "enclose it at the origin) in an excluded _EffectMeshes collection",
+        default=True,
+    )
+    asset_at_cursor: BoolProperty(
+        name="At the 3D Cursor", description="Place imported assets at the 3D cursor, else at the origin",
+        default=True,
+    )
+    asset_in_row: BoolProperty(
+        name="Side by Side",
+        description="Several assets: line them up along X, a little apart, instead of on top of each other",
+        default=True,
+    )
+
+    # -- animations ---------------------------------------------------------------------------
     anim_package: StringProperty(
         name="Package",
-        description="Animation package: a .pcc file, or a package name from the scanned install (e.g. BioH_Liara_00)",
+        description="Animation package: a .pcc file, or a package name from the scanned install (e.g. BioH_Liara_00). "
+        "Animations in the asset browser fill this in",
         subtype="FILE_PATH",
         default="",
     )
@@ -189,13 +340,24 @@ class ME3SceneProperties(bpy.types.PropertyGroup):
     )
     anim_push_to_nla: BoolProperty(name="Push to NLA Tracks", description=PUSH_TO_NLA_DESC, default=False)
 
+    # -- the picked map's packages (cutscenes, conversations) ----------------------------------
+    map_packages: CollectionProperty(type=ME3MapPackageItem)
+    map_packages_for: StringProperty(name="Listed Map", default="")  # the map's persistent level
+    active_cutscene_pkg_index: IntProperty(name="Cutscene Package", default=-1, update=_on_cutscene_pkg_picked)
+    active_conversation_pkg_index: IntProperty(
+        name="Conversation Package", default=-1, update=_on_conversation_pkg_picked
+    )
+
+    # -- cutscenes ----------------------------------------------------------------------------
     cutscene_package: StringProperty(
         name="Package",
-        description="Cutscene package: a .pcc file, or a package name from the game folder (e.g. BioD_ProEar_140Invasion)",
+        description="Another cutscene package: a .pcc file, or a package name from the game folder "
+        "(e.g. BioD_ProEar_140Invasion)",
         subtype="FILE_PATH",
         default="",
     )
     cutscene_package_loaded: StringProperty(name="Listed Package", default="")
+    cutscene_package_name: StringProperty(name="Listed Package Name", default="")
     cutscene_items: CollectionProperty(type=ME3CutsceneItem)
     active_cutscene_index: IntProperty(name="Active Cutscene", default=0)
     cutscene_filter: StringProperty(
@@ -204,14 +366,23 @@ class ME3SceneProperties(bpy.types.PropertyGroup):
         default="",
         options={"TEXTEDIT_UPDATE"},
     )
+    cutscene_cameras_only: BoolProperty(
+        name="With Cameras Only",
+        description="Show only the cutscenes that have a camera. The others move actors without one and can "
+        "still be imported",
+        default=True,
+    )
+
+    # -- conversations ------------------------------------------------------------------------
     conversation_package: StringProperty(
         name="Level",
-        description="Level package whose conversations to list: a .pcc file, or a package name from the game folder "
-        "(e.g. BioA_Cat002_050Shuttle). Its conversations are in the level's _LOC_INT package",
+        description="Another level package whose conversations to list: a .pcc file, or a package name from the "
+        "game folder (e.g. BioA_Cat002_050Shuttle). Its conversations are in the level's _LOC_INT package",
         subtype="FILE_PATH",
         default="",
     )
     conversation_package_loaded: StringProperty(name="Listed Level", default="")
+    conversation_package_name: StringProperty(name="Listed Level Name", default="")
     conversation_items: CollectionProperty(type=ME3ConversationItem)
     active_conversation_index: IntProperty(name="Active Conversation", default=0, update=_on_conversation_picked)
     conversation_filter: StringProperty(
@@ -229,27 +400,90 @@ class ME3SceneProperties(bpy.types.PropertyGroup):
     conv_line_items: CollectionProperty(type=ME3ConvLineItem)
     active_conv_line_index: IntProperty(name="Active Line", default=0)
 
-    cutscene_cameras_only: BoolProperty(
-        name="With Cameras Only",
-        description="Show only the cutscenes that have a camera. The others move actors without one and can "
-        "still be imported",
-        default=True,
-    )
+
+# ---------------------------------------------------------------------------
+# The picked map
+# ---------------------------------------------------------------------------
+
+
+def picked_map(context) -> str:
+    """The map the Levels list has picked: its persistent level, as the file is spelled; '' for none."""
+    props = context.scene.me3_props
+    i = props.active_level_index
+    if not (0 <= i < len(props.level_items)):
+        return ""
+    item = props.level_items[i]
+    if item.kind in PERSISTENT_KINDS:
+        return item.name
+    root = get_me3_root(context)
+    if not root:
+        return ""
+    return get_resolver(root, get_game(context)).persistent_parent(item.name) or item.name
+
+
+def refresh_map_packages(context, force: bool = False) -> None:
+    """List the picked map's packages that hold cutscenes or conversations (the asset index knows)."""
+    props = context.scene.me3_props
+    name = picked_map(context)
+    index = current_index(context)
+    key = f"{name.lower()}|{'indexed' if index is not None else ''}"
+    if props.map_packages_for == key and not force:
+        return
+    props.map_packages.clear()
+    props.active_cutscene_pkg_index = -1
+    props.active_conversation_pkg_index = -1
+    props.map_packages_for = key
+    if not name or index is None:
+        return
+    resolver = get_resolver(get_me3_root(context), get_game(context))
+    rows = []
+    for pkg_name in [name] + resolver.map_packages(name):
+        info = index.info(pkg_name)
+        if info is not None and (info.cutscenes or info.conversations):
+            rows.append((pkg_name, info))
+    rows.sort(key=lambda r: r[0].lower())
+    for pkg_name, info in rows:
+        it = props.map_packages.add()
+        it.name = pkg_name
+        it.cutscenes = info.cutscenes
+        it.directors = info.directors
+        it.conversations = info.conversations
+
+
+def level_in_scene(context, name: str) -> bool:
+    """Whether a level import of `name` is in the scene (its root collection is)."""
+    low = name.lower()
+    return any(c.name.lower() == low for c in context.scene.collection.children_recursive)
+
+
+# ---------------------------------------------------------------------------
+# Lists
+# ---------------------------------------------------------------------------
 
 
 class ME3_UL_level_list(bpy.types.UIList):
+    def filter_items(self, context, data, propname):
+        items = getattr(data, propname)
+        return [self.bitflag_filter_item if level_item_shown(it, data) else 0 for it in items], []
+
+    def draw_filter(self, context, layout):
+        pass  # filtering is driven by the fields above the list
+
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
         if self.layout_type in {"DEFAULT", "COMPACT"}:
             row = layout.row(align=True)
             row.label(text=item.name, icon="WORLD" if item.kind in PERSISTENT_KINDS else "OUTLINER_COLLECTION")
-            row.label(text=item.kind)
+            sub = row.row()
+            sub.alignment = "RIGHT"
+            sub.label(text=item.kind)
         elif self.layout_type == "GRID":
             layout.alignment = "CENTER"
             layout.label(text=item.name)
 
 
 class ME3_UL_sublevel_list(bpy.types.UIList):
-    """Streaming sub-levels of the selected persistent level, with a tick box each."""
+    """Streaming sub-levels of the selected persistent level, with a tick box each; the levels a
+    hub level streams are indented below it."""
 
     def filter_items(self, context, data, propname):
         items = getattr(data, propname)
@@ -262,11 +496,71 @@ class ME3_UL_sublevel_list(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
         row = layout.row(align=True)
         row.active = item.found
+        if item.hub:
+            row.separator(factor=1.5)
         row.prop(item, "selected", text="")
         row.label(text=item.name)
         sub = row.row()
         sub.alignment = "RIGHT"
         sub.label(text=item.kind if item.found else "not found", icon="NONE" if item.found else "ERROR")
+
+
+class ME3_UL_asset_list(bpy.types.UIList):
+    """The browsed category's assets, filtered by group and text."""
+
+    def filter_items(self, context, data, propname):
+        items = getattr(data, propname)
+        return [self.bitflag_filter_item if asset_item_shown(it, data) else 0 for it in items], []
+
+    def draw_filter(self, context, layout):
+        pass
+
+    def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
+        row = layout.row(align=True)
+        row.prop(item, "selected", text="")
+        row.label(text=item.name, icon=kind_icon(item.kind))
+        if data.asset_group == "ALL":
+            sub = row.row()
+            sub.alignment = "RIGHT"
+            sub.enabled = False
+            sub.label(text=item.group)
+
+
+class ME3_UL_map_cutscene_packages(bpy.types.UIList):
+    """The picked map's packages with Matinee sequences."""
+
+    def filter_items(self, context, data, propname):
+        items = getattr(data, propname)
+        return [self.bitflag_filter_item if it.cutscenes else 0 for it in items], []
+
+    def draw_filter(self, context, layout):
+        pass
+
+    def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
+        row = layout.row(align=True)
+        row.active = item.directors > 0
+        row.label(text=item.name, icon="FILE_MOVIE")
+        sub = row.row()
+        sub.alignment = "RIGHT"
+        sub.label(text=f"{item.directors} with cameras" if item.directors else f"{item.cutscenes} without cameras")
+
+
+class ME3_UL_map_conversation_packages(bpy.types.UIList):
+    """The picked map's packages that start conversations."""
+
+    def filter_items(self, context, data, propname):
+        items = getattr(data, propname)
+        return [self.bitflag_filter_item if it.conversations else 0 for it in items], []
+
+    def draw_filter(self, context, layout):
+        pass
+
+    def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
+        row = layout.row(align=True)
+        row.label(text=item.name, icon="FILE_BLEND")
+        sub = row.row()
+        sub.alignment = "RIGHT"
+        sub.label(text=f"{item.conversations} started")
 
 
 class ME3_UL_anim_list(bpy.types.UIList):
@@ -341,6 +635,20 @@ class ME3_UL_conv_line_list(bpy.types.UIList):
         sub.label(text=f"{item.length:.1f} s")
 
 
+# ---------------------------------------------------------------------------
+# Panels
+# ---------------------------------------------------------------------------
+
+
+def _hint(layout, text: str, icon: str = "INFO") -> None:
+    col = layout.column(align=True)
+    col.scale_y = 0.85
+    first = True
+    for line in text.split("\n"):
+        col.label(text=line, icon=icon if first else "BLANK1")
+        first = False
+
+
 class VIEW3D_PT_me3_importer(bpy.types.Panel):
     bl_label = "Mass Effect Importer"
     bl_idname = "VIEW3D_PT_me3_importer"
@@ -356,64 +664,133 @@ class VIEW3D_PT_me3_importer(bpy.types.Panel):
         box.prop(props, "me3_root")
         box.prop(props, "game")
         box.operator("me3.scan_install", icon="FILE_REFRESH")
+        scanned = len(props.level_items) > 0
+        if scanned:
+            self._draw_index_status(box, context)
 
-        if len(props.level_items) > 0:
-            box.template_list("ME3_UL_level_list", "", props, "level_items", props, "active_level_index", rows=6)
-            col = box.column(align=True)
-            col.prop(props, "import_streaming_levels")
-            item = props.level_items[props.active_level_index] if 0 <= props.active_level_index < len(props.level_items) else None
-            listed = item is not None and item.kind in PERSISTENT_KINDS and props.sublevel_parent == item.name.lower()
-            if listed and props.import_streaming_levels:
-                self._draw_sublevels(box, props)
-                col = box.column(align=True)
-            col.prop(props, "include_design_levels")
-            col.prop(props, "import_static_meshes")
-            col.prop(props, "import_skeletal_meshes")
-            sub = col.row()
-            sub.active = props.import_skeletal_meshes or props.import_static_meshes
-            sub.prop(props, "ignore_characters")
-            sub = col.row()
-            sub.active = props.import_skeletal_meshes
-            sub.prop(props, "ambient_poses")
-            sub = col.row()
-            sub.active = props.import_skeletal_meshes or props.import_static_meshes
-            sub.prop(props, "include_hidden")
-            sub = col.row()
-            sub.active = props.import_skeletal_meshes
-            sub.prop(props, "cinematic_stages")
-            sub = col.row()
-            sub.active = props.import_static_meshes
-            sub.prop(props, "mesh_names")
-            col.prop(props, "import_lights")
-            sub = col.row()
-            sub.active = props.import_lights
-            sub.prop(props, "hide_lights")
-            row = col.row(align=True)
-            row.prop(props, "import_terrain")
-            sub = row.row()
-            sub.active = props.import_terrain
-            sub.prop(props, "terrain_full_detail")
-            row = col.row(align=True)
-            row.prop(props, "import_foliage")
-            sub = row.row()
-            sub.active = props.import_static_meshes
-            sub.prop(props, "import_decals")
-            col.prop(props, "import_materials")
-            sub = col.row()
-            sub.active = props.import_materials
-            sub.prop(props, "baked_lighting")
-            sub = col.row()
-            sub.active = props.import_materials
-            sub.prop(props, "hide_volumetrics")
-            col.prop(props, "max_texture_size")
-            box.operator("me3.import_selected_level", icon="IMPORT")
+        if not scanned:
+            _hint(layout, "Scan the game installation to browse its\nmaps, characters, weapons, vehicles and props.")
+        else:
+            self._draw_browse(layout, context, props)
+            if props.browse == LEVELS:
+                self._draw_levels(layout, props)
+            else:
+                self._draw_assets(layout, context, props)
 
         layout.separator()
         col2 = layout.column(align=True)
-        col2.label(text="Import From .PCC File:")
-        col2.operator("import_scene.me3_level", text="Import Level (.pcc)", icon="WORLD")
-        col2.operator("import_scene.me3_models", text="Import Models (.pcc)", icon="MESH_DATA")
-        col2.operator("import_scene.me3_animset", text="Import Animations (.pcc)", icon="ACTION")
+        col2.label(text="Import From a .pcc File:")
+        col2.operator("import_scene.me3_level", text="Level (.pcc)", icon="WORLD")
+        col2.operator("import_scene.me3_models", text="All Models in a Package (.pcc)", icon="MESH_DATA")
+        col2.operator("import_scene.me3_animset", text="Animations onto an Armature (.pcc)", icon="ACTION")
+
+    # -- the game -----------------------------------------------------------------------------
+
+    @staticmethod
+    def _draw_index_status(box, context):
+        job = current_job(context)
+        row = box.row(align=True)
+        if job is None:
+            row.label(text="Assets not indexed: scan again", icon="ERROR")
+        elif job.state == "building":
+            frac = job.done / job.total if job.total else 0.0
+            row.progress(factor=frac, type="BAR", text=f"Reading assets: {job.done:,} of {job.total:,} packages")
+            row.operator("me3.cancel_asset_index", text="", icon="CANCEL")
+        elif job.state == "ready":
+            row.label(text=job.message, icon="CHECKMARK")
+            row.operator("me3.rebuild_asset_index", text="", icon="FILE_REFRESH")
+        else:
+            row.label(text=job.message or "Assets not indexed", icon="ERROR")
+            row.operator("me3.rebuild_asset_index", text="", icon="FILE_REFRESH")
+
+    @staticmethod
+    def _draw_browse(layout, context, props):
+        index = current_index(context)
+        counts = index.counts() if index is not None else {}
+        layout.label(text="Browse:")
+        grid = layout.grid_flow(row_major=True, columns=3, even_columns=True, even_rows=True, align=True)
+        for ident, label, _desc, icon, _n in _BROWSE_ITEMS:
+            if ident != LEVELS and ident not in counts:
+                sub = grid.row(align=True)
+                sub.enabled = False
+                sub.prop_enum(props, "browse", ident, text=label, icon=icon)
+                continue
+            text = label if ident == LEVELS else f"{label} {counts.get(ident, 0):,}"
+            grid.prop_enum(props, "browse", ident, text=text, icon=icon)
+
+    # -- levels -------------------------------------------------------------------------------
+
+    def _draw_levels(self, layout, props):
+        box = layout.box()
+        row = box.row(align=True)
+        row.prop(props, "level_filter", text="", icon="VIEWZOOM")
+        row.prop(props, "level_maps_only", text="", icon="WORLD")
+        box.template_list("ME3_UL_level_list", "", props, "level_items", props, "active_level_index", rows=6)
+        item = props.level_items[props.active_level_index] if 0 <= props.active_level_index < len(props.level_items) else None
+        is_map = item is not None and item.kind in PERSISTENT_KINDS
+        col = box.column(align=True)
+        col.prop(props, "import_streaming_levels")
+        sub = col.row()
+        sub.active = props.import_streaming_levels
+        sub.prop(props, "include_design_levels")
+        listed = is_map and props.sublevel_parent == item.name.lower()
+        if listed and props.import_streaming_levels:
+            self._draw_sublevels(box, props)
+
+        header, body = box.panel("me3_level_options", default_closed=True)
+        header.label(text="Level Import Options", icon="PREFERENCES")
+        if body is not None:
+            self._draw_level_options(body, props)
+        if item is not None:
+            label = f"Import {item.name}" + (" (Whole Map)" if is_map and props.import_streaming_levels else "")
+            box.operator("me3.import_selected_level", text=label, icon="IMPORT")
+
+    @staticmethod
+    def _draw_level_options(layout, props):
+        col = layout.column(align=True)
+        col.label(text="Geometry", icon="MESH_DATA")
+        col.prop(props, "import_static_meshes")
+        sub = col.row()
+        sub.active = props.import_static_meshes
+        sub.prop(props, "mesh_names")
+        row = col.row(align=True)
+        row.prop(props, "import_terrain")
+        sub = row.row()
+        sub.active = props.import_terrain
+        sub.prop(props, "terrain_full_detail")
+        row = col.row(align=True)
+        row.prop(props, "import_foliage")
+        sub = row.row()
+        sub.active = props.import_static_meshes
+        sub.prop(props, "import_decals")
+
+        col = layout.column(align=True)
+        col.label(text="Characters & Skeletal Props", icon="ARMATURE_DATA")
+        col.prop(props, "import_skeletal_meshes")
+        sub = col.column(align=True)
+        sub.active = props.import_skeletal_meshes or props.import_static_meshes
+        sub.prop(props, "ignore_characters")
+        sub.prop(props, "include_hidden")
+        sub = col.column(align=True)
+        sub.active = props.import_skeletal_meshes
+        sub.prop(props, "ambient_poses")
+        sub.prop(props, "cinematic_stages")
+
+        col = layout.column(align=True)
+        col.label(text="Lights", icon="LIGHT")
+        col.prop(props, "import_lights")
+        sub = col.row()
+        sub.active = props.import_lights
+        sub.prop(props, "hide_lights")
+
+        col = layout.column(align=True)
+        col.label(text="Materials", icon="MATERIAL")
+        col.prop(props, "import_materials")
+        sub = col.column(align=True)
+        sub.active = props.import_materials
+        sub.prop(props, "baked_lighting")
+        sub.prop(props, "hide_volumetrics")
+        sub.prop(props, "max_texture_size")
 
     @staticmethod
     def _draw_sublevels(box, props):
@@ -431,6 +808,74 @@ class VIEW3D_PT_me3_importer(bpy.types.Panel):
         for action, text in (("ALL", "All"), ("NONE", "None"), ("INVERT", "Invert")):
             row.operator("me3.select_sublevels", text=text).action = action
 
+    # -- assets -------------------------------------------------------------------------------
+
+    def _draw_assets(self, layout, context, props):
+        box = layout.box()
+        index = current_index(context)
+        if index is None:
+            job = current_job(context)
+            _hint(box, "The asset index is still being read." if job is not None and job.state == "building"
+                  else "No asset index: use the refresh button above.")
+            return
+        if props.asset_items_category != props.browse:
+            _hint(box, "List out of date: pick the category again.", icon="ERROR")
+            return
+        box.prop(props, "asset_group", text="")
+        box.prop(props, "asset_filter", text="", icon="VIEWZOOM")
+        box.template_list("ME3_UL_asset_list", "", props, "asset_items", props, "active_asset_index", rows=8)
+        shown = shown_asset_items(props)
+        row = box.row(align=True)
+        for action, text in (("ALL", "All"), ("NONE", "None"), ("INVERT", "Invert")):
+            row.operator("me3.select_assets", text=text).action = action
+        sub = row.row()
+        sub.alignment = "RIGHT"
+        sub.label(text=f"{len(shown):,} shown")
+
+        picked = ticked_or_active(props)
+        active = props.asset_items[props.active_asset_index] if 0 <= props.active_asset_index < len(props.asset_items) else None
+        if active is not None and asset_item_shown(active, props):
+            col = box.column(align=True)
+            col.scale_y = 0.85
+            if active.kind == ai.KIND_PACKAGE:
+                col.label(text=f"Whole character: every model in {active.package}", icon="OUTLINER_OB_ARMATURE")
+            else:
+                col.label(text=active.path, icon=kind_icon(active.kind))
+                copies = f", and {active.copies - 1} more" if active.copies > 1 else ""
+                col.label(text=f"From {active.package}{copies}", icon="PACKAGE")
+
+        if props.browse == "ANIMATION":
+            _hint(box, "AnimSets play on an armature: show the sequences,\nthen import them in the Animations panel.")
+            box.operator("me3.show_asset_sequences", icon="ACTION")
+            return
+
+        header, body = box.panel("me3_asset_options", default_closed=False)
+        header.label(text="Import Options", icon="PREFERENCES")
+        if body is not None:
+            col = body.column(align=True)
+            col.prop(props, "asset_materials")
+            sub = col.row()
+            sub.active = props.asset_materials
+            sub.prop(props, "asset_max_texture_size")
+            kinds = {it.kind for it in picked}
+            if kinds & {ai.KIND_SKELETAL, ai.KIND_PACKAGE} or props.browse in ("CHARACTER", "WEAPON", "VEHICLE"):
+                col.prop(props, "asset_sockets")
+            if props.browse == "CHARACTER":
+                sub = col.column(align=True)
+                sub.active = not kinds or ai.KIND_PACKAGE in kinds
+                sub.prop(props, "asset_link_parts")
+                sub.prop(props, "asset_hide_effects")
+            col.prop(props, "asset_at_cursor")
+            sub = col.row()
+            sub.active = len(picked) > 1
+            sub.prop(props, "asset_in_row")
+
+        if not picked:
+            box.label(text="Select an asset, or tick several", icon="INFO")
+            return
+        text = f"Import {picked[0].object_name}" if len(picked) == 1 else f"Import {len(picked)} Ticked Assets"
+        box.operator("me3.import_assets", text=text, icon="IMPORT")
+
 
 class VIEW3D_PT_me3_animations(bpy.types.Panel):
     bl_label = "Animations"
@@ -447,6 +892,7 @@ class VIEW3D_PT_me3_animations(bpy.types.Panel):
         layout.prop(props, "anim_package")
         layout.operator("me3.list_anim_sequences", icon="FILE_REFRESH")
         if not props.anim_items:
+            _hint(layout, "Or pick an AnimSet under Browse: Animations.")
             return
         layout.prop(props, "anim_filter", text="", icon="VIEWZOOM")
         layout.template_list("ME3_UL_anim_list", "", props, "anim_items", props, "active_anim_index", rows=8)
@@ -470,6 +916,42 @@ class VIEW3D_PT_me3_animations(bpy.types.Panel):
         sub.operator("me3.import_anim_sequences", text=f"Import {ticked} Sequence(s)", icon="IMPORT")
 
 
+def _draw_map_step(layout, context, what: str) -> str:
+    """Step 1 of the cinematic panels: the map, and whether its level is in the scene. Returns the map."""
+    name = picked_map(context)
+    box = layout.box()
+    row = box.row()
+    row.label(text="1. Map", icon="WORLD")
+    if not name:
+        _hint(box, f"Pick a map under Browse: Levels: its {what}\nare listed here.")
+        return ""
+    row.label(text=name)
+    if level_in_scene(context, name):
+        box.label(text=f"{name} is in the scene", icon="CHECKMARK")
+    else:
+        col = box.column(align=True)
+        col.label(text=f"{name} isn't imported yet. The {what} play", icon="ERROR")
+        col.label(text="in it and key its lights and materials.", icon="BLANK1")
+        op = box.operator("me3.import_selected_level", text=f"Import {name} First", icon="IMPORT")
+        op.level = name
+    return name
+
+
+def _no_index_text(context, what: str) -> str:
+    job = current_job(context)
+    if job is not None and job.state == "building":
+        return f"Waiting for the asset index, which knows\nwhich packages {what}."
+    return f"Scan the game installation: its asset\nindex knows which packages {what}."
+
+
+def _draw_other_package(layout, props, prop: str, op_id: str, label: str):
+    header, body = layout.panel(f"me3_other_{prop}", default_closed=True)
+    header.label(text=label, icon="FILE_FOLDER")
+    if body is not None:
+        body.prop(props, prop, text="")
+        body.operator(op_id, icon="FILE_REFRESH")
+
+
 class VIEW3D_PT_me3_cutscenes(bpy.types.Panel):
     bl_label = "Cutscenes"
     bl_idname = "VIEW3D_PT_me3_cutscenes"
@@ -482,24 +964,43 @@ class VIEW3D_PT_me3_cutscenes(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         props = context.scene.me3_props
-        layout.prop(props, "cutscene_package")
-        layout.operator("me3.list_cutscenes", icon="FILE_REFRESH")
+        name = _draw_map_step(layout, context, "cutscenes")
+
+        box = layout.box()
+        box.label(text="2. Package", icon="PACKAGE")
+        n_pkgs = sum(1 for p in props.map_packages if p.cutscenes)
+        if name and current_index(context) is None:
+            _hint(box, _no_index_text(context, "hold cutscenes"))
+        elif name and n_pkgs == 0:
+            box.label(text=f"No package of {name} holds a cutscene")
+        elif name:
+            box.template_list(
+                "ME3_UL_map_cutscene_packages", "", props, "map_packages", props, "active_cutscene_pkg_index", rows=4,
+            )
+        _draw_other_package(box, props, "cutscene_package", "me3.list_cutscenes", "Another Package or File")
+
         items = props.cutscene_items
+        box = layout.box()
+        row = box.row()
+        row.label(text="3. Cutscene", icon="SEQUENCE")
+        if props.cutscene_package_name:
+            sub = row.row()
+            sub.alignment = "RIGHT"
+            sub.label(text=props.cutscene_package_name)
         if not items:
+            box.label(text="Pick a package above")
             return
-        row = layout.row(align=True)
+        row = box.row(align=True)
         row.prop(props, "cutscene_filter", text="", icon="VIEWZOOM")
         row.prop(props, "cutscene_cameras_only", text="", icon="CAMERA_DATA")
-        layout.template_list("ME3_UL_cutscene_list", "", props, "cutscene_items", props, "active_cutscene_index", rows=6)
+        box.template_list("ME3_UL_cutscene_list", "", props, "cutscene_items", props, "active_cutscene_index", rows=5)
         i = props.active_cutscene_index
         item = items[i] if 0 <= i < len(items) and cutscene_item_shown(items[i], props) else None
         if item is None:
-            layout.label(text="Pick a cutscene in the list", icon="INFO")
+            box.label(text="Pick a cutscene in the list", icon="INFO")
             return
-        col = layout.column(align=True)
-        col.label(text=f"{item.length:.1f} s, {item.groups} groups, {item.cameras} cameras, {item.cuts} cuts")
-        col.label(text="Import the level first: the cutscene keys its lights and materials", icon="INFO")
-        op = layout.operator("import_scene.me3_cutscene", text="Import Cutscene", icon="IMPORT")
+        box.label(text=f"{item.length:.1f} s, {item.groups} groups, {item.cameras} cameras, {item.cuts} cuts")
+        op = box.operator("import_scene.me3_cutscene", text="Import Cutscene...", icon="IMPORT")
         op.filepath = props.cutscene_package_loaded
         op.cutscene = item.name
         op.from_sidebar = True
@@ -517,40 +1018,92 @@ class VIEW3D_PT_me3_conversations(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         props = context.scene.me3_props
-        layout.prop(props, "conversation_package")
-        layout.operator("me3.list_conversations", icon="FILE_REFRESH")
+        name = _draw_map_step(layout, context, "conversations")
+
+        box = layout.box()
+        box.label(text="2. Level Package", icon="PACKAGE")
+        n_pkgs = sum(1 for p in props.map_packages if p.conversations)
+        if name and current_index(context) is None:
+            _hint(box, _no_index_text(context, "start conversations"))
+        elif name and n_pkgs == 0:
+            box.label(text=f"No package of {name} starts a conversation")
+        elif name:
+            box.template_list(
+                "ME3_UL_map_conversation_packages", "", props, "map_packages", props,
+                "active_conversation_pkg_index", rows=4,
+            )
+        _draw_other_package(box, props, "conversation_package", "me3.list_conversations", "Another Level Package or File")
+
         items = props.conversation_items
+        box = layout.box()
+        row = box.row()
+        row.label(text="3. Conversation", icon="OUTLINER_OB_SPEAKER")
+        if props.conversation_package_name:
+            sub = row.row()
+            sub.alignment = "RIGHT"
+            sub.label(text=props.conversation_package_name)
         if not items:
+            box.label(text="Pick a level package above")
             return
-        row = layout.row(align=True)
+        row = box.row(align=True)
         row.prop(props, "conversation_filter", text="", icon="VIEWZOOM")
         row.prop(props, "conversation_stage_only", text="", icon="OUTLINER_OB_ARMATURE")
-        layout.template_list("ME3_UL_conversation_list", "", props, "conversation_items", props,
-                             "active_conversation_index", rows=4)
+        box.template_list("ME3_UL_conversation_list", "", props, "conversation_items", props,
+                          "active_conversation_index", rows=4)
         i = props.active_conversation_index
         item = items[i] if 0 <= i < len(items) and conversation_item_shown(items[i], props) else None
         if item is None:
-            layout.label(text="Pick a conversation in the list", icon="INFO")
+            box.label(text="Pick a conversation in the list", icon="INFO")
             return
-        col = layout.column(align=True)
-        col.label(text=f"Stage: {item.stage or 'none'}; {item.lines} lines, {item.path_lines} played through")
+        box.label(text=f"Stage: {item.stage or 'none'}; {item.lines} lines, {item.path_lines} played through")
+
+        box = layout.box()
+        box.label(text="4. Line, or the Whole Conversation", icon="REC")
         if props.conv_line_items:
-            layout.template_list("ME3_UL_conv_line_list", "", props, "conv_line_items", props, "active_conv_line_index", rows=5)
+            box.template_list("ME3_UL_conv_line_list", "", props, "conv_line_items", props, "active_conv_line_index", rows=5)
+            _hint(box, "Dots mark the lines Play Through plays\n(the first reply at every choice).", icon="REC")
         j = props.active_conv_line_index
         line = props.conv_line_items[j] if 0 <= j < len(props.conv_line_items) else None
-        row = layout.row(align=True)
+        row = box.row(align=True)
         sub = row.row(align=True)
         sub.enabled = line is not None
-        op = sub.operator("import_scene.me3_conversation", text="Import Line", icon="IMPORT")
+        op = sub.operator("import_scene.me3_conversation", text=f"Import Line {line.name if line else ''}...", icon="IMPORT")
         op.filepath = props.conversation_package_loaded
         op.conversation = item.start
+        op.title_name = item.name
         op.line = line.name if line is not None else ""
         op.play_through = False
         op.from_sidebar = True
-        op = row.operator("import_scene.me3_conversation", text="Play Through", icon="PLAY")
+        op = row.operator("import_scene.me3_conversation", text="Play Through...", icon="PLAY")
         op.filepath = props.conversation_package_loaded
         op.conversation = item.start
+        op.title_name = item.name
         op.line = ""
         op.play_through = True
         op.from_sidebar = True
-        layout.label(text="Import the level first: the lines play in it", icon="INFO")
+
+
+PANEL_CLASSES = (
+    ME3LevelListItem,
+    ME3SubLevelItem,
+    ME3AssetItem,
+    ME3MapPackageItem,
+    ME3AnimSequenceItem,
+    ME3CutsceneItem,
+    ME3ConversationItem,
+    ME3ConvLineItem,
+    ME3SceneProperties,
+    ME3_UL_level_list,
+    ME3_UL_sublevel_list,
+    ME3_UL_asset_list,
+    ME3_UL_map_cutscene_packages,
+    ME3_UL_map_conversation_packages,
+    ME3_UL_anim_list,
+    ME3_UL_cutscene_list,
+    ME3_UL_conversation_list,
+    ME3_UL_conv_line_list,
+    VIEW3D_PT_me3_importer,
+    VIEW3D_PT_me3_animations,
+    VIEW3D_PT_me3_cutscenes,
+    VIEW3D_PT_me3_conversations,
+)

@@ -8,12 +8,16 @@ This guide covers each import in detail. For an overview, requirements and insta
   - [What a level import builds](#what-a-level-import-builds)
   - [Baked lighting](#baked-lighting)
   - [Getting the in-game look](#getting-the-in-game-look)
+- [Browsing assets](#browsing-assets)
+  - [Categories](#categories)
+  - [Asset import options](#asset-import-options)
+  - [The asset index](#the-asset-index)
 - [File → Import menu](#file--import-menu)
   - [Models](#models)
   - [Animations](#animations)
   - [Cutscenes](#cutscenes)
   - [Conversations](#conversations)
-- [Sidebar pickers](#sidebar-pickers)
+- [Cutscenes, conversations and animations in the sidebar](#cutscenes-conversations-and-animations-in-the-sidebar)
 - [Typical character workflow](#typical-character-workflow)
 - [Conventions](#conventions)
 - [Limitations](#limitations)
@@ -66,10 +70,13 @@ What to expect from each game:
 ## Importing levels
 
 1. Open the **Mass Explorer** tab in the 3D Viewport sidebar.
-2. Click **Scan Game Installation**. This indexes every `.pcc` and `.tfc` in `CookedPCConsole` and in the DLC, then lists all persistent levels (`BioP_*`; Mass Effect 1's `BIOA_<map>`) followed by their sub-levels. The report names the game that was scanned.
-3. Select a level, choose options, then click **Import Selected Level**.
+2. Click **Scan Game Installation**. This finds every `.pcc` and `.tfc` in `CookedPCConsole` and in the DLC, and lists the game's levels. It also starts reading the [asset index](#the-asset-index), which sorts the game's models into categories. The report names the game that was scanned.
+3. Under **Browse**, keep **Levels** picked. The list shows the whole maps (`BioP_*`; Mass Effect 1's `BIOA_<map>00`). Type in the search field to narrow it. The globe button next to the field is **Maps Only**: turn it off to list every sub-level too, to import one on its own.
+4. Select a map, tick the sub-levels you want, then click **Import <map> (Whole Map)**. The options are under **Level Import Options**, closed by default.
 
-Selecting a persistent level lists its streaming sub-levels under the level list, each with a tick box. Only ticked sub-levels are imported. Hubs stream some sub-levels in and out by plot state, so several sub-levels can be alternative versions of the same space: untick the ones you don't want. Type in the filter field to narrow the list (for example `biod`), then use **All**, **None** or **Invert** on the shown entries. Sub-levels missing from the install are greyed out.
+Selecting a map lists its streaming sub-levels under the level list, each with a tick box. Only ticked sub-levels are imported. Hubs stream some sub-levels in and out by plot state, so several sub-levels can be alternative versions of the same space: untick the ones you don't want. Type in the filter field to narrow the list (for example `biod`), then use **All**, **None** or **Invert** on the shown entries. Sub-levels missing from the install are greyed out.
+
+**Hub levels.** Many maps of the second and third games stream only a few hub levels, which stream the real areas in turn. For example, `BioP_CerJcb` (the third game's Cerberus facility) streams `BioA_CerJcb` and `BioD_CerJcb`, and those two stream 61 areas between them: the landing pads, docking bays, facility and roof. A hub's levels are listed indented under it, and import with it. `BioP_Global`, which streams the squad, is not followed.
 
 ### Level options
 
@@ -141,6 +148,55 @@ Then adjust to taste:
 - **EEVEE warnings:** levels with hundreds of shadow-casting lights print *Shadow buffer full* in the console. This only affects the shadows of characters and other objects the lights still reach, because light-mapped surfaces carry their shadows in the light-maps.
 - **Characters** imported with the level (Ignore Characters off) are lit by the level's lights, as in the game. Characters imported on their own have no lights, so add a sun or an HDRI world.
 
+## Browsing assets
+
+After a scan, the **Browse** buttons list the game's models by category as well as its levels, each with a count. Pick a category, then:
+
+1. Narrow the list with the **group** drop-down above it (*Assault Rifles*, *Furniture*, *Asari* …) or the search field, which matches the name, the object path and the group.
+2. Click an asset to see where it comes from: its object path (`BIOG_WPN_ASL_R.ASLi.WPN_ASLi_MDL`) and the package it is read from, with how many other packages carry a copy.
+3. Click **Import <asset>**, or tick several and click **Import N Ticked Assets**. **All**, **None** and **Invert** act on the assets shown.
+
+Assets go into a collection named after their category (`ME3 Weapons`, `ME3 Characters`) and sit at the 3D cursor, side by side along X when there are several. Each mesh object records where it came from in its `me3_package` and `me3_path` custom properties.
+
+### Categories
+
+| Category | What it lists | Groups |
+| --- | --- | --- |
+| Characters | Whole characters (squad mates' and enemies' packages, `BioH_Liara_00`, `SFXPawn_Banshee`), and character parts: bodies, heads, hair and headgear | Squad & Henchmen, Shepard, Enemies & NPCs, Multiplayer, then the parts by race: Human Male, Human Female, Asari, Turian, Krogan, Reaper Forces, Crowds … |
+| Weapons | Guns, heavy weapons, melee weapons, shields and turrets. A weapon the game names gets its name after the mesh: `WPN_ASLi_MDL (Argus)` | Assault Rifles, Pistols, SMGs, Shotguns, Sniper Rifles, Heavy Weapons, Melee, Weapon Mods (barrels, scopes, lasers) … |
+| Vehicles | Ships, shuttles, fighters, trucks, cars, the Mako | Starships, Shuttles & Pods, Fighters, Ground Vehicles, Cars & Skycars, Other Vehicles |
+| Props | Placeable objects | Furniture, Crates, Containers, Doors, Terminals & Screens, Industrial, Decoration, Plants & Foliage, Corpses, Cover & Barriers … (the first game: Interactive, Standard, Physics …) |
+| Architecture | Level art: walls, floors, buildings, rocks, skies | The shared art packages (`BioS_Citadel_Int` as *Citadel Int*), then each map's own art (*CERJCB*) |
+| Effects | Meshes of visual effects: power shells, holograms, light shafts, debris | Environment, Biotic Powers, Tech Powers, Combat, Creatures, Cinematic, Multiplayer, DLC … |
+| Animations | AnimSets of characters, weapons, doors and props | Human Male, Human Female, Weapons, Doors, Props, Vehicles … |
+| Other | Meshes no rule places: cinematic stages, cutscene cameras, editor helpers | Cinematic Stages, Cutscene Cameras, Editor Helpers, Other |
+
+The categories come from BioWare's naming of the packages a mesh was made in: `BIOG_<race>_<part>_*` and `<RACE>_<PART>_*` meshes are characters, `BIOG_WPN_*` weapons, `BioApl_Veh_*` vehicles, `BioApl_<family>_*` props, `BioS_*` and a level's own meshes architecture, `BioVFX_*` effects. A mesh cooked into many packages is listed once, and read from the smallest package that holds it. A cutscene's own objects and AnimSets are left out: they import with their cutscene.
+
+A **whole character** (the person icon) imports every model in its package, as **File → Import → Mass Effect Models** does: the body, head, hair and headgear bound to the body's armature, and the powers' effect meshes in an excluded `<package>_EffectMeshes` collection. A **part** imports that one mesh.
+
+**Animations** can't be imported on their own, because they play on an armature. Pick an AnimSet and click **Show Sequences**: the **Animations** panel below lists its sequences, ready to import onto the selected armature.
+
+### Asset import options
+
+Under **Import Options**, below the list. These are separate from the level options:
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| Materials & Textures | On | Build node materials and pack textures |
+| Max Tex Size | 2048 | Largest mip imported: 512 to 4096 px. Higher than the levels' default, since a single asset is usually seen up close |
+| Sockets | On | Shown for characters, weapons and vehicles. Adds each skeletal mesh's sockets (where the game attaches weapons, props and effects) as empties on their bones |
+| Bind Parts to the Body | On | Whole characters: bind the head, hair and headgear to the body's armature |
+| Hide Effect Meshes | On | Whole characters: put the powers' effect meshes in an excluded collection |
+| At the 3D Cursor | On | Place the assets at the 3D cursor, else at the world origin |
+| Side by Side | On | Several assets: line them up along X, half a metre apart, instead of on top of each other |
+
+### The asset index
+
+Sorting the models means reading the name and export tables of every package, about 6,500 for the Legendary Edition's Mass Effect 3. **Scan Game Installation** starts this in the background the first time. A progress bar under the scan button shows it, and the level list can be used meanwhile. It takes 10 to 30 seconds, depending on the game and the disk. The **Cutscenes** and **Conversations** panels also use the index, to know which of a map's packages hold cutscenes and start conversations.
+
+The index is then saved in the extension's user folder (`extensions/.user/user_default/io_scene_me3/asset_index`), one file per game install, and later scans load it in a fraction of a second. It is read again by itself when the install's packages change (a DLC added, a mod installed). To read it again anyway, click the refresh button next to the asset count. The cross button cancels a running read.
+
 ## File → Import menu
 
 | Menu entry | Operator | What it imports |
@@ -183,7 +239,7 @@ Select the armature, or any mesh bound to it, before running the import. Each se
 
 ### Cutscenes
 
-Pick the cutscene's `BioD_*` package, for example `BioD_ProEar_140Invasion` (the Earth trial). The System Console lists the package's cutscenes with their length, cameras and cuts, and the sidebar's **Cutscenes** panel lists them to pick from (see [Sidebar pickers](#sidebar-pickers)).
+Pick the cutscene's `BioD_*` package, for example `BioD_ProEar_140Invasion` (the Earth trial). The System Console lists the package's cutscenes with their length, cameras and cuts, and the sidebar's **Cutscenes** panel lists them to pick from (see [Cutscenes, conversations and animations in the sidebar](#cutscenes-conversations-and-animations-in-the-sidebar)).
 
 | Option | Default | Effect |
 | --- | --- | --- |
@@ -193,7 +249,7 @@ Pick the cutscene's `BioD_*` package, for example `BioD_ProEar_140Invasion` (the
 | Depth of Field | On | Key the cameras' focus and f-stop |
 | Characters / Props | On | Which animated skeletal actors to import |
 | Shepard | Male | *Male*, *Female* or *None*: which Shepard stand-in to add |
-| Shepard's Face From Save | | A `.pcsav` save whose Shepard's face the stand-in gets |
+| Face From Save | | Under *Shepard*: a `.pcsav` save whose Shepard's face the stand-in gets |
 | Moved Actors | On | Actors the cutscene moves, shows or hides without animating them |
 | Starting Poses / Gestures | On | Gesture tracks' starting poses and the gestures over them |
 | Emitters | On | Emitters and lens flares as switched empties |
@@ -222,7 +278,7 @@ Cameras and actors are in the level's own coordinates, so they line up with the 
 - **Gestures:** the gestures and pose changes the gesture tracks key play over the starting pose, on NLA tracks *Gestures* and *Poses*. Each strip's influence is the gesture's weight, keyed with its fades, so a half-weight hand wave blends half over the pose. When the game has two gesture tracks for a character (the player with a pistol or a rifle), the first plays. A character with gestures but no starting pose gestures over its reference pose. One with neither stands in it (`me3_reference_pose`). The console lists the gesture tracks whose actor the game spawns while it runs.
 - Cutscenes find many actors by tag, in any level of the map, so the import looks through the map's other `BioA_*` / `BioD_*` packages too (the Earth trial's in-game desk is in `BioA_ProEar_200`). Actors the game spawns while it runs (the husks and shuttles in the Normandy's arrival) are in no package, and the console lists them.
 - Squad mates stand in with their henchman package's pawn (`BioH_Liara_00`). In the first game they use their pawn type's appearance instead (`BIOG_Asari_Hench_C`: body, head and hair, in their default outfit and without helmets).
-- **Shepard** is chosen by the game at run time, so the player group gets a stand-in in the casual outfit. *Shepard* picks the male (`HMM_PC_`) or female (`HMF_PC_`) group. By default the stand-in has the default Shepard's own head (and, for the female Shepard, her red hair). To use your own Shepard, set *Shepard's Face From Save* to one of your saves (`.pcsav`). The stand-in then gets the character creator's head shaped like your Shepard, with your skin, eyes, hair and make-up colours. The save's Shepard must be the one *Shepard* picks. If not, or if the save has a default-face Shepard, the console says so and the default head stays. The save reader has only been tested on saves built for the tests, not yet on real saves.
+- **Shepard** is chosen by the game at run time, so the player group gets a stand-in in the casual outfit. *Shepard* picks the male (`HMM_PC_`) or female (`HMF_PC_`) group. By default the stand-in has the default Shepard's own head (and, for the female Shepard, her red hair). To use your own Shepard, set *Face From Save* (under *Shepard*) to one of your saves (`.pcsav`). The stand-in then gets the character creator's head shaped like your Shepard, with your skin, eyes, hair and make-up colours. The save's Shepard must be the one *Shepard* picks. If not, or if the save has a default-face Shepard, the console says so and the default head stays. The save reader has only been tested on saves built for the tests, not yet on real saves.
 - Most human and alien NPCs have a customised face too (a morph head, applied by the game while it runs). The import applies it to their heads, along with its hair when the level gives them none. For example, the judges and the guard in the Earth trial get their own faces instead of the base head.
 - When two groups drive the same actor (plot variants such as `AndersonPt2ASH` / `AndersonPt2Kai`, which depend on who survived Virmire), the first one is imported and the console lists the other.
 
@@ -264,34 +320,38 @@ The options are the cutscene options above (*Starting Poses* and *Gestures* amon
 - A line's gesture tracks play as a cutscene's do (*Starting Poses*, *Gestures*), on the characters the line moves and those on their marks.
 - With *Play Through*, the lines go under one collection named after the conversation, each starting where the last one ended. Each line's cameras, actors and effects show only during its own frames, and the stage cameras are shared.
 
-## Sidebar pickers
+## Cutscenes, conversations and animations in the sidebar
 
-The **Mass Explorer** sidebar tab has three sub-panels for picking individual items instead of importing a whole package. Each takes a `.pcc` file, or a package name from the scanned install (DLC packages included), and its search field narrows the list.
-
-**Animations**
-
-1. Set **Package** (for example `BioH_Liara_00`) and click **List Sequences**. Every sequence in the package's AnimSets is listed with its frame count, its in-game speed (when `RateScale` ≠ 1) and its AnimSet.
-2. **All**, **None** and **Invert** act only on the sequences shown.
-3. Select the target armature (or a mesh bound to it), then click **Import N Sequence(s)**. The options are the same as in [Animations](#animations).
+Cutscenes and conversations play in a map: their cameras and actors are placed in its coordinates, and they key its lights and materials. So the **Cutscenes** and **Conversations** panels start from the map picked under **Browse: Levels** and walk through numbered steps.
 
 **Cutscenes**
 
-1. Import the level the cutscene plays in first.
-2. Set **Package** (for example `BioD_ProEar_140Invasion` or `BioD_Cat002_100Intro`) and click **List Cutscenes**. Each cutscene is listed with its length, cameras and cuts. Many packages also hold Matinee sequences without a camera (the mortar hits and action stations in `BioD_Cat002_100Intro`, Anderson's moves in `BioD_ProEar_400`). The camera button next to the search field hides them, and is on by default.
-3. Pick one and click **Import Cutscene**. A dialog shows the [cutscene options](#cutscenes).
+1. **Map.** The map picked in the level list. The panel says whether it is already in the scene. If not, **Import <map> First** imports it with the level options, which is what the cutscene needs to look right.
+2. **Package.** The map's packages that hold Matinee sequences, from the [asset index](#the-asset-index), each with how many of its sequences have cameras (`BioD_ProEar_140Invasion: 1 with cameras`). Packages whose sequences have no camera are dimmed. Picking one lists its cutscenes. For a package of another map, or a `.pcc` file outside the install, open **Another Package or File**, type its name or path and click **List Cutscenes**.
+3. **Cutscene.** Each is listed with its length, cameras and cuts. Many packages also hold Matinee sequences without a camera (the mortar hits and action stations in `BioD_Cat002_100Intro`, Anderson's moves in `BioD_ProEar_400`). The camera button next to the search field hides them, and is on by default. Pick one and click **Import Cutscene…**.
+
+The dialog groups the [cutscene options](#cutscenes) by what they decide: **Timeline & Cameras**, **Cast** (who appears), **Shepard** (whom the game fills in), **Lighting & Materials** (what it keys in the imported level) and **Textures**.
 
 **Conversations**
 
-1. Import the level first.
-2. Set **Package** to the level package that starts the conversations (for example `BioA_Cat002_050Shuttle`) and click **List Conversations**. Each conversation is listed with its stage and its line count. Conversations without a stage (barks, ambient chatter) are greyed out and hidden by the stage button next to the search field.
-3. Pick one. Its lines are listed below with their speaker and length, and lines off the default path are dimmed.
-4. Click **Import Line** for the picked line, or **Play Through** for the default path. A dialog shows the [conversation options](#conversations).
+1. **Map**, as for cutscenes.
+2. **Level Package.** The map's packages that start conversations, with how many each starts (`BioA_Cat002_050Shuttle`). Conversations are started by a level package, and their lines are read from its `_LOC_INT` package. **Another Level Package or File** takes any other one.
+3. **Conversation.** Each is listed with its stage and its line count. Conversations without a stage (barks, ambient chatter) are greyed out and hidden by the stage button next to the search field. The picked one shows its stage, and how many lines it has and how many a play-through plays.
+4. **Line, or the Whole Conversation.** Its lines are listed with their speaker and length, and a dot marks the lines **Play Through** plays (the first reply at every choice). Click **Import Line E3…** for the picked line, or **Play Through…** for the default path.
+
+The dialog's title names the line or the conversation, and its options are the cutscene's, with **Actors on Marks** under **Cast** (see [Conversations](#conversations)).
+
+**Animations**
+
+1. Pick an AnimSet under **Browse: Animations** and click **Show Sequences**, or set **Package** (for example `BioH_Liara_00`) and click **List Sequences**. Every sequence in the package's AnimSets is listed with its frame count, its in-game speed (when `RateScale` ≠ 1) and its AnimSet.
+2. **All**, **None** and **Invert** act only on the sequences shown.
+3. Select the target armature (or a mesh bound to it), then click **Import N Sequence(s)**. The options are the same as in [Animations](#animations).
 
 ## Typical character workflow
 
-1. **File → Import → Mass Effect Models**, and pick for example `BIOGame\CookedPCConsole\BioH_Liara_00.pcc`.
+1. Scan, pick **Browse: Characters**, choose the *Squad & Henchmen* group and import `BioH_Liara_00` (or use **File → Import → Mass Effect Models** on `BIOGame\CookedPCConsole\BioH_Liara_00.pcc`).
 2. Select the resulting `*_Armature`.
-3. **File → Import → Mass Effect Animations**, and pick the same `.pcc` (or any package with compatible AnimSets). Or use the sidebar's **Animations** panel to pick sequences one by one.
+3. Pick **Browse: Animations**, choose an AnimSet of the character's race (*Human Female* for Shepard; Liara uses the same skeleton) and click **Show Sequences**, then import from the **Animations** panel. Or use **File → Import → Mass Effect Animations** on a package with compatible AnimSets.
 
 ## Conventions
 

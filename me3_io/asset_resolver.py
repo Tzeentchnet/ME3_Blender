@@ -191,6 +191,17 @@ class AssetResolver:
         finally:
             self._scope_hints = prev
 
+    def extend_hints(self, package_names: Iterable[str]) -> None:
+        """Add packages to the current hint_scope, until it ends: the levels a hub level streams,
+        found as a level import reads it."""
+        merged = list(self._scope_hints)
+        seen = {h.lower() for h in merged}
+        for name in package_names:
+            if name.lower() not in seen:
+                seen.add(name.lower())
+                merged.append(name)
+        self._scope_hints = tuple(merged)
+
     def _index_package(self, key: str, pkg: ME3Package) -> None:
         if key in self._indexed_pkgs:
             return

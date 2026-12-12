@@ -1,0 +1,622 @@
+"""An index of a game install's assets: every mesh and AnimSet its packages hold, by category.
+
+A package's tables say what it holds without its data: each export's class and object path. The
+path names the package an asset was made in, and the games name those by what they hold, so a
+mesh's category comes from its path (see categorize):
+
+    BIOG_HMM_ARM_HVY_R.HVYa.HMM_ARM_HVYa_MDL   a character part: BIOG_<race>_<part>
+    BIOG_WPN_ASL_R.ASLi.WPN_ASLi_MDL           a weapon: BIOG_WPN_<type>, WPN_<type><letter>
+    BioApl_Veh_AlliDropShip.AlliDropShip_MDL   a vehicle: BioApl_Veh_*, BIOG_VEH_*
+    BioApl_Cra_Crate02_M.Crate02_M             a prop: BioApl_<family>_*, BIOG_APL_*
+    BioS_Citadel_Int.CeilingBrace_1x4          architecture: BioS_<set>, a level's own art
+    BioVFX_B_Warp.Meshes.GoodSphereStretch     an effect: BioVFX_*, VFX_*, BIOG_V_*
+
+The games cook a copy of a shared asset into every package that uses it, so each asset is listed
+once, with the smallest package that holds it to load it from. Character packages (a squad mate's
+BioH_*, an enemy's SFXPawn_*) are listed whole as well: they put a body, head and hair together.
+
+Reading a package's tables decodes only the blocks that hold them (ME3Package tables_only), so an
+install indexes in under two minutes, and the index is cached (AssetIndex.save / load_cached).
+The index also keeps, for each level package, how many cutscenes and conversations it holds and
+whether it streams levels itself, which the sidebar lists by map. No Blender here: me3_io only.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass, field
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from .package import ME3Package
+
+# Bump when the categories or groups change: a cache of another version is read again
+INDEX_VERSION = 2
+
+# (id, label, description, Blender icon)
+CATEGORIES: Tuple[Tuple[str, str, str, str], ...] = (
+    ("CHARACTER", "Characters", "Squad mates, enemies and NPCs whole, and character parts: bodies, heads, hair, "
+     "headgear", "ARMATURE_DATA"),
+    ("WEAPON", "Weapons", "Guns, heavy weapons, melee weapons and shields", "MOD_PHYSICS"),
+    ("VEHICLE", "Vehicles", "Ships, shuttles, fighters, trucks, the Mako and Hammerhead", "AUTO"),
+    ("PROP", "Props", "Furniture, crates, terminals, doors, debris and other placeable objects", "MESH_CUBE"),
+    ("ARCHITECTURE", "Architecture", "Level art: walls, floors, buildings, rocks, skies", "HOME"),
+    ("EFFECT", "Effects", "Meshes of visual effects: power shells, holograms, light shafts, debris bursts", "SHADERFX"),
+    ("ANIMATION", "Animations", "AnimSets: combat, ambient and gesture animations of characters and props", "ACTION"),
+    ("OTHER", "Other", "Meshes no naming rule places: cinematic stages, cutscene objects, test assets", "QUESTION"),
+)
+CATEGORY_IDS = tuple(c[0] for c in CATEGORIES)
+
+# The kind of an entry: what an import builds from it
+KIND_STATIC = "STATIC"
+KIND_SKELETAL = "SKELETAL"
+KIND_ANIMSET = "ANIMSET"
+KIND_PACKAGE = "PACKAGE"  # a whole character package
+_KIND_OF_CLASS = {"StaticMesh": KIND_STATIC, "SkeletalMesh": KIND_SKELETAL, "AnimSet": KIND_ANIMSET}
+
+# Character codes: BIOG_<code>_<part>_* packages and <code>_<part>_* mesh names
+RACES: Dict[str, str] = {
+    "hmm": "Human Male", "hmf": "Human Female", "hmc": "Human Child", "asa": "Asari", "tur": "Turian",
+    "tuf": "Turian Female", "kro": "Krogan", "sal": "Salarian", "qrn": "Quarian", "drl": "Drell",
+    "bat": "Batarian", "vor": "Vorcha", "elc": "Elcor", "han": "Hanar", "vol": "Volus", "gth": "Geth",
+    "prn": "Prothean", "pro": "Prothean", "yah": "Yahg", "yahg": "Yahg", "rpr": "Reaper Forces",
+    "col": "Collectors", "colmp4": "Collectors", "zmb": "Husks", "cbt": "Creatures", "amb": "Creatures",
+    "rch": "Rachni", "rbt": "Mechs & Drones", "mch": "Mechs & Drones", "nca": "Non-Combat Aliens",
+    "aln": "Aliens", "mrc": "Mercenaries", "sci": "Scions", "lc": "Squad Outfits", "mp": "Multiplayer",
+    "crb": "Cerberus", "ata": "Mechs & Drones",
+}
+# Character mesh parts (the token after the race in a mesh name)
+PARTS = frozenset((
+    "arm", "hed", "hgr", "hir", "hat", "nkd", "brt", "vsr", "fac", "gore", "bos", "eye", "msk", "glv",
+    "mtr", "hsk", "hrv", "ban", "brt", "can", "mar", "pra", "rav", "scr", "agn", "trn",
+))
+# BIOG_WPN_<code> / WPN_<code><letter>
+WEAPON_CODES: Dict[str, str] = {
+    "asl": "Assault Rifles", "pst": "Pistols & SMGs", "bls": "Shotguns", "snp": "Sniper Rifles",
+    "hvy": "Heavy Weapons", "hpt": "Heavy Weapons", "bzk": "Heavy Weapons", "mle": "Melee", "shd": "Shields",
+    "trt": "Turrets", "gth": "Geth Weapons", "gre": "Grenades", "col": "Collector Weapons",
+}
+# What a weapon's own packages say it is: SFXGUI_W_<type>_<name>, SFXWeapon_<type>_<name>
+_WEAPON_PACKAGE_TYPES: Dict[str, str] = {
+    "a": "Assault Rifles", "assaultrifle": "Assault Rifles", "p": "Pistols", "pistol": "Pistols",
+    "smg": "SMGs", "sg": "Shotguns", "shotgun": "Shotguns", "s": "Sniper Rifles", "sniperrifle": "Sniper Rifles",
+    "h": "Heavy Weapons", "heavy": "Heavy Weapons", "m": "Melee", "melee": "Melee",
+}
+_WEAPON_PACKAGE_RE = re.compile(r"^(?:sfxgui_w|sfxweapon)_([a-z]+)_(.+)$")
+# BioApl_<family>_* (the second and third games), BIOG_APL_<family>_* and BIOA_APL_<family>_* (the first)
+PROP_FAMILIES: Dict[str, str] = {
+    "cra": "Crates", "con": "Containers", "dec": "Decoration", "fur": "Furniture", "ind": "Industrial",
+    "dor": "Doors", "door": "Doors", "uti": "Utility", "lvl": "Plants & Foliage", "cor": "Corpses",
+    "crpsple1": "Corpses", "cbt": "Cover & Barriers", "gui": "Terminals & Screens", "int": "Interactive",
+    "std": "Standard", "phy": "Physics", "debris": "Debris", "dyn": "Debris", "vfx": "Effect Props",
+    "key": "Keys & Pickups", "unc": "Uncharted Worlds", "cine": "Cinematic Props", "cin": "Cinematic Props",
+    "mov": "Moving Props", "plc": "Placeables", "bnk": "Bunkers", "plt": "Markers", "eqp": "Equipment",
+}
+EFFECT_FAMILIES: Dict[str, str] = {
+    "env": "Environment", "b": "Biotic Powers", "c": "Combat", "t": "Tech Powers", "z": "Shared Shapes",
+    "crt": "Creatures", "dlc": "DLC", "exp1": "DLC", "exp2": "DLC", "exp3": "DLC", "cin": "Cinematic",
+    "cine": "Cinematic", "zz": "Shared Shapes", "p": "Props", "plc": "Props", "veh": "Vehicles", "gui": "Interface",
+    "hch": "Squad", "mp": "Multiplayer", "mp1": "Multiplayer", "mp2": "Multiplayer", "mp3": "Multiplayer",
+    "mp4": "Multiplayer", "mp5": "Multiplayer",
+}
+
+# Character packages listed whole: name pattern, group
+_CHARACTER_PACKAGES: Tuple[Tuple[re.Pattern, str], ...] = (
+    (re.compile(r"^bioh_(?!selectgui$).+"), "Squad & Henchmen"),
+    (re.compile(r"^biog_.+_hench_c$"), "Squad & Henchmen"),
+    (re.compile(r"^biog_(male|female)_player_c$"), "Shepard"),
+    (re.compile(r"^sfxpawn_.+"), "Enemies & NPCs"),
+    (re.compile(r"^[a-z]+_[a-z0-9]+_mp$"), "Multiplayer"),
+)
+
+# Packages not worth reading: a GUID table, and the first game's sound sets
+_SKIP_PACKAGES = re.compile(r"^(guidcache.*|snd_.*)$")
+
+# Export classes a package's summary counts
+_LEVEL_CLASSES = {
+    "InterpData": "cutscenes",
+    "InterpGroupDirector": "directors",
+    "SFXSeqAct_StartConversation": "conversations",
+    "BioSeqAct_StartConversation": "conversations",
+    "LevelStreamingKismet": "streams",
+    "LevelStreamingAlwaysLoaded": "streams",
+    "LevelStreamingPersistent": "streams",
+    "LevelStreamingDistance": "streams",
+}
+
+
+@dataclass(slots=True)
+class AssetEntry:
+    name: str  # the object's name (HMM_ARM_HVYa_MDL); a character package's name
+    path: str  # its object path in the package it is loaded from; a character package's name
+    kind: str  # KIND_*
+    category: str
+    group: str
+    package: str  # the package to load it from, as its file is spelled
+    copies: int = 1  # how many packages hold a copy
+    label: str = ""  # a friendlier name where its packages give one (a weapon's: Argus)
+
+    @property
+    def display(self) -> str:
+        return f"{self.name} ({self.label})" if self.label else self.name
+
+
+@dataclass(slots=True)
+class PackageInfo:
+    """What a level package holds that the sidebar lists by map (only packages with any)."""
+
+    cutscenes: int = 0  # InterpData
+    directors: int = 0  # InterpGroupDirector: cutscenes with camera cuts
+    conversations: int = 0  # start-conversation actions
+    streams: int = 0  # LevelStreaming objects: a level that streams levels itself
+
+
+@dataclass
+class AssetIndex:
+    game: str = ""  # the game profile's key
+    signature: str = ""  # install_signature when built
+    entries: List[AssetEntry] = field(default_factory=list)
+    packages: Dict[str, PackageInfo] = field(default_factory=dict)  # lower-case package name ->
+    errors: List[Tuple[str, str]] = field(default_factory=list)  # (package, error)
+
+    def category(self, category: str) -> List[AssetEntry]:
+        return [e for e in self.entries if e.category == category]
+
+    def counts(self) -> Dict[str, int]:
+        out = {c: 0 for c in CATEGORY_IDS}
+        for e in self.entries:
+            out[e.category] = out.get(e.category, 0) + 1
+        return out
+
+    def groups(self, category: str) -> List[str]:
+        return sorted({e.group for e in self.entries if e.category == category}, key=str.lower)
+
+    def info(self, package: str) -> Optional[PackageInfo]:
+        return self.packages.get(package.lower())
+
+    # -- cache ------------------------------------------------------------------------------
+
+    def to_json(self) -> dict:
+        return {
+            "version": INDEX_VERSION,
+            "game": self.game,
+            "signature": self.signature,
+            "entries": [[e.name, e.path, e.kind, e.category, e.group, e.package, e.copies, e.label] for e in self.entries],
+            "packages": {k: asdict(v) for k, v in self.packages.items()},
+            "errors": self.errors,
+        }
+
+    @classmethod
+    def from_json(cls, d: dict) -> "AssetIndex":
+        if d.get("version") != INDEX_VERSION:
+            raise ValueError(f"asset index version {d.get('version')} (this add-on writes {INDEX_VERSION})")
+        return cls(
+            game=d["game"],
+            signature=d["signature"],
+            entries=[AssetEntry(*row) for row in d["entries"]],
+            packages={k: PackageInfo(**v) for k, v in d["packages"].items()},
+            errors=[tuple(e) for e in d.get("errors", [])],
+        )
+
+    def save(self, path: str) -> None:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.to_json(), f, separators=(",", ":"))
+        os.replace(tmp, path)
+
+
+# ---------------------------------------------------------------------------
+# Categories
+# ---------------------------------------------------------------------------
+
+
+def _pretty(s: str) -> str:
+    """A package name as a group label: underscores to spaces, words spelled all lower case
+    capitalised (cine_movietextures -> Cine Movietextures; AlliDropShip kept)."""
+    words = s.replace("_", " ").split()
+    return " ".join(w.capitalize() if w.islower() else w for w in words)
+
+
+def _strip_prefix(source: str, n: int) -> str:
+    """`source` without its first n tokens (BioS_Citadel_Int -> Citadel_Int), kept as spelled."""
+    parts = source.split("_")
+    rest = "_".join(p for p in parts[n:] if p)
+    return rest or source
+
+
+def _character_group(tokens: Sequence[str]) -> Optional[str]:
+    """The race of a mesh name's or package's tokens (HMM_ARM_HVYa_MDL, biog_hmm_arm_hvy_r)."""
+    if len(tokens) >= 2 and tokens[0] in RACES and tokens[1] in PARTS:
+        return RACES[tokens[0]]
+    return None
+
+
+def categorize(cls: str, source: str, name: str, map_name: Callable[[str], str] = lambda s: "") -> Tuple[str, str]:
+    """(category, group) of an export of class `cls` named `name`, made in package `source`.
+
+    `map_name` says which map a level package belongs to (GameProfile.map_name), for a level's
+    own art."""
+    s = source.lower()
+    n = name.lower()
+    t = s.split("_")
+    nt = n.split("_")
+    if cls == "AnimSet":
+        return _animation_group(s, t, source)
+
+    # Effects
+    if t[0] in ("biovfx", "vfx") or s.startswith("biog_v_"):
+        first = 2 if s.startswith("biog_v_") else 1
+        fam = t[first] if len(t) > first else ""
+        if fam in EFFECT_FAMILIES:
+            return "EFFECT", EFFECT_FAMILIES[fam]
+        rest = [p for p in source.split("_")[first:] if p]
+        while len(rest) > 1 and len(rest[-1]) == 1:  # BIOG_V_AsteroidBelt_Z
+            rest.pop()
+        return "EFFECT", _pretty("_".join(rest)) or "Effects"
+    # Cinematic stages (the rigs conversations and cutscenes play on)
+    if t[0] == "biostage" or s.startswith("biog_st_") or nt[0] == "st":
+        return "OTHER", "Cinematic Stages"
+    if n.startswith("camera_world"):
+        return "OTHER", "Cutscene Cameras"
+    if t[0] in ("nodebuddies", "metr") or s.startswith(("metr_", "engine", "editor")):
+        return "OTHER", "Editor Helpers"
+    # Weapons
+    if s.startswith("biog_wpn") or nt[0] == "wpn":
+        if nt[0] == "wpn" and len(nt) > 3 and len(nt[1]) == 3:
+            return "WEAPON", "Weapon Mods"  # WPN_PST_BARa_MDL: a barrel, scope or laser of the type
+        code = (nt[1][:3] if nt[0] == "wpn" and len(nt) > 1 else (t[2][:3] if len(t) > 2 else ""))
+        return "WEAPON", WEAPON_CODES.get(code, "Other Weapons")
+    # Vehicles
+    if "veh" in t[:3] or nt[0] == "veh" or s.startswith(("biog_placeables_dockingarm",)):
+        return "VEHICLE", _vehicle_group(source, t)
+    # Characters: BIOG_<race>_*, a <race>_<part>_ mesh name, crowds
+    if t[0] == "biog" and len(t) > 1 and t[1] in RACES:
+        if cls == "SkeletalMesh" or _character_group(nt) is not None:
+            return "CHARACTER", RACES[t[1]]
+    g = _character_group(nt)
+    if g is not None and cls == "SkeletalMesh":
+        return "CHARACTER", g
+    if t[0] == "biochar":
+        return "CHARACTER", "Crowds"
+    # Props
+    if t[0] == "bioapl":
+        fam = t[1] if len(t) > 1 else ""
+        return "PROP", PROP_FAMILIES.get(fam, "Other Props")
+    if s.startswith(("biog_apl", "bioa_apl")):
+        fam = t[2] if len(t) > 2 else ""
+        return "PROP", PROP_FAMILIES.get(fam, "Other Props")
+    if s.startswith(("biog_gui", "biog_plc", "biog_placeables", "biog_eqp", "biog_cine", "biog_armorpieces")):
+        return "PROP", PROP_FAMILIES.get(t[1], "Other Props")
+    if t[0] in ("bioa", "biod") and "apl" in t[2:5]:  # the first game's BIOA_<map>_APL_DOR_*
+        fam = t[t.index("apl", 2) + 1] if t.index("apl", 2) + 1 < len(t) else ""
+        return "PROP", PROP_FAMILIES.get(fam, "Other Props")
+    # Architecture
+    if t[0] == "bios":
+        return "ARCHITECTURE", _pretty(_strip_prefix(source, 1))
+    if s.startswith("biog_leveldetails"):
+        return "ARCHITECTURE", "Level Details"
+    if s.startswith("biog__skies__") or s.startswith("biog_skies"):
+        return "ARCHITECTURE", "Skies"
+    if t[0] == "biog" and cls == "StaticMesh" and len(t) > 1 and t[1] not in RACES:
+        return "ARCHITECTURE", _pretty(_strip_prefix(source, 1))  # BioG_Glass, BioG_Ladders
+    if t[0] in ("bioa", "biod", "biop"):
+        if s.endswith("_a") and cls != "StaticMesh":
+            return "OTHER", "Cutscene Objects"
+        m = map_name(s)
+        return "ARCHITECTURE", (m.upper() if m else _pretty(_strip_prefix(source, 1)))
+    if s.endswith("_a"):
+        return "OTHER", "Cutscene Objects"
+    return "OTHER", "Other"
+
+
+# BIOG_VEH_<code>_*: the first two games' vehicle codes, and package names of the same vehicle
+VEHICLE_CODES: Dict[str, str] = {
+    "rov": "Mako", "makoa": "Mako", "mako": "Mako", "drp": "Dropship", "trk": "Truck",
+    "nr2": "Normandy SR-2", "normandy2": "Normandy SR-2", "nor": "Normandy",
+}
+
+# A vehicle's type, by words in its name (the first match wins)
+VEHICLE_TYPES: Tuple[Tuple[Tuple[str, ...], str], ...] = (
+    (("fighter",), "Fighters"),
+    (("dropship", "shuttle", "pod", "colship"), "Shuttles & Pods"),
+    (("normandy", "nor2", "norspr", "cruiser", "dread", "frigate", "freighter", "sovereign", "harbinger", "reaper",
+      "oculon", "destiny", "transport", "collector", "migrantfleet", "relay", "missile", "missle"), "Starships"),
+    (("hovercar", "taxi", "car", "ambient"), "Cars & Skycars"),
+    (("mako", "rov", "truck", "tank", "van", "forklift", "wheelchair", "railcart", "mining", "hover"),
+     "Ground Vehicles"),
+)
+
+
+def vehicle_name(source: str, t: Sequence[str]) -> str:
+    """BioApl_Veh_AlliDropShip -> AlliDropShip, BIOG_VEH_ROV_A -> Mako: the name after VEH,
+    without BioWare's one-letter resource suffixes (_R, _L, _A) and LOD tags."""
+    parts = source.split("_")
+    start = t.index("veh") + 1 if "veh" in t[:3] else 1
+    rest = [p for p in parts[start:] if p and not re.fullmatch(r"lod\d*", p, re.I)]
+    while len(rest) > 1 and len(rest[-1]) == 1:
+        rest.pop()
+    if rest and rest[0].lower() in VEHICLE_CODES:
+        return VEHICLE_CODES[rest[0].lower()]
+    return _pretty("_".join(rest)) or "Vehicle"
+
+
+def _vehicle_group(source: str, t: Sequence[str]) -> str:
+    """The vehicle's type (Starships, Fighters, ...) from its name."""
+    key = vehicle_name(source, t).lower().replace(" ", "")
+    for words, kind in VEHICLE_TYPES:
+        if any(w in key for w in words):
+            return kind
+    return "Other Vehicles"
+
+
+def _animation_group(s: str, t: Sequence[str], source: str) -> Tuple[str, str]:
+    if len(t) > 1 and t[0] == "biog" and t[1] in RACES:
+        return "ANIMATION", RACES[t[1]]
+    if s.startswith("biog_wpn"):
+        return "ANIMATION", "Weapons"
+    if "dor" in t[:4] or "door" in s:
+        return "ANIMATION", "Doors"
+    if "veh" in t[:3]:
+        return "ANIMATION", "Vehicles"
+    if t[0] in ("bioapl", "biog") or s.startswith(("biog_apl", "bioa_apl")):
+        return "ANIMATION", "Props"
+    return "ANIMATION", _pretty(source)
+
+
+def is_cutscene_source(source: str) -> bool:
+    """A cutscene's own package (norrom_liara_part01_A, BIOA_JUG_70_O_Mexecution_A): its AnimSets
+    are the cutscene's tracks, imported with the cutscene."""
+    s = source.lower()
+    return s.endswith("_a") and not s.startswith("biog_")
+
+
+def character_package_group(stem: str) -> Optional[str]:
+    """The group of a package listed whole as a character, by its name, or None."""
+    low = stem.lower()
+    if "_loc_" in low:
+        return None
+    for rx, group in _CHARACTER_PACKAGES:
+        if rx.match(low):
+            return group
+    return None
+
+
+def weapon_label(package: str) -> Tuple[str, str]:
+    """(weapon type, name) a weapon's own package gives (SFXGUI_W_A_Argus -> Assault Rifles,
+    Argus), or ('', '')."""
+    m = _WEAPON_PACKAGE_RE.match(package.lower())
+    if not m:
+        return "", ""
+    kind = _WEAPON_PACKAGE_TYPES.get(m.group(1), "")
+    if not kind:
+        return "", ""
+    # The name as the file spells it: the tokens after the type
+    parts = package.split("_")
+    name = "_".join(parts[3:]) if package.lower().startswith("sfxgui_w_") else "_".join(parts[2:])
+    return kind, _pretty(name)
+
+
+# ---------------------------------------------------------------------------
+# Reading packages
+# ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class _Row:
+    kind: str
+    key: str
+    path: str
+    name: str
+    source: str
+
+
+@dataclass(slots=True)
+class _PackageScan:
+    stem: str
+    size: int
+    rows: List[_Row]
+    info: PackageInfo
+    skeletal: int
+
+
+def _source_and_path(pkg: ME3Package, uindex: int) -> Tuple[str, str]:
+    """(the package an export was made in, its object path from there). A cooked copy sits under
+    a forced-export Package named after its source (BIOG_WPN_ASL_R.ASLi.WPN_ASLi_MDL); an object
+    made in this package itself sits under its own groups (HVYa.HMM_ARM_HVYa_MDL)."""
+    path = pkg.get_full_object_path(uindex)
+    root = pkg.get_export(uindex)
+    guard = 0
+    while root is not None and root.outer_index > 0 and guard < 64:
+        root = pkg.get_export(root.outer_index)
+        guard += 1
+    if root is not None and root.uindex != uindex and root.class_name == "Package" and root.export_flags & 1:
+        return root.object_name, path
+    return pkg.name, f"{pkg.name}.{path}"
+
+
+def scan_package(pkg: ME3Package, size: int) -> _PackageScan:
+    """The assets and level contents of a package read for its tables."""
+    rows: List[_Row] = []
+    for cls, kind in _KIND_OF_CLASS.items():
+        for exp in pkg.find_exports_by_class(cls):
+            if exp.object_flags & 0x0000001000000000:  # a class default object
+                continue
+            source, path = _source_and_path(pkg, exp.uindex)
+            if kind == KIND_ANIMSET and is_cutscene_source(source):
+                continue
+            name = f"{exp.object_name}_{exp.object_number - 1}" if exp.object_number > 0 else exp.object_name
+            rows.append(_Row(kind, f"{path}|{cls}".lower(), path, name, source))
+    info = PackageInfo()
+    for cls, attr in _LEVEL_CLASSES.items():
+        n = len(pkg.find_exports_by_class(cls))
+        if n:
+            setattr(info, attr, getattr(info, attr) + n)
+    return _PackageScan(pkg.name, size, rows, info, len(pkg.find_exports_by_class("SkeletalMesh")))
+
+
+def _read_tables(resolver, stem: str) -> Tuple[Optional[ME3Package], int]:
+    kind, loc = resolver.pcc_index[stem]
+    if kind == "sfar":
+        arc, internal = loc
+        raw = arc.read_file(internal)
+        if raw is None:
+            return None, 0
+        return ME3Package(internal, raw, tables_only=True), len(raw)
+    return ME3Package(loc, tables_only=True), os.path.getsize(loc)
+
+
+def indexed_packages(resolver) -> List[str]:
+    """The lower-case package names an index reads: all but localisation, GUID and sound packages."""
+    game = resolver.game
+    return sorted(s for s in resolver.pcc_index if not game.is_localization(s) and not _SKIP_PACKAGES.match(s))
+
+
+def install_signature(resolver) -> str:
+    """Changes when the install's packages do: their names, sizes and times."""
+    h = hashlib.sha1()
+    h.update(f"{INDEX_VERSION}|{resolver.game.key}|{resolver.me3_root}".encode())
+    for stem in sorted(resolver.pcc_index):
+        kind, loc = resolver.pcc_index[stem]
+        if kind == "disk":
+            try:
+                st = os.stat(loc)
+                h.update(f"{stem}|{st.st_size}|{int(st.st_mtime)}\n".encode())
+            except OSError:
+                h.update(f"{stem}|?\n".encode())
+        else:
+            h.update(f"{stem}|sfar|{getattr(loc[0], 'path', '')}\n".encode())
+    for sfar in getattr(resolver, "_sfars", ()):
+        try:
+            st = os.stat(sfar.path)
+            h.update(f"{sfar.path}|{st.st_size}|{int(st.st_mtime)}\n".encode())
+        except (OSError, AttributeError):
+            pass
+    return h.hexdigest()
+
+
+class IndexCancelled(Exception):
+    pass
+
+
+def build_index(
+    resolver,
+    progress: Optional[Callable[[int, int], None]] = None,
+    cancel: Optional[threading.Event] = None,
+    workers: int = 4,
+) -> AssetIndex:
+    """Read every package's tables (`workers` at a time: decompression runs outside the GIL) and
+    list its assets once each. `progress(done, total)` is called from the reading threads;
+    setting `cancel` stops the build (IndexCancelled)."""
+    signature = install_signature(resolver)
+    stems = indexed_packages(resolver)
+    total = len(stems)
+    done = [0]
+    lock = threading.Lock()
+
+    def one(stem: str):
+        if cancel is not None and cancel.is_set():
+            return stem, None, "cancelled"
+        try:
+            pkg, size = _read_tables(resolver, stem)
+            result = (stem, scan_package(pkg, size), "") if pkg is not None else (stem, None, "not readable")
+        except Exception as ex:  # an unreadable package is listed, not fatal
+            result = (stem, None, f"{type(ex).__name__}: {ex}")
+        with lock:
+            done[0] += 1
+            n = done[0]
+        if progress is not None:
+            progress(n, total)
+        return result
+
+    with ThreadPoolExecutor(max_workers=max(1, workers), thread_name_prefix="me3_index") as pool:
+        results = list(pool.map(one, stems))
+    if cancel is not None and cancel.is_set():
+        raise IndexCancelled()
+    index = assemble_index(resolver, results)
+    index.signature = signature
+    return index
+
+
+def assemble_index(resolver, results: Iterable[Tuple[str, Optional[_PackageScan], str]]) -> AssetIndex:
+    """Merge the package scans: each asset once, loaded from the smallest package that holds it."""
+    game = resolver.game
+    index = AssetIndex(game=game.key)
+    best: Dict[str, Tuple[int, str, _Row]] = {}  # key -> (size, package, row)
+    copies: Dict[str, int] = {}
+    holders: Dict[str, List[str]] = {}  # key -> weapon packages holding it
+    for stem, scan, err in results:
+        if scan is None:
+            if err and err != "cancelled":
+                index.errors.append((stem, err))
+            continue
+        if scan.info.cutscenes or scan.info.conversations or scan.info.streams:
+            index.packages[stem.lower()] = scan.info
+        group = character_package_group(stem)
+        if group is not None and scan.skeletal:
+            name = resolver.display_name(stem)
+            index.entries.append(AssetEntry(name, name, KIND_PACKAGE, "CHARACTER", group, name))
+        is_weapon_pkg = bool(_WEAPON_PACKAGE_RE.match(stem.lower()))
+        for row in scan.rows:
+            copies[row.key] = copies.get(row.key, 0) + 1
+            cur = best.get(row.key)
+            if cur is None or (scan.size, stem) < (cur[0], cur[1]):
+                best[row.key] = (scan.size, stem, row)
+            if is_weapon_pkg and row.kind == KIND_SKELETAL:
+                holders.setdefault(row.key, []).append(resolver.display_name(stem))
+    for key, (_size, stem, row) in best.items():
+        category, group = categorize(
+            "StaticMesh" if row.kind == KIND_STATIC else "SkeletalMesh" if row.kind == KIND_SKELETAL else "AnimSet",
+            row.source, row.name, game.map_name,
+        )
+        label = ""
+        if category == "WEAPON":
+            for holder in sorted(holders.get(key, ()), key=len):
+                kind, wname = weapon_label(holder)
+                if kind:
+                    group, label = kind, wname
+                    break
+        index.entries.append(
+            AssetEntry(row.name, row.path, row.kind, category, group, resolver.display_name(stem), copies[key], label)
+        )
+    _merge_group_spellings(index.entries)
+    order = {c: i for i, c in enumerate(CATEGORY_IDS)}
+    index.entries.sort(key=lambda e: (order.get(e.category, 99), e.group.lower(), e.kind != KIND_PACKAGE, e.name.lower()))
+    return index
+
+
+def _merge_group_spellings(entries: List[AssetEntry]) -> None:
+    """One spelling per group: packages spell one name in several cases (BioApl_Veh_AlliCruiserA,
+    bioapl_veh_allicruisera); the most common spelling wins, then the one with more capitals."""
+    spellings: Dict[Tuple[str, str], Dict[str, int]] = {}
+    for e in entries:
+        d = spellings.setdefault((e.category, e.group.lower()), {})
+        d[e.group] = d.get(e.group, 0) + 1
+    best = {k: max(d, key=lambda g: (d[g], sum(c.isupper() for c in g), g)) for k, d in spellings.items() if len(d) > 1}
+    for e in entries:
+        e.group = best.get((e.category, e.group.lower()), e.group)
+
+
+def cache_file(cache_dir: str, resolver) -> str:
+    """Where an install's index is kept: one file per game folder."""
+    digest = hashlib.sha1(os.path.normcase(resolver.me3_root or "").encode()).hexdigest()[:12]
+    return os.path.join(cache_dir, f"assets_{resolver.game.key}_{digest}.json")
+
+
+def load_cached(path: str, resolver, signature: Optional[str] = None) -> Optional[AssetIndex]:
+    """The cached index at `path` when it is still the install's (same signature), else None."""
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            index = AssetIndex.from_json(json.load(f))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if index.game != resolver.game.key:
+        return None
+    if index.signature != (signature if signature is not None else install_signature(resolver)):
+        return None
+    return index
