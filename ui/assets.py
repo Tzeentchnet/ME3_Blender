@@ -5,6 +5,10 @@ from the cache when the install hasn't changed, else from the index shipped for 
 Legendary Edition game, else read in a background thread while the sidebar shows its progress.
 The scene's asset list holds the browsed category only.
 
+A character's armature lists the animation sets made for its skeleton (fill_rig_animations):
+those cooked into its own package first, then the index's whose bones it has; an imported
+character gets its list at once, and picking a set lists its sequences.
+
 A scan is remembered (scans.json beside the cache): a scene without the lists, a new one or one
 in a new session, gets them back when the sidebar is first drawn (restore_scan), from the
 cache only, never by reading the packages again.
@@ -17,6 +21,7 @@ import os
 import tempfile
 import threading
 import time
+from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
 import bpy
@@ -26,6 +31,7 @@ from mathutils import Vector
 from ..blender_import.material_builder import MaterialBuilder
 from ..blender_import.mesh_builder import EmptyMeshError, MeshBuilder
 from ..me3_io import asset_index as ai
+from ..me3_io.animation import list_anim_sets
 from ..me3_io.diagnostics import note_issue
 from ..me3_io.game import pick_install
 from .operators import (
@@ -38,6 +44,7 @@ from .operators import (
     get_me3_root,
     get_resolver,
     import_package_models,
+    list_anim_sequences_into,
     refresh_sublevel_list,
 )
 
@@ -230,6 +237,9 @@ def _scene_index_ready(scene, index: ai.AssetIndex, keep: bool = False) -> None:
         )
         if hubs_unlisted:
             refresh_sublevel_list(ctx, force=True)
+        arm_obj = bpy.data.objects.get(props.rig_anim_target) if props.rig_anim_target else None
+        if arm_obj is not None and arm_obj.type == "ARMATURE" and not keep:
+            fill_rig_animations(ctx, arm_obj)  # now with the index's sets
     except Exception as ex:  # a timer has nowhere to report
         print(f"[ME3] after the asset index: {type(ex).__name__}: {ex}")
 
@@ -391,8 +401,10 @@ def request_restore(scene) -> None:
 
 @bpy.app.handlers.persistent
 def on_file_loaded(_filepath="") -> None:
-    """A loaded file's scenes are new: let the sidebar restore them."""
+    """A loaded file's scenes are new: let the sidebar restore them, and follow its selection."""
     _RESTORE_TRIED.clear()
+    _RIG_LISTS.clear()
+    subscribe_selection()
 
 
 # ---------------------------------------------------------------------------
@@ -495,6 +507,188 @@ def ticked_or_active(props) -> list:
     if 0 <= i < len(props.asset_items) and shown(props.asset_items[i]):
         return [props.asset_items[i]]
     return []
+
+
+# ---------------------------------------------------------------------------
+# A character's animations
+# ---------------------------------------------------------------------------
+
+
+def target_armature(context):
+    """The active armature, or the armature the active mesh is bound to, or None."""
+    obj = context.active_object
+    if obj is not None and obj.type == "MESH":
+        obj = obj.find_armature()
+    return obj if obj is not None and obj.type == "ARMATURE" else None
+
+
+def _race_code(arm_obj) -> str:
+    """The character code its meshes are named by (HMF_ARM_CTHa_MDL: hmf), or ''."""
+    for name in (arm_obj.get("me3_path", ""), arm_obj.name):
+        token = str(name).rsplit(".", 1)[-1].split("_", 1)[0].lower()
+        if token in ai.RACES:
+            return token
+    return ""
+
+
+def _own_sets(context, package: str) -> list:
+    """The animation sets of a package of the scanned install (its own data only: an import
+    would make the resolver search the install), or []."""
+    if not package or not get_me3_root(context):
+        return []
+    try:
+        pkg = get_resolver(get_me3_root(context), get_game(context)).get_package(package)
+        return [a for a in list_anim_sets(pkg) if a.sequences] if pkg is not None else []
+    except Exception as ex:
+        print(f"[ME3] animations of {package}: {type(ex).__name__}: {ex}")
+        return []
+
+
+@dataclass
+class _RigList:
+    """What fill_rig_animations lists for one armature, kept to list it again at once."""
+
+    rows: list  # (name, package, group, sequences, fit, own)
+    own_pkg: str
+    own_uids: set
+    n_own: int
+    n_index: int
+
+
+# Armature lists by (armature, its package, its bone count, the index they were made with)
+_RIG_LISTS: Dict[tuple, _RigList] = {}
+_MAX_RIG_LISTS = 64
+
+
+def _rig_list(context, arm_obj, bones: set, own_pkg: str) -> _RigList:
+    rows = []
+    own: Dict[str, int] = {}  # set name -> its sequences in the own package
+    own_uids = set()
+    for a in _own_sets(context, own_pkg):
+        fit = ai.set_fit(a.track_bones, bones)
+        if fit <= 0:
+            continue
+        rows.append((a.name, own_pkg, "Own package", len(a.sequences), fit, True))
+        own[a.name.lower()] = max(own.get(a.name.lower(), 0), len(a.sequences))
+        own_uids.add(a.uindex)
+    index = current_index(context)
+    n_index = 0
+    if index is not None:
+        code = _race_code(arm_obj)
+        # A copy elsewhere is listed only when it has more of the set's sequences than its own
+        found = [
+            (e, fit) for e, fit in ai.animsets_for_rig(index, bones)
+            if e.sequences > own.get(e.name.lower(), 0)
+        ]
+        found.sort(key=lambda ef: (not (code and ef[0].name.lower().startswith(code + "_")), ef[0].group.lower(), ef[0].name.lower()))
+        rows.extend((e.name, e.package, e.group, e.sequences, fit, False) for e, fit in found)
+        n_index = len(found)
+    return _RigList(rows, own_pkg, own_uids, len(own_uids), n_index)
+
+
+def fill_rig_animations(context, arm_obj, force: bool = False) -> Tuple[int, int]:
+    """List the animation sets made for the armature's skeleton (asset_index.set_fit): those
+    cooked into its own package (its me3_package: a character's, or the level it stands in),
+    then the index's, its own character code's first; and the sequences of its own package's
+    sets, to tick at once. An armature listed before is listed again from what was kept, unless
+    `force`. Returns (own, from the index)."""
+    props = context.scene.me3_props
+    bones = set(arm_obj.data.bones.keys())
+    own_pkg = str(arm_obj.get("me3_package", ""))
+    key = (arm_obj.name, own_pkg, len(bones), id(current_index(context)))
+    listed = None if force else _RIG_LISTS.get(key)
+    if listed is None:
+        listed = _rig_list(context, arm_obj, bones, own_pkg)
+        _RIG_LISTS.pop(key, None)
+        _RIG_LISTS[key] = listed
+        while len(_RIG_LISTS) > _MAX_RIG_LISTS:
+            _RIG_LISTS.pop(next(iter(_RIG_LISTS)))
+    props.rig_anim_items.clear()
+    props.active_rig_anim_index = -1
+    props.rig_anim_target = arm_obj.name
+    props.anim_items.clear()  # another armature's
+    props.anim_package_name = ""
+    for name, package, group, n_seq, fit, own in listed.rows:
+        it = props.rig_anim_items.add()
+        it.name, it.package, it.group, it.sequences, it.fit, it.own = name, package, group, n_seq, fit, own
+    if listed.n_own:
+        props.anim_package = listed.own_pkg
+        level, msg = list_anim_sequences_into(context, listed.own_pkg, only_sets=listed.own_uids)
+        if level == "INFO":
+            props.anim_filter = ""
+        else:
+            print(f"[ME3] {msg}")
+    return listed.n_own, listed.n_index
+
+
+def follow_selection(context) -> bool:
+    """List the animations of the selected armature (or the armature of the selected mesh) when
+    the Animations panel lists another's. Returns whether it listed them."""
+    props = getattr(context.scene, "me3_props", None) if context.scene is not None else None
+    arm_obj = target_armature(context) if props is not None else None
+    if arm_obj is None or props.rig_anim_target == arm_obj.name:
+        return False
+    fill_rig_animations(context, arm_obj)
+    return True
+
+
+# The message-bus owner of the active-object subscription
+_SELECTION_OWNER = object()
+
+
+def _on_active_object() -> None:
+    try:
+        if follow_selection(bpy.context):
+            _redraw_sidebars()
+    except Exception as ex:  # a message-bus callback has nowhere to report
+        import traceback
+
+        traceback.print_exc()
+        print(f"[ME3] animations of the selected armature: {type(ex).__name__}: {ex}")
+
+
+def subscribe_selection() -> None:
+    """Follow the active object (the message bus forgets its subscribers when a file loads:
+    on_file_loaded subscribes again)."""
+    bpy.msgbus.clear_by_owner(_SELECTION_OWNER)
+    bpy.msgbus.subscribe_rna(
+        key=(bpy.types.LayerObjects, "active"), owner=_SELECTION_OWNER, args=(), notify=_on_active_object,
+    )
+
+
+def unsubscribe_selection() -> None:
+    bpy.msgbus.clear_by_owner(_SELECTION_OWNER)
+    _RIG_LISTS.clear()
+
+
+def rig_anim_picked(context) -> None:
+    """List the picked set's sequences in the Animations panel (its package's, filtered to it)."""
+    props = context.scene.me3_props
+    i = props.active_rig_anim_index
+    if not 0 <= i < len(props.rig_anim_items):
+        return
+    item = props.rig_anim_items[i]
+    if props.anim_package_name.lower() != item.package.lower() or not props.anim_items:
+        props.anim_package = item.package
+        level, msg = list_anim_sequences_into(context, item.package)
+        if level != "INFO":
+            print(f"[ME3] {msg}")
+            return
+    props.anim_filter = item.name + "."
+
+
+def character_armature(context, arms: list, package: str):
+    """Of a character's new armatures, the one its package's animation sets are made for (the
+    Atlas mech, not its pilot): the most of their sequences, then the most bones."""
+    if len(arms) <= 1:
+        return arms[0] if arms else None
+    sets = _own_sets(context, package)
+
+    def score(arm):
+        bones = set(arm.data.bones.keys())
+        return sum(len(a.sequences) for a in sets if ai.set_fit(a.track_bones, bones) > 0), len(bones)
+
+    return max(arms, key=score)
 
 
 # ---------------------------------------------------------------------------
@@ -658,6 +852,7 @@ class ME3_OT_import_assets(bpy.types.Operator):
         mesh_builder = MeshBuilder(resolver=resolver, mat_builder=mat_builder)
         built = 0
         issues_all = None
+        new_armatures = []
         wm = context.window_manager
         wm.progress_begin(0, len(picked))
         t0 = time.perf_counter()
@@ -679,15 +874,44 @@ class ME3_OT_import_assets(bpy.types.Operator):
                     if ok:
                         built += 1
                         placer.place(new)
+                        arms = [o for o in new if o.type == "ARMATURE"]
+                        for arm in arms:
+                            if "me3_package" not in arm:
+                                arm["me3_package"] = it.package
+                        main = character_armature(context, arms, it.package)
+                        if main is not None:
+                            new_armatures.append(main)
         finally:
             wm.progress_end()
         if issues_all is not None:
             issues_all.print_report("asset import")
         what = picked[0].name if len(picked) == 1 else f"{built} of {len(picked)} assets"
-        _report_result(
-            self, f"Imported {what} into {col.name} in {time.perf_counter() - t0:.1f} s", issues_all,
-        )
+        msg = f"Imported {what} into {col.name} in {time.perf_counter() - t0:.1f} s"
+        if new_armatures:
+            msg += self._animations(context, new_armatures[-1])
+        _report_result(self, msg, issues_all)
         return {"FINISHED"} if built else {"CANCELLED"}
+
+    @staticmethod
+    def _animations(context, arm_obj) -> str:
+        """Make the (last) character's armature the active object, the target of the Animations
+        panel, and list the animation sets made for it there."""
+        for o in context.view_layer.objects.selected:
+            o.select_set(False)
+        try:
+            arm_obj.select_set(True)
+            context.view_layer.objects.active = arm_obj
+        except RuntimeError:  # not in the view layer (an excluded collection)
+            return ""
+        try:
+            own, other = fill_rig_animations(context, arm_obj)
+        except Exception as ex:
+            print(f"[ME3] animations for {arm_obj.name}: {type(ex).__name__}: {ex}")
+            return ""
+        n = own + other
+        if not n:
+            return ""
+        return f"; {n} animation sets fit {arm_obj.name} ({own} its own): see Animations"
 
     @staticmethod
     def _import_mesh(resolver, mesh_builder, it, col, props) -> bool:
@@ -760,10 +984,33 @@ class ME3_OT_show_asset_sequences(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class ME3_OT_find_rig_animations(bpy.types.Operator):
+    bl_idname = "me3.find_rig_animations"
+    bl_label = "Find Animations"
+    bl_description = (
+        "List the animation sets made for the selected armature's skeleton: those cooked into its own package "
+        "(a character's, or the level it stands in), then the scanned install's"
+    )
+
+    def execute(self, context):
+        arm_obj = target_armature(context)
+        if arm_obj is None:
+            self.report({"ERROR"}, "Select a character's armature, or a mesh bound to one")
+            return {"CANCELLED"}
+        own, other = fill_rig_animations(context, arm_obj, force=True)
+        if current_index(context) is None:
+            self.report({"WARNING"}, f"{own} animation sets of its own package fit {arm_obj.name}; scan the game "
+                        "installation to find the rest")
+        else:
+            self.report({"INFO"}, f"{own + other} animation sets fit {arm_obj.name} ({own} of its own package)")
+        return {"FINISHED"}
+
+
 ASSET_CLASSES = (
     ME3_OT_rebuild_asset_index,
     ME3_OT_cancel_asset_index,
     ME3_OT_select_assets,
     ME3_OT_import_assets,
     ME3_OT_show_asset_sequences,
+    ME3_OT_find_rig_animations,
 )

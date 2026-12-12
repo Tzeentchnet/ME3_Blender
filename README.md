@@ -10,7 +10,7 @@
 | **Assets** | The game's models browsed by category: characters (whole, or one part), weapons with their in-game names, vehicles, props, architecture, effects and AnimSets, each in groups, with import options of their own |
 | **Models** | Static meshes, and skeletal meshes with their armatures, weights and sockets. Heads, hair and headgear are bound to the body, and characters get their customised faces (morph heads) |
 | **Materials** | Node materials with block-compressed textures packed into the `.blend`. Hand-built graphs for many master materials, and the Legendary Edition's authored material graphs translated into Blender nodes |
-| **Animations** | AnimSequences as Blender 5 layered Actions, picked one by one or imported in bulk. Placed characters can loop their in-game idle |
+| **Animations** | AnimSequences as Blender 5 layered Actions, picked one by one or imported in bulk. An imported character lists the animation sets made for its skeleton, its own package's first. Placed characters can loop their in-game idle |
 | **Cutscenes** | Matinee cameras with focal length, depth of field and director's cuts, plus animated characters and props, gestures, light rigs, moved actors, emitters, and keyed materials and lights |
 | **Conversations** | Stage conversation lines, one at a time or played through, with the stage cameras and the characters on their marks. A cutscene's Shepard can wear the face from one of your saves |
 
@@ -40,7 +40,7 @@ DLC is read in place, from the 2012 game's `Default.sfar` archives or the Legend
 1. Open **3D Viewport → Sidebar (N) → Mass Explorer** and set **Game Directory** to your game folder.
 2. Click **Scan Game Installation**. The first scan of a game also sorts its models into categories in the background (10 to 30 seconds; at once for an unmodded Legendary Edition, whose indexes come with the add-on). New scenes and later Blender sessions get the scan back without scanning again.
 3. Under **Browse**, keep **Levels**: pick a map, choose which sub-levels to tick, and click **Import <map> (Whole Map)**. Or pick **Characters**, **Weapons**, **Vehicles**, **Props** or another category, and import single assets.
-4. With the map picked, the **Cutscenes** and **Conversations** sub-panels list the cutscenes and conversations that play in it, step by step. The **Animations** sub-panel puts animations on an armature. **File → Import** takes any `.pcc` file.
+4. With the map picked, the **Cutscenes** and **Conversations** sub-panels list the cutscenes and conversations that play in it, step by step. The **Animations** sub-panel lists the animation sets made for the selected character and puts them on its armature. **File → Import**, or the **Import From Files** sub-panel at the bottom, takes any `.pcc` file.
 
 The [usage guide](USAGE.md) walks through each import in detail.
 

@@ -5,9 +5,11 @@ The Mass Explorer tab, top to bottom:
     Mass Effect Importer   the game folder and Scan; then a browser of what the install holds:
                            its maps (with their sub-levels and level options) or one asset
                            category (characters, weapons, vehicles, props, ...) with its options
-      Animations           an AnimSet's sequences, onto the selected armature
+      Animations           the animation sets made for the selected armature (an imported
+                           character's are listed at once), a set's sequences, onto the armature
       Cutscenes            the picked map's packages with cutscenes, a package's cutscenes
       Conversations        the picked map's packages with conversations, a conversation's lines
+      Import From Files    a level, a package's models or animations from a .pcc picked on disk
 """
 
 from __future__ import annotations
@@ -25,6 +27,8 @@ from .assets import (
     fill_asset_items,
     kind_icon,
     request_restore,
+    rig_anim_picked,
+    target_armature,
     shown_asset_items,
     ticked_or_active,
 )
@@ -153,6 +157,24 @@ class ME3AnimSequenceItem(bpy.types.PropertyGroup):
     length: FloatProperty(name="Length", subtype="TIME_ABSOLUTE", unit="TIME_ABSOLUTE")
     rate_scale: FloatProperty(name="Rate Scale")
     selected: BoolProperty(name="Import", default=False)
+
+
+class ME3RigAnimItem(bpy.types.PropertyGroup):
+    """An animation set made for the target armature's skeleton (assets.fill_rig_animations)."""
+
+    name: StringProperty(name="Animation Set")
+    package: StringProperty(name="Package")
+    group: StringProperty(name="Group")
+    sequences: IntProperty(name="Sequences")
+    fit: FloatProperty(name="Fit", description="The share of the set's bones the armature has")
+    own: BoolProperty(name="Its Own", description="Cooked into the character's own package")
+
+
+def _on_rig_anim_picked(self, context):
+    try:
+        rig_anim_picked(context)
+    except Exception as ex:  # an update has nowhere to report
+        print(f"[ME3] listing the set's sequences: {type(ex).__name__}: {ex}")
 
 
 class ME3CutsceneItem(bpy.types.PropertyGroup):
@@ -320,6 +342,7 @@ class ME3SceneProperties(bpy.types.PropertyGroup):
         default="",
     )
     anim_package_loaded: StringProperty(name="Listed Package", default="")
+    anim_package_name: StringProperty(name="Listed Package Name", default="")
     anim_items: CollectionProperty(type=ME3AnimSequenceItem)
     anim_filter: StringProperty(
         name="Filter",
@@ -340,6 +363,15 @@ class ME3SceneProperties(bpy.types.PropertyGroup):
         default=True,
     )
     anim_push_to_nla: BoolProperty(name="Push to NLA Tracks", description=PUSH_TO_NLA_DESC, default=False)
+    rig_anim_items: CollectionProperty(type=ME3RigAnimItem)
+    rig_anim_target: StringProperty(name="Listed For", default="")  # the armature the list was made for
+    active_rig_anim_index: IntProperty(name="Animation Set", default=-1, update=_on_rig_anim_picked)
+    rig_anim_filter: StringProperty(
+        name="Filter",
+        description="Show only animation sets whose name, group or package contains this text (case ignored)",
+        default="",
+        options={"TEXTEDIT_UPDATE"},
+    )
 
     # -- the picked map's packages (cutscenes, conversations) ----------------------------------
     map_packages: CollectionProperty(type=ME3MapPackageItem)
@@ -586,6 +618,31 @@ class ME3_UL_anim_list(bpy.types.UIList):
         sub.label(text=f"{item.num_frames}f{speed}  {item.anim_set}")
 
 
+def rig_anim_item_shown(item, text: str) -> bool:
+    text = text.strip().lower()
+    return not text or text in item.name.lower() or text in item.group.lower() or text in item.package.lower()
+
+
+class ME3_UL_rig_anim_list(bpy.types.UIList):
+    """The animation sets made for the target armature, filtered by the scene's rig_anim_filter."""
+
+    def filter_items(self, context, data, propname):
+        items = getattr(data, propname)
+        text = data.rig_anim_filter
+        return [self.bitflag_filter_item if rig_anim_item_shown(it, text) else 0 for it in items], []
+
+    def draw_filter(self, context, layout):
+        pass
+
+    def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
+        row = layout.row(align=True)
+        row.label(text=item.name, icon="SOLO_ON" if item.own else "ACTION")
+        sub = row.row()
+        sub.alignment = "RIGHT"
+        sub.enabled = False
+        sub.label(text=f"{item.sequences}  {item.group}")
+
+
 class ME3_UL_cutscene_list(bpy.types.UIList):
     """A package's cutscenes with their length, cameras and cuts, filtered by the scene's
     cutscene_filter text and the cameras-only switch."""
@@ -680,13 +737,6 @@ class VIEW3D_PT_me3_importer(bpy.types.Panel):
                 self._draw_levels(layout, props)
             else:
                 self._draw_assets(layout, context, props)
-
-        layout.separator()
-        col2 = layout.column(align=True)
-        col2.label(text="Import From a .pcc File:")
-        col2.operator("import_scene.me3_level", text="Level (.pcc)", icon="WORLD")
-        col2.operator("import_scene.me3_models", text="All Models in a Package (.pcc)", icon="MESH_DATA")
-        col2.operator("import_scene.me3_animset", text="Animations onto an Armature (.pcc)", icon="ACTION")
 
     # -- the game -----------------------------------------------------------------------------
 
@@ -849,7 +899,8 @@ class VIEW3D_PT_me3_importer(bpy.types.Panel):
                 col.label(text=f"From {active.package}{copies}", icon="PACKAGE")
 
         if props.browse == "ANIMATION":
-            _hint(box, "AnimSets play on an armature: show the sequences,\nthen import them in the Animations panel.")
+            _hint(box, "Animation sets play on an armature: show the\nsequences, then import them in the Animations panel.\n"
+                  "An imported character lists the sets made for it there.")
             box.operator("me3.show_asset_sequences", icon="ACTION")
             return
 
@@ -893,31 +944,71 @@ class VIEW3D_PT_me3_animations(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         props = context.scene.me3_props
-        layout.prop(props, "anim_package")
-        layout.operator("me3.list_anim_sequences", icon="FILE_REFRESH")
-        if not props.anim_items:
-            _hint(layout, "Or pick an AnimSet under Browse: Animations.")
+        target = target_armature(context)
+        self._draw_sets(layout, context, props, target)
+        self._draw_sequences(layout, props, target)
+        header, body = layout.panel("me3_other_anim_package", default_closed=True)
+        header.label(text="Another Package or File", icon="FILE_FOLDER")
+        if body is not None:
+            body.prop(props, "anim_package", text="")
+            body.operator("me3.list_anim_sequences", icon="FILE_REFRESH")
+
+    @staticmethod
+    def _draw_sets(layout, context, props, target):
+        box = layout.box()
+        if target is None:
+            box.label(text="1. Character", icon="ARMATURE_DATA")
+            _hint(box, "Select a character's armature (or a mesh bound\nto one): its animations are listed here.\n"
+                  "Importing a character selects it.")
             return
-        layout.prop(props, "anim_filter", text="", icon="VIEWZOOM")
-        layout.template_list("ME3_UL_anim_list", "", props, "anim_items", props, "active_anim_index", rows=8)
-        row = layout.row(align=True)
+        row = box.row()
+        row.label(text=f"1. {target.name}", icon="ARMATURE_DATA")
+        listed = props.rig_anim_target == target.name
+        sub = row.row()
+        sub.alignment = "RIGHT"
+        sub.operator("me3.find_rig_animations", text="" if listed else "Find Animations", icon="VIEWZOOM")
+        if not listed:
+            if current_index(context) is None:
+                _hint(box, "Scan the game installation to find every\nanimation set made for this skeleton.")
+            return
+        items = props.rig_anim_items
+        if not items:
+            box.label(text="No animation set fits its skeleton")
+            return
+        own = sum(1 for it in items if it.own)
+        box.label(text=f"{len(items)} animation sets fit, {own} from its own package")
+        box.prop(props, "rig_anim_filter", text="", icon="VIEWZOOM")
+        box.template_list("ME3_UL_rig_anim_list", "", props, "rig_anim_items", props, "active_rig_anim_index", rows=6)
+
+    @staticmethod
+    def _draw_sequences(layout, props, target):
+        box = layout.box()
+        row = box.row()
+        row.label(text="2. Sequences", icon="ACTION")
+        if props.anim_package_name:
+            sub = row.row()
+            sub.alignment = "RIGHT"
+            sub.label(text=props.anim_package_name)
+        if not props.anim_items:
+            box.label(text="Pick an animation set above")
+            return
+        box.prop(props, "anim_filter", text="", icon="VIEWZOOM")
+        box.template_list("ME3_UL_anim_list", "", props, "anim_items", props, "active_anim_index", rows=8)
+        row = box.row(align=True)
         for action, text in (("ALL", "All"), ("NONE", "None"), ("INVERT", "Invert")):
             row.operator("me3.select_anim_sequences", text=text).action = action
         ticked = sum(1 for it in props.anim_items if it.selected)
-        col = layout.column(align=True)
+        col = box.column(align=True)
         col.prop(props, "anim_apply_rate_scale")
         col.prop(props, "anim_fit_scene_range")
         col.prop(props, "anim_push_to_nla")
-        arm = context.active_object
-        target = arm.find_armature() if arm is not None and arm.type == "MESH" else arm
-        col = layout.column()
-        if target is None or target.type != "ARMATURE":
+        col = box.column()
+        if target is None:
             col.label(text="Select a target Armature", icon="ERROR")
-        else:
-            col.label(text=f"Target: {target.name}", icon="ARMATURE_DATA")
         sub = col.row()
-        sub.enabled = ticked > 0
-        sub.operator("me3.import_anim_sequences", text=f"Import {ticked} Sequence(s)", icon="IMPORT")
+        sub.enabled = ticked > 0 and target is not None
+        what = f" onto {target.name}" if target is not None else ""
+        sub.operator("me3.import_anim_sequences", text=f"Import {ticked} Sequence(s){what}", icon="IMPORT")
 
 
 def _draw_map_step(layout, context, what: str) -> str:
@@ -1087,12 +1178,32 @@ class VIEW3D_PT_me3_conversations(bpy.types.Panel):
         op.from_sidebar = True
 
 
+class VIEW3D_PT_me3_files(bpy.types.Panel):
+    """Imports of a .pcc picked on disk (a mod's, or one outside the scanned install); last, as
+    the browser above covers the install's."""
+
+    bl_label = "Import From Files"
+    bl_idname = "VIEW3D_PT_me3_files"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "Mass Explorer"
+    bl_parent_id = "VIEW3D_PT_me3_importer"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        col = self.layout.column(align=True)
+        col.operator("import_scene.me3_level", text="Level (.pcc)", icon="WORLD")
+        col.operator("import_scene.me3_models", text="All Models in a Package (.pcc)", icon="MESH_DATA")
+        col.operator("import_scene.me3_animset", text="Animations onto an Armature (.pcc)", icon="ACTION")
+
+
 PANEL_CLASSES = (
     ME3LevelListItem,
     ME3SubLevelItem,
     ME3AssetItem,
     ME3MapPackageItem,
     ME3AnimSequenceItem,
+    ME3RigAnimItem,
     ME3CutsceneItem,
     ME3ConversationItem,
     ME3ConvLineItem,
@@ -1103,6 +1214,7 @@ PANEL_CLASSES = (
     ME3_UL_map_cutscene_packages,
     ME3_UL_map_conversation_packages,
     ME3_UL_anim_list,
+    ME3_UL_rig_anim_list,
     ME3_UL_cutscene_list,
     ME3_UL_conversation_list,
     ME3_UL_conv_line_list,
@@ -1110,4 +1222,5 @@ PANEL_CLASSES = (
     VIEW3D_PT_me3_animations,
     VIEW3D_PT_me3_cutscenes,
     VIEW3D_PT_me3_conversations,
+    VIEW3D_PT_me3_files,
 )

@@ -17,6 +17,12 @@ BioH_*, an enemy's SFXPawn_*) are listed whole as well: they put a body, head an
 
 Reading a package's tables decodes only the blocks that hold them (ME3Package tables_only), so an
 install indexes in under two minutes, and the index is cached (AssetIndex.save / load_cached).
+
+Animations are listed by set: AnimSets, and the third game's loose sets (AnimSequences cooked
+without their AnimSet, under the BioAnimSetData that has their bone names; see
+me3_io.animation), each from the package that holds the most of its sequences. A second pass
+reads each set's bone names from that package (the index's rigs), so a character's armature finds
+the sets made for its skeleton (animsets_for_rig).
 The index also keeps, for each level package, how many cutscenes and conversations it holds and
 whether it streams levels itself, which the sidebar lists by map. No Blender here: me3_io only.
 
@@ -37,11 +43,13 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from .ambient import RIG_FIT_MIN
+from .animation import list_anim_sets
 from .package import ME3Package
 
 # Bump when the categories or groups change: a cache of another version is read again, and the
 # shipped indexes must be built again (tools/build_asset_indexes.py)
-INDEX_VERSION = 3
+INDEX_VERSION = 4
 
 # The indexes shipped with the add-on: <game key>.assets.xz
 SHIPPED_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "asset_indexes")
@@ -66,6 +74,7 @@ KIND_SKELETAL = "SKELETAL"
 KIND_ANIMSET = "ANIMSET"
 KIND_PACKAGE = "PACKAGE"  # a whole character package
 _KIND_OF_CLASS = {"StaticMesh": KIND_STATIC, "SkeletalMesh": KIND_SKELETAL, "AnimSet": KIND_ANIMSET}
+_DATA_SUFFIX = "_bioanimsetdata"  # a loose set's BioAnimSetData: <set>_BioAnimSetData, or BioAnimSetData_<n>
 
 # Character codes: BIOG_<code>_<part>_* packages and <code>_<part>_* mesh names
 RACES: Dict[str, str] = {
@@ -152,6 +161,8 @@ class AssetEntry:
     package: str  # the package to load it from, as its file is spelled
     copies: int = 1  # how many packages hold a copy
     label: str = ""  # a friendlier name where its packages give one (a weapon's: Argus)
+    sequences: int = 0  # an animation set's sequences in its package
+    rig: int = -1  # an animation set's bone names: AssetIndex.rigs[rig] (-1: not read)
 
     @property
     def display(self) -> str:
@@ -176,6 +187,7 @@ class AssetIndex:
     entries: List[AssetEntry] = field(default_factory=list)
     packages: Dict[str, PackageInfo] = field(default_factory=dict)  # lower-case package name ->
     errors: List[Tuple[str, str]] = field(default_factory=list)  # (package, error)
+    rigs: List[List[str]] = field(default_factory=list)  # the bone names animation sets key, each list once
 
     def category(self, category: str) -> List[AssetEntry]:
         return [e for e in self.entries if e.category == category]
@@ -200,9 +212,13 @@ class AssetIndex:
             "game": self.game,
             "signature": self.signature,
             "content": self.content,
-            "entries": [[e.name, e.path, e.kind, e.category, e.group, e.package, e.copies, e.label] for e in self.entries],
+            "entries": [
+                [e.name, e.path, e.kind, e.category, e.group, e.package, e.copies, e.label, e.sequences, e.rig]
+                for e in self.entries
+            ],
             "packages": {k: asdict(v) for k, v in self.packages.items()},
             "errors": self.errors,
+            "rigs": self.rigs,
         }
 
     @classmethod
@@ -216,6 +232,7 @@ class AssetIndex:
             entries=[AssetEntry(*row) for row in d["entries"]],
             packages={k: PackageInfo(**v) for k, v in d["packages"].items()},
             errors=[tuple(e) for e in d.get("errors", [])],
+            rigs=d.get("rigs", []),
         )
 
     def save(self, path: str) -> None:
@@ -428,6 +445,7 @@ class _Row:
     path: str
     name: str
     source: str
+    weight: int = 0  # a loose set's sequences in the package: the package holding most is listed
 
 
 @dataclass(slots=True)
@@ -459,19 +477,55 @@ def scan_package(pkg: ME3Package, size: int) -> _PackageScan:
     rows: List[_Row] = []
     for cls, kind in _KIND_OF_CLASS.items():
         for exp in pkg.find_exports_by_class(cls):
-            if exp.object_flags & 0x0000001000000000:  # a class default object
+            if exp.object_flags & 0x0000001000000000 or exp.object_name.startswith("Default__"):  # a class default
                 continue
             source, path = _source_and_path(pkg, exp.uindex)
             if kind == KIND_ANIMSET and is_cutscene_source(source):
                 continue
             name = f"{exp.object_name}_{exp.object_number - 1}" if exp.object_number > 0 else exp.object_name
             rows.append(_Row(kind, f"{path}|{cls}".lower(), path, name, source))
+    rows.extend(_loose_set_rows(pkg))
     info = PackageInfo()
     for cls, attr in _LEVEL_CLASSES.items():
         n = len(pkg.find_exports_by_class(cls))
         if n:
             setattr(info, attr, getattr(info, attr) + n)
     return _PackageScan(pkg.name, size, rows, info, len(pkg.find_exports_by_class("SkeletalMesh")))
+
+
+def _loose_set_rows(pkg: ME3Package) -> List[_Row]:
+    """The package's loose animation sets, from its tables: each BioAnimSetData with no AnimSet
+    beside it (<set>_BioAnimSetData next to <set>). Its sequences are the AnimSequences beside it
+    named <set>_*; those of a BioAnimSetData_<n>, the ones no named set beside it claims."""
+    sets = {(e.outer_index, e.object_name.lower()) for e in pkg.find_exports_by_class("AnimSet")}
+    datas = []
+    for e in pkg.find_exports_by_class("BioAnimSetData"):
+        if e.object_flags & 0x0000001000000000:
+            continue
+        low = e.object_name.lower()
+        base = e.object_name[: -len(_DATA_SUFFIX)] if low.endswith(_DATA_SUFFIX) and len(low) > len(_DATA_SUFFIX) else ""
+        if base and (e.outer_index, base.lower()) in sets:
+            continue
+        datas.append((e, base))
+    if not datas:
+        return []
+    seqs: Dict[int, List[str]] = {}
+    for e in pkg.find_exports_by_class("AnimSequence"):
+        seqs.setdefault(e.outer_index, []).append(e.object_name.lower())
+    rows = []
+    for e, base in datas:
+        source, path = _source_and_path(pkg, e.uindex)
+        if is_cutscene_source(source):
+            continue
+        beside = seqs.get(e.outer_index, [])
+        if base:
+            weight = sum(1 for n in beside if n.startswith(base.lower() + "_"))
+        else:
+            named = [b.lower() + "_" for d, b in datas if b and d.outer_index == e.outer_index]
+            weight = sum(1 for n in beside if not any(n.startswith(p) for p in named))
+        name = base or (f"{e.object_name}_{e.object_number - 1}" if e.object_number > 0 else e.object_name)
+        rows.append(_Row(KIND_ANIMSET, f"{path}|bioanimsetdata".lower(), path, name, source, weight))
+    return rows
 
 
 def _read_tables(resolver, stem: str) -> Tuple[Optional[ME3Package], int]:
@@ -483,6 +537,16 @@ def _read_tables(resolver, stem: str) -> Tuple[Optional[ME3Package], int]:
             return None, 0
         return ME3Package(internal, raw, tables_only=True), len(raw)
     return ME3Package(loc, tables_only=True), os.path.getsize(loc)
+
+
+def _read_whole(resolver, stem: str) -> Optional[ME3Package]:
+    """The package read whole, outside the resolver's cache (the index is read in other threads)."""
+    kind, loc = resolver.pcc_index[stem]
+    if kind == "sfar":
+        arc, internal = loc
+        raw = arc.read_file(internal)
+        return ME3Package(internal, raw) if raw is not None else None
+    return ME3Package(loc)
 
 
 def language_variants(stems: Iterable[str]) -> set:
@@ -587,9 +651,100 @@ def build_index(
     if cancel is not None and cancel.is_set():
         raise IndexCancelled()
     index = assemble_index(resolver, results)
+    read_rigs(resolver, index, workers, cancel, (lambda d, t: progress(total + d, total + t)) if progress else None)
     index.signature = signature
     index.content = content_signature(resolver)
     return index
+
+
+def read_rigs(
+    resolver,
+    index: AssetIndex,
+    workers: int = 4,
+    cancel: Optional[threading.Event] = None,
+    progress: Optional[Callable[[int, int], None]] = None,
+) -> None:
+    """Read each animation set's bone names, and a loose set's name and sequences, from the
+    package it is listed from (whole: the sets' data, a few hundred packages)."""
+    by_package: Dict[str, List[AssetEntry]] = {}
+    for e in index.entries:
+        if e.kind == KIND_ANIMSET:
+            by_package.setdefault(e.package.lower(), []).append(e)
+    total = len(by_package)
+    done = [0]
+    lock = threading.Lock()
+
+    def one(item):
+        stem, entries = item
+        found: List[Tuple[AssetEntry, str, List[str], int]] = []  # (entry, name, bones, sequences)
+        if cancel is not None and cancel.is_set():
+            return found
+        try:
+            pkg = _read_whole(resolver, stem) if stem in resolver.pcc_index else None
+            if pkg is not None:
+                infos = {a.uindex: a for a in list_anim_sets(pkg)}
+                for e in entries:
+                    exp = pkg.find_export_by_path(e.path)
+                    if exp is None and e.path.lower().startswith(pkg.name.lower() + "."):
+                        exp = pkg.find_export_by_path(e.path[len(pkg.name) + 1:])
+                    a = infos.get(exp.uindex) if exp is not None else None
+                    if a is not None:
+                        found.append((e, a.name, a.track_bones, len(a.sequences)))
+                    elif exp is not None and exp.class_name == "BioAnimSetData":
+                        found.append((e, "", [], -1))  # an AnimSet's bone data, not a loose set: dropped
+        except Exception as ex:  # a set without bones is still listed
+            with lock:
+                index.errors.append((resolver.display_name(stem), f"animation sets: {type(ex).__name__}: {ex}"))
+        with lock:
+            done[0] += 1
+            n = done[0]
+        if progress is not None:
+            progress(n, total)
+        return found
+
+    with ThreadPoolExecutor(max_workers=max(1, workers), thread_name_prefix="me3_index_rigs") as pool:
+        results = list(pool.map(one, sorted(by_package.items())))
+    if cancel is not None and cancel.is_set():
+        raise IndexCancelled()
+    rig_ids: Dict[Tuple[str, ...], int] = {}
+    dropped = set()
+    for found in results:
+        for e, name, bones, n_seq in found:
+            if n_seq < 0:
+                dropped.add(id(e))
+                continue
+            e.name, e.sequences = name, n_seq
+            if bones:
+                key = tuple(bones)
+                if key not in rig_ids:
+                    rig_ids[key] = len(index.rigs)
+                    index.rigs.append(list(bones))
+                e.rig = rig_ids[key]
+    if dropped:
+        index.entries = [e for e in index.entries if id(e) not in dropped]
+    order = {c: i for i, c in enumerate(CATEGORY_IDS)}
+    index.entries.sort(key=lambda e: (order.get(e.category, 99), e.group.lower(), e.kind != KIND_PACKAGE, e.name.lower()))
+
+
+def set_fit(track_bones: Sequence[str], rig_bones: "set") -> float:
+    """How well an animation set fits a rig: the share of its tracks whose bone the rig has
+    (me3_io.ambient's rule, RIG_FIT_MIN), or 0 when that is below it, or when it keys too few of
+    the rig's bones to be the rig's (a door's or a weapon's one Root on a character: at least 8
+    bones, or half the rig)."""
+    if not track_bones or not rig_bones:
+        return 0.0
+    matched = sum(1 for b in track_bones if b in rig_bones)
+    fit = matched / len(track_bones)
+    if fit < RIG_FIT_MIN or (matched < 8 and matched * 2 < len(rig_bones)):
+        return 0.0
+    return fit
+
+
+def animsets_for_rig(index: AssetIndex, bone_names: Iterable[str]) -> List[Tuple[AssetEntry, float]]:
+    """The index's animation sets made for a rig with these bones, with their fit (set_fit)."""
+    rig = set(bone_names)
+    fits = [set_fit(bones, rig) for bones in index.rigs]
+    return [(e, fits[e.rig]) for e in index.entries if e.kind == KIND_ANIMSET and 0 <= e.rig < len(fits) and fits[e.rig] > 0]
 
 
 def assemble_index(resolver, results: Iterable[Tuple[str, Optional[_PackageScan], str]]) -> AssetIndex:
@@ -614,7 +769,8 @@ def assemble_index(resolver, results: Iterable[Tuple[str, Optional[_PackageScan]
         for row in scan.rows:
             copies[row.key] = copies.get(row.key, 0) + 1
             cur = best.get(row.key)
-            if cur is None or (scan.size, stem) < (cur[0], cur[1]):
+            # The smallest package; of a loose set, the one with most of its sequences
+            if cur is None or (-row.weight, scan.size, stem) < (-cur[2].weight, cur[0], cur[1]):
                 best[row.key] = (scan.size, stem, row)
             if is_weapon_pkg and row.kind == KIND_SKELETAL:
                 holders.setdefault(row.key, []).append(resolver.display_name(stem))

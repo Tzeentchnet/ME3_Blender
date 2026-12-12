@@ -1,10 +1,17 @@
-"""Mass Effect UAnimSet, BioAnimSetData, and UAnimSequence parser & decompressor."""
+"""Mass Effect UAnimSet, BioAnimSetData, and UAnimSequence parser & decompressor.
+
+The third game cooks most character animation without its AnimSet: a pawn's package holds the
+AnimSequences it plays, named <set>_<sequence> (RPR_BRT_CB_Brute_CB_BoostDown_Enter), each
+pointing at its set's BioAnimSetData, which has the bone names. list_anim_sets lists those as
+sets of their own (loose sets), keyed by the BioAnimSetData, beside the package's AnimSets.
+"""
 
 from __future__ import annotations
 
 import math
 import struct
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 from typing import Container, Dict, List, Optional, Tuple
 
 from .asset_resolver import AssetResolver
@@ -43,8 +50,12 @@ class SequenceInfo:
 @dataclass(slots=True)
 class AnimSetInfo:
     name: str
-    uindex: int  # the AnimSet's export index in its package
+    # The AnimSet's export index in its package; of a loose set (sequences cooked without their
+    # AnimSet), its BioAnimSetData's (an export, or an import of another package)
+    uindex: int
     sequences: List[SequenceInfo]
+    track_bones: List[str] = field(default_factory=list)  # the bones its tracks key, in track order
+    loose: bool = False
 
 
 @dataclass(slots=True)
@@ -330,8 +341,78 @@ def _sequence_exports(pkg: ME3Package, props: dict, resolver: Optional[AssetReso
             yield s_res
 
 
+def _bone_data(pkg: ME3Package, uid, resolver: Optional[AssetResolver]) -> Tuple[List[str], List[str]]:
+    """(TrackBoneNames, UseTranslationBoneNames) of a BioAnimSetData, or empty lists."""
+    if not isinstance(uid, int) or uid == 0:
+        return [], []
+    res = _resolve(pkg, uid, resolver)
+    if res is None or res[1] is None:
+        return [], []
+    props, _ = parse_export_properties(res[0], res[1])
+    return (
+        [str(n) for n in props.get("TrackBoneNames", [])],
+        [str(n) for n in props.get("UseTranslationBoneNames", [])],
+    )
+
+
+def _set_bones(pkg: ME3Package, props: dict, resolver: Optional[AssetResolver]) -> Tuple[List[str], List[str]]:
+    """An AnimSet's bone names: its own, else its BioAnimSetData's."""
+    track_bones = [str(n) for n in props.get("TrackBoneNames", [])]
+    use_trans = [str(n) for n in props.get("UseTranslationBoneNames", [])]
+    if not track_bones or not use_trans:
+        d_bones, d_trans = _bone_data(pkg, props.get("m_pBioAnimSetData", 0), resolver)
+        track_bones = track_bones or d_bones
+        use_trans = use_trans or d_trans
+    return track_bones, use_trans
+
+
+def loose_set_name(data_name: str, sequences: List[Tuple[str, str]]) -> str:
+    """A loose set's name: its BioAnimSetData's without the suffix (HMM_CB_PistolMelee_BioAnimSetData),
+    else what its sequences' names put before their SequenceName (RPR_BRT_CB_Brute_CB_BoostDown_Enter,
+    CB_BoostDown_Enter: RPR_BRT_CB_Brute). `sequences`: (export name, SequenceName)."""
+    if data_name.lower().endswith("_bioanimsetdata") and len(data_name) > 15:
+        return data_name[:-15]
+    prefixes = Counter(
+        e[: -len(q) - 1] for e, q in sequences if q and len(e) > len(q) + 1 and e.lower().endswith("_" + q.lower())
+    )
+    return prefixes.most_common(1)[0][0] if prefixes else data_name
+
+
+def _loose_sets(pkg: ME3Package) -> Dict[int, List[Tuple[ExportEntry, dict]]]:
+    """The package's AnimSequences no AnimSet of it lists, by their BioAnimSetData (kept with the
+    package: listing and importing both ask)."""
+    memo = pkg.memo.get("loose_anim_sets")
+    if memo is not None:
+        return memo  # type: ignore[return-value]
+    in_sets = set()
+    for exp in pkg.find_exports_by_class("AnimSet"):
+        props, _ = parse_export_properties(pkg, exp)
+        in_sets.update(u for u in props.get("Sequences", []) if isinstance(u, int))
+    groups: Dict[int, List[Tuple[ExportEntry, dict]]] = {}
+    for exp in pkg.find_exports_by_class("AnimSequence"):
+        if exp.uindex in in_sets or exp.object_flags & 0x0000001000000000:  # a set's, or a class default
+            continue
+        outer = pkg.get_export(exp.outer_index) if exp.outer_index > 0 else None
+        if outer is not None and outer.class_name == "AnimSet":
+            continue
+        props, _ = parse_export_properties(pkg, exp)
+        uid = props.get("m_pBioAnimSetData", 0)
+        if isinstance(uid, int) and uid != 0:
+            groups.setdefault(uid, []).append((exp, props))
+    pkg.memo["loose_anim_sets"] = groups
+    return groups
+
+
+def _loose_name(pkg: ME3Package, uid: int, members: List[Tuple[ExportEntry, dict]]) -> str:
+    return loose_set_name(
+        pkg.resolve_object_name(uid),
+        [(e.object_name, str(p.get("SequenceName", ""))) for e, p in members],
+    )
+
+
 def list_anim_sets(pkg: ME3Package, resolver: Optional[AssetResolver] = None) -> List[AnimSetInfo]:
-    """List the package's AnimSets and their sequence headers, without decoding any keys."""
+    """List the package's AnimSets, then its loose sets, with their sequence headers and bone
+    names, without decoding any keys."""
     out: List[AnimSetInfo] = []
     for exp in pkg.find_exports_by_class("AnimSet"):
         props, _ = parse_export_properties(pkg, exp)
@@ -339,8 +420,48 @@ def list_anim_sets(pkg: ME3Package, resolver: Optional[AssetResolver] = None) ->
         for s_pkg, s_exp in _sequence_exports(pkg, props, resolver):
             s_props, _ = parse_export_properties(s_pkg, s_exp)
             seqs.append(_sequence_header(s_props, s_exp))
-        out.append(AnimSetInfo(name=exp.object_name, uindex=exp.uindex, sequences=seqs))
+        bones, _ = _set_bones(pkg, props, resolver)
+        out.append(AnimSetInfo(name=exp.object_name, uindex=exp.uindex, sequences=seqs, track_bones=bones))
+    loose = []
+    for uid, members in _loose_sets(pkg).items():
+        bones, _ = _bone_data(pkg, uid, resolver)
+        seqs = [_sequence_header(p, e) for e, p in members]
+        loose.append(AnimSetInfo(_loose_name(pkg, uid, members), uid, seqs, bones, loose=True))
+    out.extend(sorted(loose, key=lambda a: a.name.lower()))
     return out
+
+
+def anim_set_keys(pkg: ME3Package) -> List[int]:
+    """Every set of the package, as load_anim_set takes them: its AnimSets, then its loose sets."""
+    return [e.uindex for e in pkg.find_exports_by_class("AnimSet")] + list(_loose_sets(pkg))
+
+
+def load_anim_set(
+    pkg: ME3Package,
+    uindex: int,
+    resolver: Optional[AssetResolver] = None,
+    only: Optional[Container[str]] = None,
+) -> AnimSetData:
+    """parse_anim_set of an AnimSet export, or the same of a loose set (`uindex` its BioAnimSetData)."""
+    exp = pkg.get_export(uindex) if uindex > 0 else None
+    if exp is not None and exp.class_name == "AnimSet":
+        return parse_anim_set(pkg, exp, resolver=resolver, only=only)
+    members = _loose_sets(pkg).get(uindex)
+    if members is None:
+        raise LookupError(f"{pkg.name}: no AnimSet or loose set {pkg.get_full_object_path(uindex)}")
+    track_bones, use_trans = _bone_data(pkg, uindex, resolver)
+    sequences: List[AnimSequenceData] = []
+    for s_exp, s_props in members:
+        if only is not None and str(s_props.get("SequenceName", s_exp.object_name)) not in only:
+            continue
+        _, r = parse_export_properties(pkg, s_exp)
+        sequences.append(_decode_sequence(pkg, s_exp, s_props, r, track_bones))
+    return AnimSetData(
+        name=_loose_name(pkg, uindex, members),
+        track_bone_names=track_bones,
+        use_translation_bones=use_trans,
+        sequences=sequences,
+    )
 
 
 def parse_anim_set(
@@ -354,19 +475,7 @@ def parse_anim_set(
     With `only`, sequences whose SequenceName is not in it are skipped before their keys are decoded.
     """
     props, _ = parse_export_properties(pkg, exp)
-
-    track_bones = [str(n) for n in props.get("TrackBoneNames", [])]
-    use_trans = [str(n) for n in props.get("UseTranslationBoneNames", [])]
-
-    bio_data_uid = props.get("m_pBioAnimSetData", 0)
-    if isinstance(bio_data_uid, int) and bio_data_uid != 0:
-        res = _resolve(pkg, bio_data_uid, resolver)
-        if res is not None and res[1] is not None:
-            bprops, _ = parse_export_properties(res[0], res[1])
-            if not track_bones:
-                track_bones = [str(n) for n in bprops.get("TrackBoneNames", [])]
-            if not use_trans:
-                use_trans = [str(n) for n in bprops.get("UseTranslationBoneNames", [])]
+    track_bones, use_trans = _set_bones(pkg, props, resolver)
 
     sequences: List[AnimSequenceData] = []
     for s_pkg, s_exp in _sequence_exports(pkg, props, resolver):

@@ -30,7 +30,7 @@ from ..blender_import.gesture_builder import build_cutscene_gestures
 from ..blender_import.level_builder import LevelImportOptions, exclude_from_view_layer, import_level_package
 from ..blender_import.material_builder import MaterialBuilder
 from ..blender_import.mesh_builder import EmptyMeshError, MeshBuilder
-from ..me3_io.animation import list_anim_sets, parse_anim_set
+from ..me3_io.animation import anim_set_keys, list_anim_sets, load_anim_set
 from ..me3_io.conversation import find_conversation, list_start_conversations, parse_conversation
 from ..me3_io.asset_resolver import AssetResolver
 from ..me3_io import oodle
@@ -189,6 +189,7 @@ def resolver_for_file(context: Optional[bpy.types.Context], filepath: str) -> As
 def clear_resolver_cache() -> None:
     """Drop cached resolvers and the packages they hold (called on unregister)."""
     _RESOLVER_CACHE.clear()
+    _SEQ_LISTS.clear()
 
 
 BAKED_LIGHTING_DESC = (
@@ -747,6 +748,8 @@ def _import_package_skeletal(pkg, col, sk_exps, resolver, mesh_builder, wm, prog
                 target_armature=target_arm,
             )
             built_armatures[exp.uindex] = arm_obj
+            if "me3_package" not in arm_obj:  # its animations are cooked into the package
+                arm_obj["me3_package"] = pkg.name
             count += 1
         except EmptyMeshError:
             continue
@@ -800,7 +803,9 @@ def _import_sequences(
     fit_scene_range: bool = True,
     push_to_nla: bool = False,
 ):
-    """Build an Action per sequence. `selection` maps AnimSet export index -> sequence names to import.
+    """Build an Action per sequence. `selection` maps a set (an AnimSet's export index, a loose
+    set's BioAnimSetData's: me3_io.animation.load_anim_set) -> sequence names to import; without
+    it, every set's sequences (name_filter, limit).
 
     Returns (number imported, IssueLog).
     """
@@ -808,18 +813,18 @@ def _import_sequences(
     imported = 0
     last_action = None
     with resolver.collect_issues() as issues:
-        for exp in pkg.find_exports_by_class("AnimSet"):
+        for uid in (list(selection) if selection is not None else anim_set_keys(pkg)):
             if limit > 0 and imported >= limit:
                 break
             only = None
             if selection is not None:
-                only = selection.get(exp.uindex)
+                only = selection.get(uid)
                 if not only:
                     continue
             try:
-                aset = parse_anim_set(pkg, exp, resolver=resolver, only=only)
+                aset = load_anim_set(pkg, uid, resolver=resolver, only=only)
             except Exception as ex:
-                note_issue(resolver, "AnimSet", f"{pkg.name}.{exp.object_name}", ex)
+                note_issue(resolver, "AnimSet", f"{pkg.name}.{pkg.resolve_object_name(uid)}", ex)
                 continue
             for seq in aset.sequences:
                 sname = seq.sequence_name or seq.name
@@ -836,7 +841,7 @@ def _import_sequences(
                     if push_to_nla:
                         push_action_to_nla(arm_obj, last_action)
                 except Exception as ex:
-                    note_issue(resolver, "animation", f"{exp.object_name}.{sname}", ex)
+                    note_issue(resolver, "animation", f"{aset.name}.{sname}", ex)
                     continue
                 imported += 1
                 if limit > 0 and imported >= limit:
@@ -1659,32 +1664,57 @@ class ME3_OT_list_anim_sequences(bpy.types.Operator):
         return _run_guarded(self, "Listing sequences", lambda: self._list(context))
 
     def _list(self, context) -> set:
-        props = context.scene.me3_props
-        src = bpy.path.abspath(props.anim_package.strip())
-        if not src:
-            self.report({"ERROR"}, "Choose an animation package (.pcc path or package name) first.")
-            return {"CANCELLED"}
-        resolver, pkg = _open_package(context, src)
-        if pkg is None:
-            self.report({"ERROR"}, f"Package not found: {src}")
-            return {"CANCELLED"}
+        level, msg = list_anim_sequences_into(context, context.scene.me3_props.anim_package, fresh=True)
+        self.report({level}, msg)
+        return {"FINISHED"} if level == "INFO" else {"CANCELLED"}
+
+
+# Sequence lists by (resolver, package, sets): switching between characters lists them again at once
+_SEQ_LISTS: dict = {}
+_MAX_SEQ_LISTS = 32
+
+
+def list_anim_sequences_into(context, src: str, only_sets: Optional[set] = None, fresh: bool = False) -> tuple:
+    """Fill the scene's sequence list with every set of `src` (a .pcc path or a package name):
+    its AnimSets and loose sets, or those of `only_sets` (AnimSetInfo.uindex); from the list kept
+    of it, unless `fresh`. Returns (level, message): level is 'INFO' or 'ERROR'."""
+    props = context.scene.me3_props
+    src = bpy.path.abspath(src.strip())
+    if not src:
+        return "ERROR", "Choose an animation package (.pcc path or package name) first."
+    resolver, pkg = _open_package(context, src)
+    if pkg is None:
+        return "ERROR", f"Package not found: {src}"
+    key = (id(resolver), pkg.name.lower(), frozenset(only_sets) if only_sets is not None else None)
+    listed = None if fresh else _SEQ_LISTS.get(key)
+    if listed is None:
         sets = list_anim_sets(pkg, resolver=resolver)
-        props.anim_items.clear()
-        for aset in sets:
-            for seq in aset.sequences:
-                it = props.anim_items.add()
-                it.name = f"{aset.name}.{seq.sequence_name}"
-                it.anim_set = aset.name
-                it.anim_set_uindex = aset.uindex
-                it.sequence = seq.sequence_name
-                it.num_frames = seq.num_frames
-                it.length = seq.length
-                it.rate_scale = seq.rate_scale
-        props.anim_package_loaded = src
-        props.active_anim_index = 0
-        n = len(props.anim_items)
-        self.report({"INFO"}, f"{pkg.name}: {len(sets)} AnimSets, {n} sequences")
-        return {"FINISHED"}
+        if only_sets is not None:
+            sets = [a for a in sets if a.uindex in only_sets]
+        rows = [
+            (aset.name, aset.uindex, seq.sequence_name, seq.num_frames, seq.length, seq.rate_scale)
+            for aset in sets
+            for seq in aset.sequences
+        ]
+        listed = (len(sets), rows)
+        _SEQ_LISTS[key] = listed
+        while len(_SEQ_LISTS) > _MAX_SEQ_LISTS:
+            _SEQ_LISTS.pop(next(iter(_SEQ_LISTS)))
+    n_sets, rows = listed
+    props.anim_items.clear()
+    for set_name, uindex, sequence, num_frames, length, rate_scale in rows:
+        it = props.anim_items.add()
+        it.name = f"{set_name}.{sequence}"
+        it.anim_set = set_name
+        it.anim_set_uindex = uindex
+        it.sequence = sequence
+        it.num_frames = num_frames
+        it.length = length
+        it.rate_scale = rate_scale
+    props.anim_package_loaded = src
+    props.anim_package_name = pkg.name
+    props.active_anim_index = 0
+    return "INFO", f"{pkg.name}: {n_sets} animation sets, {len(rows)} sequences"
 
 
 def list_cutscenes_into(context, src: str) -> tuple:

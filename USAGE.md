@@ -177,7 +177,9 @@ The categories come from BioWare's naming of the packages a mesh was made in: `B
 
 A **whole character** (the person icon) imports every model in its package, as **File → Import → Mass Effect Models** does: the body, head, hair and headgear bound to the body's armature, and the powers' effect meshes in an excluded `<package>_EffectMeshes` collection. A **part** imports that one mesh.
 
-**Animations** can't be imported on their own, because they play on an armature. Pick an AnimSet and click **Show Sequences**: the **Animations** panel below lists its sequences, ready to import onto the selected armature.
+**Animations** can't be imported on their own, because they play on an armature. Pick an animation set and click **Show Sequences**: the **Animations** panel below lists its sequences, ready to import onto the selected armature. The sets include the third game's loose sets: most of its character animation is cooked without an AnimSet, as `<set>_<sequence>` AnimSequences sharing a `BioAnimSetData`, and each such set is listed under its own name (`RPR_BRT_CB_Brute`, `HMM_CB_PistolDraw`).
+
+**Importing a character lists its animations.** After a character import, its armature is selected and the **Animations** panel lists the animation sets made for its skeleton: first those cooked into the character's own package (a star marks them), with their sequences ready to tick, then every other set in the install whose bones it has, the character's own race first. You don't need to know which package holds them. See [Animations panel](#cutscenes-conversations-and-animations-in-the-sidebar).
 
 ### Asset import options
 
@@ -195,9 +197,9 @@ Under **Import Options**, below the list. These are separate from the level opti
 
 ### The asset index
 
-Sorting the models means reading the name and export tables of every package, about 6,500 for the Legendary Edition's Mass Effect 3. **Scan Game Installation** starts this in the background the first time. A progress bar under the scan button shows it, and the level list can be used meanwhile. It takes 10 to 30 seconds, depending on the game and the disk. The **Cutscenes** and **Conversations** panels also use the index, to know which of a map's packages hold cutscenes and start conversations.
+Sorting the models means reading the name and export tables of every package, about 6,500 for the Legendary Edition's Mass Effect 3. **Scan Game Installation** starts this in the background the first time. A progress bar under the scan button shows it, and the level list can be used meanwhile. It takes 20 to 60 seconds, depending on the game and the disk: after the tables, it reads the bone names of each animation set (a few hundred packages read whole). The **Cutscenes** and **Conversations** panels also use the index, to know which of a map's packages hold cutscenes and start conversations; the **Animations** panel, to know which animation sets fit an armature.
 
-**Legendary Edition: no wait.** The add-on comes with the index of each of the Legendary Edition's three games (`asset_indexes/`, about 300 KB). The first scan uses it when the install's packages are the ones it was built from: the same names and sizes, whatever the folder. That holds for an unmodded Steam or EA App install, in any language. A modded install (a `DLC_MOD_*` folder, replaced packages) doesn't match, so its index is read as above. The report says where the index came from: *shipped with the add-on*, *from the cache*, or the time the read took.
+**Legendary Edition: no wait.** The add-on comes with the index of each of the Legendary Edition's three games (`asset_indexes/`, about 320 KB). The first scan uses it when the install's packages are the ones it was built from: the same names and sizes, whatever the folder. That holds for an unmodded Steam or EA App install, in any language. A modded install (a `DLC_MOD_*` folder, replaced packages) doesn't match, so its index is read as above. The report says where the index came from: *shipped with the add-on*, *from the cache*, or the time the read took.
 
 The index is then saved in the extension's user folder (`extensions/.user/user_default/io_scene_me3/asset_index`), one file per game install, and later scans load it in a fraction of a second. It is read again by itself when the install's packages change (a DLC added, a mod installed). To read it again anyway, click the refresh button next to the asset count. The cross button cancels a running read.
 
@@ -208,6 +210,8 @@ The add-on remembers the installs you scanned (`scans.json` in the same folder).
 Carrying a scan over only loads what is stored: the index from the cache (or the shipped one). If the install changed since, or the read never finished, the scene stays empty until you click **Scan Game Installation**. A game you never scanned in that folder isn't carried over.
 
 ## File → Import menu
+
+The same three imports are at the bottom of the sidebar too, in the closed **Import From Files** panel: you need them only for a `.pcc` outside the scanned install, such as a mod's.
 
 | Menu entry | Operator | What it imports |
 | --- | --- | --- |
@@ -353,15 +357,21 @@ The dialog's title names the line or the conversation, and its options are the c
 
 **Animations**
 
-1. Pick an AnimSet under **Browse: Animations** and click **Show Sequences**, or set **Package** (for example `BioH_Liara_00`) and click **List Sequences**. Every sequence in the package's AnimSets is listed with its frame count, its in-game speed (when `RateScale` ≠ 1) and its AnimSet.
-2. **All**, **None** and **Invert** act only on the sequences shown.
-3. Select the target armature (or a mesh bound to it), then click **Import N Sequence(s)**. The options are the same as in [Animations](#animations).
+1. **Character.** Select a character's armature, or a mesh bound to it: the panel follows the selection, so with several characters in the scene it always lists the selected one's. A character imported from the sidebar is selected at once. Selecting something else (a camera, a prop, nothing) keeps the last list. The first selection of a character reads its package (a fraction of a second for a level's character), and later ones are instant. **Find Animations** (the magnifier) lists it again, for instance after the asset index changed. The list shows the animation sets made for its skeleton, with their sequence count and group:
+   - first, those cooked into its own package (starred): the character's package, or the level it stands in;
+   - then the scanned install's other sets whose bones it has (the [asset index](#the-asset-index)), with the sets of its own race code first (`HMF_*` for a human female).
+
+   A set fits when at least half of its tracks are the armature's bones, and it keys at least 8 of them, or half the rig. A door's single `Root` track doesn't count as a character animation. The third game's humanoids (humans, asari, turians, krogan) share one skeleton, so hundreds of sets fit them; type in the filter to narrow the list.
+2. **Sequences.** Click a set: its sequences are listed from its package, filtered to that set (clear the filter to see the package's other sets). For a character's own package, the sequences of all its fitting sets are listed at once. **All**, **None** and **Invert** act only on the sequences shown.
+3. Click **Import N Sequence(s) onto *armature***. The options are the same as in [Animations](#animations).
+
+Under **Another Package or File**, set **Package** (a package name, such as `BioH_Liara_00`, or a `.pcc` path) and click **List Sequences** to list every set of any package. **Browse: Animations** → **Show Sequences** does the same for one set.
 
 ## Typical character workflow
 
 1. Scan, pick **Browse: Characters**, choose the *Squad & Henchmen* group and import `BioH_Liara_00` (or use **File → Import → Mass Effect Models** on `BIOGame\CookedPCConsole\BioH_Liara_00.pcc`).
-2. Select the resulting `*_Armature`.
-3. Pick **Browse: Animations**, choose an AnimSet of the character's race (*Human Female* for Shepard; Liara uses the same skeleton) and click **Show Sequences**, then import from the **Animations** panel. Or use **File → Import → Mass Effect Animations** on a package with compatible AnimSets.
+2. The resulting `*_Armature` is selected, and the **Animations** panel lists the sets made for it: Liara's own package's first, ready to tick, then every other set her skeleton fits (*Human Female* first).
+3. Tick sequences and click **Import N Sequence(s)**. For another set, click it in the list. Or use **File → Import → Mass Effect Animations** (also under **Import From Files**, at the bottom of the sidebar) on a package with compatible sets.
 
 ## Conventions
 
