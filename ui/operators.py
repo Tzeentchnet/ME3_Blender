@@ -1211,7 +1211,9 @@ class IMPORT_SCENE_OT_me3_conversation(bpy.types.Operator, ImportHelper, _Cinema
         name="Actors on Marks",
         description=(
             "Stand the actors the conversation puts on the stage's marks (Node1 ...) on their mark, the player "
-            "among them, when the line doesn't move them itself"
+            "among them, when the line doesn't move them itself. In the first game, build the actors the line's "
+            "gesture tracks name: the player on Node1, squad mates behind it, the owner and other characters "
+            "where the level puts them"
         ),
         default=True,
     )
@@ -1317,14 +1319,22 @@ def _conversation_line_message(st) -> str:
         print(f"    stage cameras the stage doesn't have (the previous camera stays live): {', '.join(st.cameras.missing_stage_cameras)}")
     p = st.performers
     if p is not None:
-        on_marks = p.characters + p.stand_ins + p.props
+        built = p.characters + p.stand_ins + p.props
+        on_marks = [n for n in built if st.performer_marks.get(n, n)]
+        placed = [n for n in built if n not in on_marks]
         if on_marks:
             msg += f", {len(on_marks)} on the stage's marks"
-            print(f"    on the stage's marks: {', '.join(on_marks)}")
+            shown = [n if st.performer_marks.get(n, n) == n else f"{n} ({st.performer_marks[n]})" for n in on_marks]
+            print(f"    on the stage's marks: {', '.join(shown)}")
+        if placed:
+            msg += f", {len(placed)} where the level puts them"
+            print(f"    performers where the level puts them: {', '.join(placed)}")
         if p.squad:
             print(f"    squad mates on the stage's marks (their henchman package's model; in the first game, their appearance): {', '.join(p.squad)}")
         if p.runtime or p.missing:
             print(f"    performers given at runtime or not found: {', '.join(p.runtime + p.missing)}")
+    if st.squad_left_out:
+        print(f"    squad mates the line names past the party's two (left out): {', '.join(st.squad_left_out)}")
     return msg + _gesture_message(st.posed, st.poses_missing, st.gestures)
 
 

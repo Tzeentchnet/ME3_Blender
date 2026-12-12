@@ -193,6 +193,8 @@ def test_start_conversation(level_pkg, loc_pkg):
     (start,) = list_start_conversations(pkg)
     assert start.name == "Main_Sequence.SFXSeqAct_StartConversation" and start.conv_path == "test_d.test_dlg"
     assert start.conv_name == "test_dlg"
+    # The third game's start action: its lines' actors are bound here, not named by tag
+    assert start.class_name == "SFXSeqAct_StartConversation" and not start.first_game
     # Empty links are left out
     assert sorted(start.performers) == ["node1", "node2", "node4", "owner"]
     assert start.performers["node1"].player and start.performers["owner"].tags == ["hench_liara"]
@@ -212,3 +214,35 @@ def test_start_conversation(level_pkg, loc_pkg):
 
     hit = find_conversation(Resolver(), pkg, start)
     assert hit is not None and hit[0] is loc and hit[1].uindex == ids["conv"]
+
+
+def test_first_game_gesture_actor_tags():
+    """The first game's lines have one Conversation group whose gesture tracks name their actors
+    in sActorTag (a string): read into actor_tag, apart from find_actor, which other cutscenes'
+    tracks use for the actor; a track without one (the player's) reads as empty."""
+    b = PccBuilder()
+    cls = {n: b.add_import("Engine", "Class", n) for n in ("SeqAct_Interp", "InterpData", "InterpGroup", "BioEvtSysTrackGesture")}
+
+    def export(c, name, props, outer=0, number=0):
+        return b.add_export(cls[c], name, data=NET + props, outer=outer, number=number)
+
+    ACT, DATA, GROUP, T_OWNER, T_PLAYER, T_HENCH = range(1, 7)
+    assert export("SeqAct_Interp", "SeqAct_Interp", Props(b).array("VariableLinks", 1, _var_link(b, "Data", DATA)).end()) == ACT
+    assert export("InterpData", "InterpData", Props(b).array("InterpGroups", 1, _ints(GROUP)).float("InterpLength", 3.0).end()) == DATA
+    assert export("InterpGroup", "InterpGroup", Props(b).array("InterpTracks", 3, _ints(T_OWNER, T_PLAYER, T_HENCH))
+                  .name("GroupName", "Conversation").end(), outer=DATA) == GROUP
+
+    def gesture(tag, number):
+        p = Props(b).name("nmStartingPoseSet", "HMM_DL_StandingDefault").name("nmStartingPoseAnim", "DL_Idle")
+        if tag:
+            p.str("sActorTag", tag)
+        return export("BioEvtSysTrackGesture", "BioEvtSysTrackGesture", p.end(), outer=GROUP, number=number)
+
+    assert gesture("Owner", 0) == T_OWNER
+    assert gesture("", 2) == T_PLAYER
+    assert gesture("hench_humanmale", 3) == T_HENCH
+    pkg = ME3Package("BIOA_Test_LOC_INT.pcc", raw_bytes=b.build())
+    cs = parse_cutscene(pkg, DATA)
+    (group,) = cs.groups
+    assert [t.actor_tag for t in group.tracks] == ["Owner", "", "hench_humanmale"]
+    assert all(t.find_actor == "" and t.pose_anim == "DL_Idle" for t in group.tracks)

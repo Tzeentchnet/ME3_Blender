@@ -250,10 +250,17 @@ class StartConversation:
     stage: GroupBinding = field(default_factory=GroupBinding)
     # owner, node1 .. node11, puppet1 ..., extras (lower-cased link names) -> what they bind
     performers: Dict[str, GroupBinding] = field(default_factory=dict)
+    class_name: str = ""
 
     @property
     def conv_name(self) -> str:
         return self.conv_path.rsplit(".", 1)[-1]
+
+    @property
+    def first_game(self) -> bool:
+        """The first game's start action (BioSeqAct_StartConversation): it binds only the Owner
+        and the stage, and its lines' gesture tracks name their actors (sActorTag)."""
+        return self.class_name == "BioSeqAct_StartConversation"
 
 
 def _sequence_path(pkg: ME3Package, exp: ExportEntry) -> str:
@@ -276,7 +283,7 @@ def list_start_conversations(pkg: ME3Package) -> List[StartConversation]:
                 continue
             if set_sources is None:
                 set_sources = _set_object_sources(pkg)
-            sc = StartConversation(act.uindex, _sequence_path(pkg, act), conv, pkg.get_full_object_path(conv))
+            sc = StartConversation(act.uindex, _sequence_path(pkg, act), conv, pkg.get_full_object_path(conv), class_name=cls)
             for vl in props.get("VariableLinks") or []:
                 if not isinstance(vl, PropertyCollection):
                     continue

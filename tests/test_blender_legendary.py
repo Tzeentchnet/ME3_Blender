@@ -635,6 +635,43 @@ def check_cutscene_gestures() -> None:
     print(f"[PASS] ME3 cutscene Drinking.InterpData_1: {len(arms)} characters in their starting poses with {total} gestures")
 
 
+def check_me1_conversation_characters() -> None:
+    """The first game's conversation lines have no actor groups: their gesture tracks name the
+    characters (sActorTag), which stand on the stage's marks. In Udina's line on the Presidium:
+    the player on Node1, Udina (the owner, whom the level places for another stage) on Node2,
+    Anderson (first in the speaker list) on Node3, where the cam3_* shot looks, and Ashley and
+    Kaidan, built from their appearance, on Pup1_1 and Pup1_2 behind the player."""
+    import math
+
+    import mathutils
+
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    props = bpy.context.scene.me3_props
+    props.me3_root = LE_ROOT
+    props.game = "ME1"
+    assert bpy.ops.me3.scan_install() == {"FINISHED"}
+    scene = bpy.context.scene
+    assert bpy.ops.import_scene.me3_conversation(
+        filepath=_cooked("ME1", "BIOA_STA30_02A_DSG"), conversation="sta20_human_ambassador_enter_dlg", line="E2",
+        import_materials=False,
+    ) == {"FINISHED"}
+    arms = {o["me3_group"]: o for o in bpy.data.objects if o.type == "ARMATURE" and "me3_group" in o}
+    marks = {k: a.get("me3_stage_mark") for k, a in arms.items()}
+    assert marks == {"Player": "Node1", "Owner": "Node2", "sta20_captain": "Node3", "hench_humanfemale": "Pup1_1",
+                     "hench_humanmale": "Pup1_2"}, marks
+    assert arms["hench_humanmale"].get("me3_squad_member") == "BIOG_HumanMale_Hench_C"
+    assert arms["sta20_captain"].get("me3_gestures") and all(a.get("me3_starting_pose") for a in arms.values()), \
+        {k: (a.get("me3_starting_pose"), a.get("me3_gestures")) for k, a in arms.items()}
+    cam = next(o for o in bpy.data.objects if o.get("me3_stage_camera", "").lower() == "cam3_1_1")
+    scene.frame_set(scene.frame_start + 1)
+    head = arms["sta20_captain"].matrix_world.translation + mathutils.Vector((0.0, 0.0, 1.6))
+    axis = cam.matrix_world.to_3x3() @ mathutils.Vector((0.0, 0.0, -1.0))
+    aim = math.degrees(axis.angle(head - cam.matrix_world.translation))
+    assert aim < 4.0, aim
+    print(f"[PASS] ME1 conversation line sta20_human_ambassador_enter_dlg.E2: {len(arms)} characters on the stage's "
+          f"marks ({', '.join(f'{k} {v}' for k, v in marks.items())}), cam3_1_1 {aim:.1f} deg off Anderson's head")
+
+
 def check_me1_squad_mates() -> None:
     """The first game's squad mates, which no level places, are built from their pawn types'
     appearances: on the Citadel arrival, Ashley, Kaidan and Joker (tags with a place after the
@@ -676,6 +713,7 @@ def run_blender_tests() -> None:
     check_conversations()
     check_cutscene_gestures()
     check_me1_squad_mates()
+    check_me1_conversation_characters()
     # The original game's kind of error for the 2007 / 2010 releases is clear, not a crash
     game_mod = _sub("me3_io.game")
     try:

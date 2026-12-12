@@ -356,6 +356,10 @@ class InterpTrack:
     find_actor: str = ""
     find_by_pin: bool = False
     binding: Optional["GroupBinding"] = None
+    # sActorTag: how the first game's gesture tracks name their actor (Owner, a squad mate's or a
+    # level actor's tag; in a conversation line, empty for the player). Kept apart from
+    # find_actor: only conversation lines read it (conversation_builder.bind_performers)
+    actor_tag: str = ""
 
     @property
     def is_anim_control(self) -> bool:
@@ -932,6 +936,7 @@ def parse_track(pkg: ME3Package, exp: ExportEntry) -> InterpTrack:
         tr.pose_offset = float(props.get("m_fStartPoseOffset", 0.0) or 0.0)
         tr.find_actor = name(props.get("m_nmFindActor"))
         tr.find_by_pin = str(props.get("m_eFindActorMode", "")).endswith("UseObjectPinForActor")
+        tr.actor_tag = name(props.get("sActorTag"))
     if "m_aGestures" in props:
         tr.gesture_keys = _gesture_keys(props)
     cond = props.get("ActiveCondition")
