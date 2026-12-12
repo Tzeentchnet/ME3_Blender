@@ -281,6 +281,84 @@ def parse_skeletal_mesh(pkg: ME3Package, exp: ExportEntry) -> SkeletalMeshData:
     )
 
 
+@dataclass(slots=True)
+class MeshPart:
+    """The triangles of a skinned mesh that one bone carries most (split_by_dominant_bone)."""
+
+    bone_index: int
+    vertices: np.ndarray         # int64 (V,) the mesh's vertices the part uses, ascending
+    indices: np.ndarray          # uint32 (3T,) the part's triangles, as positions in `vertices`
+    sections: List[MeshSection]  # the part's runs of triangles, in the mesh's order
+
+
+def split_by_dominant_bone(
+    indices: np.ndarray,
+    bone_indices: np.ndarray,
+    bone_weights: np.ndarray,
+    sections: List[MeshSection],
+) -> List[MeshPart]:
+    """Split a skinned mesh into one part per bone: each triangle goes to the bone with the
+    most weight summed over its three corners (a tie goes to the lower bone index). A rigid
+    piece weighted to one bone (a mech's arm, a gun's magazine) becomes its own part; skin
+    blended between bones is cut where the dominant bone changes.
+
+    Triangles keep their order, so each section becomes one run of the part's triangles. When
+    the sections cover every triangle, a part's material slots are renumbered to the slots it
+    uses, in order; otherwise the slots are kept as they are (an uncovered triangle uses slot 0).
+    Parts are ordered by bone index. A part's vertices keep their skin weights, so posing the
+    parts deforms them as it did the whole mesh.
+    """
+    n_tris = len(indices) // 3
+    if n_tris == 0 or len(bone_indices) == 0:
+        return []
+    tri = np.asarray(indices[: n_tris * 3], dtype=np.int64).reshape(n_tris, 3)
+    corner_bones = np.asarray(bone_indices, dtype=np.int64)[tri].reshape(n_tris, -1)
+    corner_weights = np.asarray(bone_weights, dtype=np.float64)[tri].reshape(n_tris, -1)
+    corner_weights = np.where(corner_bones >= 0, corner_weights, 0.0)
+    corner_bones = np.maximum(corner_bones, 0)
+    n_bones = int(corner_bones.max()) + 1
+    keys = np.arange(n_tris, dtype=np.int64)[:, None] * n_bones + corner_bones
+    uniq, inverse = np.unique(keys.ravel(), return_inverse=True)
+    sums = np.bincount(inverse, weights=corner_weights.ravel())
+    uniq_tri = uniq // n_bones
+    # Each triangle's heaviest bone: sort by triangle, then weight (heaviest first), then bone.
+    order = np.lexsort((uniq % n_bones, -sums, uniq_tri))
+    firsts = order[np.r_[True, uniq_tri[order][1:] != uniq_tri[order][:-1]]]
+    tri_bone = (uniq[firsts] % n_bones).astype(np.int64)
+
+    spans = []
+    covered = np.zeros(n_tris, dtype=bool)
+    for sec in sections:
+        start = min(n_tris, max(0, sec.first_index // 3))
+        end = min(n_tris, start + max(0, sec.num_triangles))
+        spans.append((sec, start, end))
+        covered[start:end] = True
+    compact = bool(covered.all())
+
+    parts: List[MeshPart] = []
+    for bone in np.unique(tri_bone).tolist():
+        mask = tri_bone == bone
+        before = np.concatenate(([0], np.cumsum(mask)))
+        part_tris = tri[mask]
+        verts = np.unique(part_tris)
+        part_sections: List[MeshSection] = []
+        for sec, start, end in spans:
+            count = int(before[end] - before[start])
+            if count:
+                part_sections.append(MeshSection(sec.material_uid, int(before[start]) * 3, count, sec.material_index))
+        if compact:
+            slots = {s: i for i, s in enumerate(sorted({s.material_index for s in part_sections}))}
+            for s in part_sections:
+                s.material_index = slots[s.material_index]
+        parts.append(MeshPart(
+            bone_index=int(bone),
+            vertices=verts,
+            indices=np.searchsorted(verts, part_tris).astype(np.uint32).ravel(),
+            sections=part_sections,
+        ))
+    return parts
+
+
 def resolve_skeletal_mesh_parents(
     pkg: ME3Package,
     resolver: Optional[AssetResolver] = None,

@@ -15,7 +15,12 @@ from ..me3_io.diagnostics import note_issue
 from ..me3_io.package import ExportEntry, ME3Package
 from ..me3_io.level import compose_ue3_matrix
 from ..me3_io.morph_face import MorphFace, ParameterOverrides, bone_offsets, parse_morph_face, skinned_offsets
-from ..me3_io.skeletal_mesh import SkeletalMeshData, parse_skeletal_mesh, parse_skeletal_mesh_sockets
+from ..me3_io.skeletal_mesh import (
+    SkeletalMeshData,
+    parse_skeletal_mesh,
+    parse_skeletal_mesh_sockets,
+    split_by_dominant_bone,
+)
 from ..me3_io.static_mesh import StaticMeshData, parse_static_mesh
 
 from .coords import (
@@ -30,6 +35,10 @@ from .lightmap_builder import LIGHTMAP_UV_PROP
 from .material_builder import MaterialBuilder
 from .reuse import DatablockIndex
 from .vertex_data import ensure_default_vertex_colors
+
+# On each object of a skeletal mesh split into parts: the bone the part follows, and the mesh.
+PART_BONE_PROP = "me3_part_bone"
+PART_OF_PROP = "me3_part_of"
 
 
 def _compute_bone_tail_and_roll(
@@ -362,6 +371,7 @@ class MeshBuilder:
         morph: Optional[MorphFace] = None,
         material_overrides: Optional[ParameterOverrides] = None,
         morph_materials: bool = True,
+        split_parts: bool = False,
     ) -> Tuple[bpy.types.Object, bpy.types.Object, SkeletalMeshData]:
         """Build Armature + skinned Mesh object for a USkeletalMesh export.
 
@@ -376,11 +386,16 @@ class MeshBuilder:
         alone (a morph head's hair). Either one builds the mesh on its own, never shared.
         `morph_materials=False` keeps the morph's parameters off (NPC heads whose component
         carries its own material instances, cooked from the same values).
+
+        `split_parts` builds one object per bone instead of one for the whole mesh: the
+        triangles each bone carries most (split_by_dominant_bone), named <mesh>_<bone>, all
+        parented to and deformed by the armature as the whole mesh would be. A mesh on one
+        bone stays whole. The first part is returned as the mesh object. Never shared.
         """
         key = pkg.canonical_object_key(exp.uindex)
         if morph is not None and material_overrides is None and morph_materials:
             material_overrides = morph.overrides
-        if morph is not None or material_overrides:
+        if morph is not None or material_overrides or split_parts:
             share_data = False
         if share_data and target_armature is None:
             cached = self._skeletal_cache.get(key)
@@ -467,21 +482,71 @@ class MeshBuilder:
                 [(b.name, b.parent_index, list(b.position), list(b.orientation)) for b in sk.bones]
             )
 
-        # 2. Create Mesh
-        mesh = bpy.data.meshes.new(name=base_name)
+        # 2. Create the mesh: whole, or one object per bone's part
+        group_names = [existing_ci.get(b.name.lower(), b.name) if existing_ci else b.name for b in sk.bones]
+        parts = split_by_dominant_bone(sk.indices, sk.bone_indices, sk.bone_weights, sk.sections) if split_parts else []
+        if len(parts) > 1:
+            part_objs = []
+            for part in parts:
+                bone_name = group_names[part.bone_index] if part.bone_index < len(group_names) else str(part.bone_index)
+                v = part.vertices
+                obj = self._skinned_object(
+                    f"{base_name}_{bone_name}", arm_obj, collection, pkg, material_overrides, morph, group_names,
+                    sk.positions[v], sk.normals[v], [uv[v] for uv in sk.uvs], part.indices, part.sections,
+                    sk.bone_indices[v], sk.bone_weights[v], only_used_groups=True,
+                )
+                obj[PART_BONE_PROP] = bone_name
+                obj[PART_OF_PROP] = base_name
+                part_objs.append(obj)
+            mesh_obj = part_objs[0]
+            mesh = mesh_obj.data
+        else:
+            mesh_obj = self._skinned_object(
+                base_name, arm_obj, collection, pkg, material_overrides, morph, group_names,
+                sk.positions, sk.normals, sk.uvs, sk.indices, sk.sections, sk.bone_indices, sk.bone_weights,
+            )
+            mesh = mesh_obj.data
+
+        if share_data and target_armature is None:
+            props = {k: arm_obj[k] for k in ("me3_bone_names", "me3_ref_bones_json") if k in arm_obj}
+            if key not in self._skeletal_cache:
+                self._skeletal_cache[key] = (arm_data, mesh, sk, props)
+                self._cached_armatures.add(arm_data.as_pointer())
+        return arm_obj, mesh_obj, sk
+
+    def _skinned_object(
+        self,
+        name: str,
+        arm_obj: bpy.types.Object,
+        collection: bpy.types.Collection,
+        pkg: ME3Package,
+        material_overrides: Optional[ParameterOverrides],
+        morph: Optional[MorphFace],
+        group_names: List[str],
+        positions: np.ndarray,
+        normals: np.ndarray,
+        uvs: List[np.ndarray],
+        indices: np.ndarray,
+        sections: list,
+        bone_indices: np.ndarray,
+        bone_weights: np.ndarray,
+        only_used_groups: bool = False,
+    ) -> bpy.types.Object:
+        """A mesh object parented to and deformed by `arm_obj`, with a vertex group per bone
+        (`only_used_groups`: per bone that weights its vertices)."""
+        mesh = bpy.data.meshes.new(name=name)
         self._populate_mesh_geometry(
             mesh=mesh,
-            positions=sk.positions,
-            normals=sk.normals,
-            uvs=sk.uvs,
+            positions=positions,
+            normals=normals,
+            uvs=uvs,
             colors=None,
-            indices=sk.indices,
-            sections=sk.sections,
+            indices=indices,
+            sections=sections,
             pkg=pkg,
             material_overrides=material_overrides,
         )
-
-        mesh_obj = bpy.data.objects.new(name=base_name, object_data=mesh)
+        mesh_obj = bpy.data.objects.new(name=name, object_data=mesh)
         if morph is not None:
             mesh_obj["me3_morph_face"] = morph.source
         collection.objects.link(mesh_obj)
@@ -491,18 +556,13 @@ class MeshBuilder:
         mod.object = arm_obj
 
         # Vertex groups & skinning weights
-        if existing_ci is not None:
-            vgroups = [mesh_obj.vertex_groups.new(name=existing_ci.get(b.name.lower(), b.name)) for b in sk.bones]
+        if only_used_groups:
+            used = set(np.unique(bone_indices[bone_weights > 0]).tolist())
+            vgroups = [mesh_obj.vertex_groups.new(name=n) if i in used else None for i, n in enumerate(group_names)]
         else:
-            vgroups = [mesh_obj.vertex_groups.new(name=b.name) for b in sk.bones]
-        _assign_vertex_weights(vgroups, sk.bone_indices, sk.bone_weights)
-
-        if share_data and target_armature is None:
-            props = {k: arm_obj[k] for k in ("me3_bone_names", "me3_ref_bones_json") if k in arm_obj}
-            if key not in self._skeletal_cache:
-                self._skeletal_cache[key] = (arm_data, mesh, sk, props)
-                self._cached_armatures.add(arm_data.as_pointer())
-        return arm_obj, mesh_obj, sk
+            vgroups = [mesh_obj.vertex_groups.new(name=n) for n in group_names]
+        _assign_vertex_weights(vgroups, bone_indices, bone_weights)
+        return mesh_obj
 
     def add_sockets(
         self,

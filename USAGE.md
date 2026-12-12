@@ -190,6 +190,7 @@ Under **Import Options**, below the list. These are separate from the level opti
 | Materials & Textures | On | Build node materials and pack textures |
 | Max Tex Size | 2048 | Largest mip imported: 512 to 4096 px. Higher than the levels' default, since a single asset is usually seen up close |
 | Sockets | On | Shown for characters, weapons and vehicles. Adds each skeletal mesh's sockets (where the game attaches weapons, props and effects) as empties on their bones |
+| Split into Parts | Off | Shown with Sockets. Each skeletal mesh comes in as one object per bone, so its parts can be selected on their own: see [Splitting a model into parts](#splitting-a-model-into-parts) |
 | With What It Is Worn With | On | Character parts: also import the parts the game puts together with it (a body's head and hair, a head's body), bound to the body's armature |
 | Bind Parts to the Body | On | Whole characters: bind the head, hair and headgear to the body's armature |
 | Hide Effect Meshes | On | Whole characters: put the powers' effect meshes in an excluded collection |
@@ -232,11 +233,25 @@ Each entry reads the picked file with the game install it lies in (base game, DL
 | Link Character Parts to Body Armature | On | Binds head, hair and headgear to the body rig via `ParentAnimComponent` |
 | Sockets | On | Adds each SkeletalMesh socket (the points the game attaches weapons, props and effects to) as an empty parented to its bone |
 | Hide Effect Meshes | On | See below |
+| Split into Parts | Off | Each SkeletalMesh as one object per bone: see below |
 | Materials & Textures | On | Build node materials and pack textures |
 | Max Texture Size | 2048 | Largest mip imported |
 | Name Filter | | Case-insensitive substring |
 
 Character packages (`BioH_*`) also hold VFX meshes for powers (shockwaves, biotic spheres and similar) that would sit at the world origin on top of the character. With **Hide Effect Meshes** on, a package's StaticMeshes go into a `<package>_EffectMeshes` collection, excluded from the view layer whenever the package also contains SkeletalMeshes. Tick the collection's checkbox in the Outliner to show them.
+
+#### Splitting a model into parts
+
+A skeletal mesh is one object, skinned to its armature through a vertex group per bone. With **Split into Parts** (here and in the sidebar's asset options), it comes in as one object per bone instead, named `<mesh>_<bone>` (`WPN_ASLa_MDL_Butt`, `CRB_ATA_NKDa_MDL_LeftArm`) and parented to the armature. Click one in the Outliner or the viewport to select, hide, move or export that piece alone.
+
+Each face goes to the bone whose vertex group weights its three corners most. The parts keep their skin weights, materials, UVs and normals, so they pose and animate exactly as the whole mesh did. Each part has only the vertex groups of the bones that move it. Vertices on a cut are doubled, one copy per part. A mesh on a single bone stays whole. Static meshes have no vertex groups, so they stay whole too.
+
+How useful the parts are depends on the model:
+
+- **Weapons, mechs, vehicles, machinery** are built from rigid pieces, each on one bone: the split gives the pieces (the Avenger's butt, handle and receiver; the Atlas's arms, legs, canopy and cannon).
+- **Characters' skin** blends between bones, so a body splits along jagged lines into many small parts, one per finger, twist and face bone (a human female body: about 50).
+
+The objects carry `me3_part_bone` (the bone) and `me3_part_of` (the mesh's name). To put a model back together, select its parts and **Join** them (Ctrl+J): the vertex groups merge by name. The doubled vertices on the cuts stay doubled.
 
 ### Animations
 

@@ -987,7 +987,9 @@ class ME3_OT_import_assets(bpy.types.Operator):
             col.objects.link(obj)
             return True
         try:
-            arm_obj, _mesh_obj, _sk = mesh_builder.build_skeletal_mesh(pkg, exp, col, target_armature=target_armature)
+            arm_obj, _mesh_obj, _sk = mesh_builder.build_skeletal_mesh(
+                pkg, exp, col, target_armature=target_armature, split_parts=props.asset_split_parts
+            )
         except EmptyMeshError:
             return None
         if target_armature is None:
@@ -1009,7 +1011,8 @@ class ME3_OT_import_assets(bpy.types.Operator):
         result = import_package_models(
             context, resolver, pkg,
             static=True, skeletal=True, link_attachments=props.asset_link_parts, sockets=props.asset_sockets,
-            hide_effect_meshes=props.asset_hide_effects, materials=props.asset_materials,
+            hide_effect_meshes=props.asset_hide_effects, split_parts=props.asset_split_parts,
+            materials=props.asset_materials,
             max_texture_size=int(props.asset_max_texture_size), parent_collection=col,
         )
         if outer is not None:  # the package's own log, into the import's

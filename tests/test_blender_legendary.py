@@ -813,6 +813,67 @@ def check_scan_restore() -> None:
           f"{'shipped' if shipped else 'read'} index)")
 
 
+def check_split_parts() -> None:
+    """Split into Parts: the Atlas and the Avenger as one object per bone, the same faces and
+    materials as the whole mesh, and every part vertex posed where the whole mesh's is."""
+    import math
+    from collections import Counter
+
+    import numpy as np
+
+    resolver_mod = _sub("me3_io.asset_resolver")
+    meshes = _sub("blender_import.mesh_builder")
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    col = bpy.context.scene.collection
+    builder = meshes.MeshBuilder(resolver_mod.AssetResolver(LE_ROOT, game="LE3"), None)
+
+    def coords(obj, evaluated: bool):
+        me = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).to_mesh() if evaluated else obj.data
+        co = np.empty(len(me.vertices) * 3)
+        me.vertices.foreach_get("co", co)
+        if evaluated:
+            obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).to_mesh_clear()
+        return co.reshape(-1, 3)
+
+    def face_mats(obj):
+        idx = np.empty(len(obj.data.polygons), dtype=np.int32)
+        obj.data.polygons.foreach_get("material_index", idx)
+        return Counter(getattr(obj.data.materials[i], "name", None) for i in idx.tolist())
+
+    for package, name, min_parts, bone in (("SFXPawn_Atlas", "CRB_ATA_NKDa_MDL", 30, "LeftArm"),
+                                           ("SFXGUI_W_A_Avenger", "WPN_ASLa_MDL", 8, "Butt")):
+        pkg = builder.resolver.get_package(package)
+        exp = next(e for e in pkg.find_exports_by_class("SkeletalMesh") if e.object_name == name)
+        arm_w, whole, _ = builder.build_skeletal_mesh(pkg, exp, col)
+        arm_s, first, _ = builder.build_skeletal_mesh(pkg, exp, col, split_parts=True)
+        parts = [o for o in arm_s.children if o.type == "MESH"]
+        assert first in parts and len(parts) >= min_parts, (name, len(parts))
+        assert all(o.get(meshes.PART_OF_PROP) == name for o in parts)
+        assert bone in {o[meshes.PART_BONE_PROP] for o in parts}, sorted(o[meshes.PART_BONE_PROP] for o in parts)
+        assert sum(len(o.data.polygons) for o in parts) == len(whole.data.polygons)
+        merged = Counter()
+        for o in parts:
+            merged.update(face_mats(o))
+        assert merged == face_mats(whole)
+        assert max(len(o.vertex_groups) for o in parts) < len(whole.vertex_groups)
+        for arm in (arm_w, arm_s):
+            for k, pb in enumerate(arm.pose.bones):
+                pb.rotation_mode = "XYZ"
+                pb.rotation_euler = (math.radians(7 + k % 5), math.radians(-4 - k % 3), math.radians(3))
+        bpy.context.view_layer.update()
+        rest, posed = coords(whole, False), coords(whole, True)
+        at = {}  # rest position -> the whole mesh's vertices there (twins may be weighted apart)
+        for i, c in enumerate(rest):
+            at.setdefault(tuple(np.round(c, 5)), []).append(i)
+        worst = 0.0
+        for o in parts:
+            for c, e in zip(coords(o, False), coords(o, True)):
+                twins = at[tuple(np.round(c, 5))]
+                worst = max(worst, float(np.abs(posed[twins] - e).max(axis=1).min()))
+        assert worst < 1e-5, (name, worst)
+        print(f"[PASS] {name} split into {len(parts)} parts: same faces and materials, posed within {worst:.1e} m")
+
+
 def run_blender_tests() -> None:
     ext.register()
     check_scan_restore()
@@ -828,6 +889,7 @@ def run_blender_tests() -> None:
     check_cutscene_gestures()
     check_me1_squad_mates()
     check_me1_conversation_characters()
+    check_split_parts()
     check_me2_cutscene_players()
     # The original game's kind of error for the 2007 / 2010 releases is clear, not a crash
     game_mod = _sub("me3_io.game")

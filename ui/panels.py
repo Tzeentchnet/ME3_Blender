@@ -48,6 +48,7 @@ from .operators import (
     MESH_NAMES_DESC,
     PERSISTENT_KINDS,
     PUSH_TO_NLA_DESC,
+    SPLIT_PARTS_DESC,
     TERRAIN_DESC,
     TERRAIN_FULL_DESC,
     TEX_SIZE_ITEMS,
@@ -326,6 +327,7 @@ class ME3SceneProperties(bpy.types.PropertyGroup):
         "parented to their bones",
         default=True,
     )
+    asset_split_parts: BoolProperty(name="Split into Parts", description=SPLIT_PARTS_DESC, default=False)
     asset_link_parts: BoolProperty(
         name="Bind Parts to the Body",
         description="A whole character: bind its head, hair and headgear to the body's armature, so they move "
@@ -970,6 +972,7 @@ class VIEW3D_PT_me3_importer(bpy.types.Panel):
             kinds = {it.kind for it in picked}
             if kinds & {ai.KIND_SKELETAL, ai.KIND_PACKAGE} or props.browse in ("CHARACTER", "WEAPON", "VEHICLE"):
                 col.prop(props, "asset_sockets")
+                col.prop(props, "asset_split_parts")
             if props.browse == "CHARACTER":
                 sub = col.column(align=True)
                 sub.active = ai.KIND_SKELETAL in kinds

@@ -559,6 +559,13 @@ class IMPORT_SCENE_OT_me3_level(bpy.types.Operator, ImportHelper):
         return _run_guarded(self, f"Importing {name}", lambda: _import_level(self, self.filepath, resolver, opts))
 
 
+SPLIT_PARTS_DESC = (
+    "Split each skeletal mesh into one object per bone, from its vertex groups: each face goes to the bone "
+    "that weights it most. The parts can then be selected on their own in the Outliner and the viewport, and "
+    "still move with the armature. Static meshes have no vertex groups and stay whole"
+)
+
+
 class IMPORT_SCENE_OT_me3_models(bpy.types.Operator, ImportHelper):
     bl_idname = "import_scene.me3_models"
     bl_label = "Import Mass Effect Models (.pcc)"
@@ -590,6 +597,7 @@ class IMPORT_SCENE_OT_me3_models(bpy.types.Operator, ImportHelper):
         ),
         default=True,
     )
+    split_parts: BoolProperty(name="Split into Parts", description=SPLIT_PARTS_DESC, default=False)
     import_materials: BoolProperty(name="Materials & Textures", default=True)
     max_texture_size: EnumProperty(name="Max Texture Size", items=TEX_SIZE_ITEMS, default="2048")
     name_filter: StringProperty(name="Name Filter", default="")
@@ -608,7 +616,7 @@ class IMPORT_SCENE_OT_me3_models(bpy.types.Operator, ImportHelper):
             context, resolver, pkg,
             static=self.import_static, skeletal=self.import_skeletal, link_attachments=self.link_attachments,
             sockets=self.import_sockets, hide_effect_meshes=self.hide_static_with_skeletal,
-            materials=self.import_materials, max_texture_size=int(self.max_texture_size), name_filter=self.name_filter,
+            split_parts=self.split_parts, materials=self.import_materials, max_texture_size=int(self.max_texture_size), name_filter=self.name_filter,
         )
         msg = f"Imported {result.static} StaticMeshes and {result.skeletal} SkeletalMeshes from {pkg.name}"
         if result.static_hidden:
@@ -638,6 +646,7 @@ def import_package_models(
     link_attachments: bool = True,
     sockets: bool = True,
     hide_effect_meshes: bool = True,
+    split_parts: bool = False,
     materials: bool = True,
     max_texture_size: int = 2048,
     name_filter: str = "",
@@ -646,7 +655,8 @@ def import_package_models(
     """Import a package's StaticMeshes and SkeletalMeshes into a new <package>_Models collection:
     heads, hair and headgear bound to their body's armature (link_attachments), sockets as
     empties, and with a character's StaticMeshes (mostly its powers' effect meshes) in an
-    excluded _EffectMeshes collection (hide_effect_meshes)."""
+    excluded _EffectMeshes collection (hide_effect_meshes). split_parts: each SkeletalMesh as one object
+    per bone (MeshBuilder.build_skeletal_mesh)."""
     filt = name_filter.strip().lower()
     sm_exps = (
         [e for e in pkg.find_exports_by_class("StaticMesh") if not filt or filt in e.object_name.lower()]
@@ -677,7 +687,7 @@ def import_package_models(
                 context, pkg, col, sm_exps, bool(sk_exps) and hide_effect_meshes, mesh_builder, wm
             )
             sk_cnt = _import_package_skeletal(
-                pkg, col, sk_exps, resolver, mesh_builder, wm, len(sm_exps), link_attachments, sockets
+                pkg, col, sk_exps, resolver, mesh_builder, wm, len(sm_exps), link_attachments, sockets, split_parts
             )
     finally:
         wm.progress_end()
@@ -708,7 +718,9 @@ def _import_package_static(context, pkg, col, sm_exps, hide, mesh_builder, wm):
     return count, hidden
 
 
-def _import_package_skeletal(pkg, col, sk_exps, resolver, mesh_builder, wm, progress_base, link_attachments, sockets) -> int:
+def _import_package_skeletal(
+    pkg, col, sk_exps, resolver, mesh_builder, wm, progress_base, link_attachments, sockets, split_parts=False
+) -> int:
     if not sk_exps:
         return 0
     sk_by_uid = {e.uindex: e for e in sk_exps}
@@ -746,6 +758,7 @@ def _import_package_skeletal(pkg, col, sk_exps, resolver, mesh_builder, wm, prog
                 exp,
                 col,
                 target_armature=target_arm,
+                split_parts=split_parts,
             )
             built_armatures[exp.uindex] = arm_obj
             if "me3_package" not in arm_obj:  # its animations are cooked into the package
