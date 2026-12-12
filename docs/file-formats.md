@@ -717,7 +717,7 @@ A conversation is started in a level package and stored in the level's `_LOC_` p
 
 **A line's `InterpData`** is a Matinee like the cutscenes (3.7), with these differences:
 
-- Groups find their actors by name at runtime in `m_nmSFXFindActor` (and gesture tracks in `m_nmFindActor`): `Owner`, `Player`, `Node1` …, squad mates (`hench_*`), or a level actor's Tag (cameras placed in the level as `shuttle_cam1`).
+- Groups find their actors by name at runtime in `m_nmSFXFindActor` (and gesture tracks in `m_nmFindActor`): `Owner`, `Player`, `Node1` …, squad mates (`hench_*`), or a level actor's Tag (cameras placed in the level as `shuttle_cam1`). The first game's gesture tracks name theirs in `sActorTag`, a string (`BioEvtSysTrackLookAt` and `BioEvtSysTrackSetFacing` in `m_sActorTag`): its lines have no actor groups, only the `Conversation` group with a gesture track per actor (`Owner`, `hench_humanmale`, a level actor's tag; at most one track per line has no tag, the player). Over every third `_LOC_INT` package: 3,890 `Owner`, 3,094 empty, 2,918 squad mates. The reader does not read `sActorTag` yet.
 - The `SeqAct_Interp`'s `Anchor` link is empty: anchored Move keys (`IMF_AnchorObject`) sit on the conversation's stage.
 - `BioEvtSysTrackSwitchCamera` picks the stage camera. It keeps the cameras in `m_aCameras` (`nmStageSpecificCam`, the stage camera's tag, with `bForceCrossingLineOfAction` and `bUseForNextCamera`) and their times in `m_aTrackKeys` (`fTime`), paired by index. In a sample of the third game's English packages (every 15th), 756 of the 779 such tracks sit on the group named `Conversation`.
 
@@ -752,7 +752,7 @@ The cameras not found are named by lines the stage has no camera for (a conversa
 
 Over the `_LOC_` packages (English): the third game 50,424 keys on 28,234 of 47,611 tracks (41,791 gestures, 8,396 pose changes), the second 36,841 (31,212, 5,367), the first 40,451 (37,872, 2,619). The gesture sets' sequences are full-body (every bone of the set's `BioAnimSetData`), and wander gestures carry root motion on `Root`. A sequence imported from a gesture package the Legendary Edition doesn't ship (`BIOG_HMM_DL_A`) finds its bone list in `GesturesConfig`.
 
-**Squad mates.** A start action or a group names a squad mate by tag (`hench_<name>`), and the third game's `SFXSeqVar_Hench` by priority (`m_aRealPriorities`: `hench_garrus`, `hench_kaidan`, …; empty for the squad's first or second slot, `m_bFirst` / `m_bSecond`). No level package has them. The game streams in the henchman package `BioH_<Name>_00` (`BioH_Liara_00`, the second game's `BioH_Vixen_00` for Miranda), a small level with the squad mate's pawn placed in it (`SFXPawn_Liara`), whose body, head, hair and headgear come through its archetype (`char_henchmen.Archetypes.Liara.VariantA.LiaraA_Combat`). The second game's pawns carry the `hench_*` tag; the third game's don't. Other variants of the package (`_01` …, `_Explore`, `_NC`) dress the squad mate for a mission. The first game has no henchman packages.
+**Squad mates.** A start action or a group names a squad mate by tag (`hench_<name>`), and the third game's `SFXSeqVar_Hench` by priority (`m_aRealPriorities`: `hench_garrus`, `hench_kaidan`, …; empty for the squad's first or second slot, `m_bFirst` / `m_bSecond`). No level package has them. The game streams in the henchman package `BioH_<Name>_00` (`BioH_Liara_00`, the second game's `BioH_Vixen_00` for Miranda), a small level with the squad mate's pawn placed in it (`SFXPawn_Liara`), whose body, head, hair and headgear come through its archetype (`char_henchmen.Archetypes.Liara.VariantA.LiaraA_Combat`). The second game's pawns carry the `hench_*` tag; the third game's don't. Other variants of the package (`_01` …, `_Explore`, `_NC`) dress the squad mate for a mission. The first game has no henchman packages: its squad mates are pawn types built from their appearance (3.17).
 
 ### 3.16 Decals (`DecalActor`, `DecalComponent`) ([`me3_io/decal.py`](../me3_io/decal.py))
 
@@ -781,3 +781,27 @@ Checked over 150 sampled level packages per game (`E:\tests\ME3_Blender_20261211
     fade  = saturate((N . HitNormal - a) / (b - a)),  (a, b) = the cosines of BlendRange, ordered
 
 and the pixel shader discards a pixel where `u (1 - u) < 0`, `v (1 - v) < 0` or `depth > FarPlane`. Translucent and modulate decal materials multiply by `fade` (modulate as a lerp towards 1); opaque and masked ones ignore it. The cooked receiver triangles already lie inside the decal's box (`|(P - HitLocation) . HitTangent| <= Width / 2`, and likewise for the binormal, with a median overshoot of 0.000), so the discard matters only for receivers moved since the cook (a few percent; up to 120 box half-widths off) and for decals whose `Tile` / `Offset` move the 0-1 square: the first game's `BIOA_WAR50_13_LAY` has 21 pothole decals with `TileX` 0.35 and `OffsetX` 0.68, whose UVs (1.005 to 1.355) lie wholly outside it, so its shader draws none of them. In the other three games 96 to 100% of decals use tile 1 and offset 0 (in the first, 13 of the 38 sampled).
+
+### 3.17 First-game appearances (`BioPawnType`, `Bio_Appr_Character*`) ([`me3_io/appearance.py`](../me3_io/appearance.py))
+
+The first game's placed pawns are cooked with their meshes and material instances on their own components (`BioPawn` `Mesh`, `m_oHeadMesh`, hair). A pawn the game spawns, its squad mates first of all, is built at runtime from a pawn type (`BioPawnType`, `BioPawnChallengeScaledType`) and its appearance. Each squad mate's type is cooked, with its appearance objects, into `BIOG_<Name>_Hench_C`: `hench_asari` (Liara), `hench_humanfemale` (Ashley), `hench_humanmale` (Kaidan), `hench_jenkins`, `hench_krogan` (Wrex), `hench_pilot` (Joker), `hench_quarian` (Tali), `hench_turian` (Garrus). The tags the cutscenes and conversations use are the type's name, sometimes with a place after it (`hench_asari_storage`, `hench_pilot_cockpit`); the three `hench_away*` tags name the player's current squad.
+
+| Object | Properties read |
+| --- | --- |
+| Pawn type | `m_oAppearance` (`Bio_Appr_Character`), `m_oAppearanceSettings` (`Bio_Appr_Character_Settings`), `m_oMorphFace` (`BioMorphFace`, 3.9; optional) |
+| `Bio_Appr_Character` | `Body` (`Bio_Appr_Character_Body`), `Head` (array of `Bio_Appr_Character_Head`) |
+| `Bio_Appr_Character_Body` | `AppearancePrefix` (`HMF_ARM`); `Armor`: an entry per armour type, in the order `NONE`, `CLOTHING`, `LIGHT`, `MEDIUM`, `HEAVY`, with `ArmorType`, `m_meshPackageName`, `m_materialPackageName` and `Variations` (one per model: `NumVariations` material configs of `MaterialsPerVariation` materials, `m_bHasHeadGear`); `m_oHeadGearAppearance` |
+| `Bio_Appr_Character_Settings` (a component) | `m_oBodySettings`: `m_eArmorType`, `m_nModelVariant`, `m_nMaterialConfig` (absent: the first), `m_oHeadGearSettings`, `m_bIsHeadGearLoaded` / `Hidden`; `m_oHeadSettings`: `m_nHairAppearance` |
+| `Bio_Appr_Character_Head` | `m_oModelMesh`, `m_aMaterialConfig` (per config, `m_aMaterials` by slot; empty: the mesh's own), `m_aHairAppearance` |
+| `Bio_Appr_Character_Hair` | `m_oModelMesh` (absent for Kaidan, whose morph has the mesh), `m_aMaterials` |
+
+The body's mesh and materials are named, not referenced. With the armour type's code `T` (`NKD`, `CTH`, `LGT`, `MED`, `HVY`), the model letter `v` (model variant 0 is `a`) and the 0-based material config `c`:
+
+    <m_meshPackageName>.<T><v>.<AppearancePrefix>_<T><v>_MDL
+    <m_materialPackageName>.<T><v>.<AppearancePrefix>_<T><v>_MAT_<c + 1><a, b, … one per material>
+
+Liara: `biog_hmf_arm_cth_r.CTHh.HMF_ARM_CTHh_MDL` with `HMF_ARM_CTHh_MAT_5a` (clothing, model 7 of 8, whose `NumVariations` is 7, config 4). Tali: `BIOG_QRN_ARM_LGT_R.LGTa.QRN_FAC_ARM_LGTa_MDL`, two materials (`_MAT_1a`, `_MAT_1b`), her suit and mask in one mesh with no head. Every name the eight types give resolves, and the placed pawns' cooked components use the same names (`BIOG_HMM_ARM_CTH_R.CTHb.HMM_ARM_CTHb_MDL`). The body hangs 88 units below the actor, as the placed pawns' body components (`Translation`).
+
+The head: a type with a morph face takes the morph's base head (its vertices and material parameters, 3.9) and hair mesh. Otherwise the head appearance's model is the head: Ashley's own `HMF_HED_PRO_Ashley_MDL_LOD0`; Garrus's turian base head with his `TUR_HED_PROGarrus_MAT_1a`, his visor as hair (`TUR_HIR_VSRb_MDL`). The head appearance whose model is the morph's base head (else the first) gives the head's materials (Wrex's `KRO_HED_PROWrex_MAT_1a` on the base krogan head) and the hair appearance (`m_nHairAppearance`: Joker's is his cap). The morph's parameters apply over these materials and the hair's, as they do over a base head's own.
+
+Headgear (`Bio_Appr_Character_HeadGear`: `m_aArmorSpec` per armour type, with `m_nmPackage`, `m_nmPrefix` (`TUR_HGR`) and per model `m_bIsHeadHidden` / `m_bIsHairHidden`; the mesh is named as the body's) is left out. The game shows it where the level asks for it (hostile atmospheres), and a turian's or krogan's medium or heavy headgear replaces the head (`m_bIsHeadHidden`).
