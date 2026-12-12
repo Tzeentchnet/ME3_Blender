@@ -346,12 +346,14 @@ def vignettes(pkg: ME3Package, resolver=None) -> Dict[int, _Vignette]:
     memo = pkg.memo.get("vignettes")
     if memo is not None:
         return memo
-    from .matinee import parse_cutscene, _cutscene_names, _seq_act_links
+    from .matinee import cutscene_datas, parse_cutscene, _cutscene_names, _seq_act_links
 
     out: Dict[int, _Vignette] = {}
     links = _seq_act_links(pkg)
-    looping = [d for d, (_sa, _l, loop) in links.items() if loop]
-    names = _cutscene_names(pkg, pkg.find_exports_by_class("InterpData")) if looping else {}
+    datas = cutscene_datas(pkg)
+    playable = {d.uindex for d in datas}  # not a prefab's template: its copy in the level plays
+    looping = [d for d, (_sa, _l, loop) in links.items() if loop and d in playable]
+    names = _cutscene_names(pkg, datas) if looping else {}
     for d in looping:
         try:
             cs = parse_cutscene(pkg, d, links, names)

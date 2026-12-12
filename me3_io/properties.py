@@ -385,3 +385,48 @@ def parse_export_properties(pkg: ME3Package, exp: ExportEntry) -> Tuple[Property
     skip_object_header(pkg, exp, r)
     props = read_tagged_properties(pkg, r)
     return props, r
+
+
+def merge_properties(own: PropertyCollection, base: PropertyCollection) -> PropertyCollection:
+    """`own`'s properties, then those of `base` (its archetype's) that `own` doesn't set.
+
+    UE3 saves an object's properties as differences from its ObjectArchetype: a property is
+    matched by name and array index; an array is replaced whole; a struct is itself saved as
+    differences, so two structs read as PropertyCollections are merged the same way.
+    """
+    if not base.items:
+        return own
+    mine = {(it.name, it.array_index): it for it in own.items}
+    items: List[PropertyItem] = []
+    for it in own.items:
+        b = next((x for x in base.items if x.name == it.name and x.array_index == it.array_index), None) \
+            if isinstance(it.value, PropertyCollection) else None
+        if b is not None and isinstance(b.value, PropertyCollection):
+            it = PropertyItem(it.name, it.prop_type, merge_properties(it.value, b.value), it.array_index,
+                              it.struct_type, it.enum_type, it.name_number)
+        items.append(it)
+    items.extend(it for it in base.items if (it.name, it.array_index) not in mine)
+    return PropertyCollection(items=items, binary_offset=own.binary_offset)
+
+
+def export_properties_inherited(pkg: ME3Package, exp: ExportEntry, max_depth: int = 64) -> PropertyCollection:
+    """The export's properties with those it inherits along its ObjectArchetype chain in `pkg`.
+
+    Kismet and Matinee objects copied from a template keep only their differences from it: a
+    prefab's sequence in a level is a copy of the prefab's, which is a copy of the prefab's
+    previous version, and so on (17 deep in BioD_Cat002_100Intro), so a group's name, an
+    InterpData's length, a track's keys and a variable's object can be several links away.
+    A chain into another package, or to a class default, ends there. Memoised per package.
+    """
+    memo = pkg.memo.setdefault("inherited_properties", {})
+    hit = memo.get(exp.uindex)
+    if hit is not None:
+        return hit
+    props, _ = parse_export_properties(pkg, exp)
+    arch = exp.archetype_index
+    if arch > 0 and max_depth > 0:
+        a_exp = pkg.get_export(arch)
+        if a_exp is not None and a_exp.uindex != exp.uindex and not (a_exp.object_flags & RF_CLASS_DEFAULT_OBJECT):
+            props = merge_properties(props, export_properties_inherited(pkg, a_exp, max_depth - 1))
+    memo[exp.uindex] = props
+    return props

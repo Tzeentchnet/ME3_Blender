@@ -412,28 +412,104 @@ def test_look_at_rotator():
 
 
 def test_cutscene_names_unique():
-    """Two prefabs each holding a PrefabSequence_5.InterpData_0, and a sequence with two InterpData."""
+    """Two sequences each holding a PrefabSequence_5.InterpData_0, and a sequence with two
+    InterpData. A prefab's own sequence is a template the game never plays: not listed."""
     b = PccBuilder()
     cls = {n: b.add_import("Engine", "Class", n) for n in ("Prefab", "PrefabSequence", "Sequence", "InterpData")}
     net = struct.pack("<i", 0)
     data = net + Props(b).float("InterpLength", 1.0).end()
-    pa = b.add_export(cls["Prefab"], "AlliDropShip_Full", data=net + Props(b).end())
-    pb = b.add_export(cls["Prefab"], "Shuttle_CineInterior", data=net + Props(b).end())
-    for p in (pa, pb):
+    prefab = b.add_export(cls["Prefab"], "AlliDropShip_Full", data=net + Props(b).end())
+    s = b.add_export(cls["PrefabSequence"], "PrefabSequence", data=net + Props(b).end(), outer=prefab, number=6)
+    template = b.add_export(cls["InterpData"], "InterpData", data=data, outer=s, number=1)
+    for parent in ("DropShip_A", "DropShip_B"):
+        p = b.add_export(cls["Sequence"], parent, data=net + Props(b).end())
         s = b.add_export(cls["PrefabSequence"], "PrefabSequence", data=net + Props(b).end(), outer=p, number=6)
         b.add_export(cls["InterpData"], "InterpData", data=data, outer=s, number=1)
     s = b.add_export(cls["Sequence"], "Seq_Corpse", data=net + Props(b).end())
-    for n in (1, 4):
-        b.add_export(cls["InterpData"], "InterpData", data=data, outer=s, number=n)
+    corpse = [b.add_export(cls["InterpData"], "InterpData", data=data, outer=s, number=n) for n in (1, 4)]
     s = b.add_export(cls["Sequence"], "ANIMCUTSCENE_alone", data=net + Props(b).end())
     lone = b.add_export(cls["InterpData"], "InterpData", data=data, outer=s)
     pkg = ME3Package("Names.pcc", raw_bytes=b.build())
     names = [i.name for i in list_cutscenes(pkg)]
     assert names == [
-        "AlliDropShip_Full.PrefabSequence_5.InterpData_0", "Shuttle_CineInterior.PrefabSequence_5.InterpData_0",
+        "DropShip_A.PrefabSequence_5.InterpData_0", "DropShip_B.PrefabSequence_5.InterpData_0",
         "Seq_Corpse.InterpData_0", "Seq_Corpse.InterpData_3", "ANIMCUTSCENE_alone"]
     assert parse_cutscene(pkg, lone).name == "ANIMCUTSCENE_alone"
-    assert parse_cutscene(pkg, 8).name == "Seq_Corpse.InterpData_0"  # named as in the list
+    assert parse_cutscene(pkg, corpse[0]).name == "Seq_Corpse.InterpData_0"  # named as in the list
+    assert parse_cutscene(pkg, template).name == "InterpData_0"  # still readable by index
+
+
+def test_inherited_from_archetypes():
+    """A level's copy of a prefab's sequence saves only its differences from the prefab's, which
+    saves only its differences from the prefab's previous version: group names, the length, track
+    keys and variables come from along the ObjectArchetype chain, nearest first; a variable set
+    to None on the way stays None."""
+    b = PccBuilder()
+    cls = {n: b.add_import("Engine", "Class", n) for n in (
+        "Prefab", "PrefabSequence", "Sequence", "InterpData", "InterpGroup", "InterpTrackMove",
+        "SeqAct_Interp", "SeqVar_Object", "InterpActor")}
+    net = struct.pack("<i", 0)
+
+    def export(c, name, props, outer=0, archetype=0, number=0):
+        return b.add_export(cls[c], name, data=net + props, outer=outer, archetype=archetype, number=number)
+
+    def links(data, door, ramp):
+        vl = [Props(b).str("LinkDesc", "Data").array("LinkedVariables", 1, _objs(data)).end(),
+              Props(b).str("LinkDesc", "Door").array("LinkedVariables", 1, _objs(door)).end(),
+              Props(b).str("LinkDesc", "Ramp").array("LinkedVariables", 1, _objs(ramp)).end()]
+        return Props(b).array("VariableLinks", 3, b"".join(vl)).end()
+
+    PREFAB, OLD_SEQ, OLD_DATA, OLD_DOOR, OLD_RAMP, OLD_TRACK, OLD_VAR, OLD_RVAR, ARC_ACTOR, OLD_ACT = range(1, 11)
+    NEW_SEQ, NEW_DATA, NEW_DOOR, NEW_RAMP, NEW_TRACK, NEW_VAR, NEW_RVAR, NEW_ACT = range(11, 19)
+    MAIN, SEQ, DATA, DOOR, RAMP, TRACK, VAR, RVAR, ACT, ACTOR = range(19, 29)
+    # The prefab's first version: everything set
+    assert export("Prefab", "Shuttle", Props(b).object("PrefabSequence", NEW_SEQ).end()) == PREFAB
+    export("PrefabSequence", "PrefabSequence", Props(b).end(), outer=PREFAB, number=1)
+    export("InterpData", "InterpData", Props(b).array("InterpGroups", 2, _objs(OLD_DOOR, OLD_RAMP))
+           .float("InterpLength", 7.5).end(), outer=OLD_SEQ)
+    export("InterpGroup", "InterpGroup", Props(b).array("InterpTracks", 1, _objs(OLD_TRACK))
+           .name("GroupName", "Door").end(), outer=OLD_DATA)
+    export("InterpGroup", "InterpGroup", Props(b).name("GroupName", "Ramp").end(), outer=OLD_DATA, number=2)
+    pos = _curve(b, _point(b, 0.0, (0.0, 0.0, 0.0)), _point(b, 2.0, (0.0, 0.0, 300.0)))
+    export("InterpTrackMove", "Move", Props(b).struct("PosTrack", "InterpCurveVector", pos).end(), outer=OLD_DOOR)
+    export("SeqVar_Object", "SeqVar_Object", Props(b).object("ObjValue", ARC_ACTOR).end(), outer=OLD_SEQ)
+    export("SeqVar_Object", "SeqVar_Object", Props(b).object("ObjValue", ARC_ACTOR).end(), outer=OLD_SEQ, number=2)
+    export("InterpActor", "Shuttle_Arc0", Props(b).end(), outer=PREFAB)
+    export("SeqAct_Interp", "SeqAct_Interp", links(OLD_DATA, OLD_VAR, OLD_RVAR), outer=OLD_SEQ)
+    # Its current version: copies of the first, the ramp's variable cleared
+    export("PrefabSequence", "PrefabSequence", Props(b).end(), outer=PREFAB, number=2, archetype=OLD_SEQ)
+    export("InterpData", "InterpData", Props(b).array("InterpGroups", 2, _objs(NEW_DOOR, NEW_RAMP)).end(),
+           outer=NEW_SEQ, archetype=OLD_DATA)
+    export("InterpGroup", "InterpGroup", Props(b).array("InterpTracks", 1, _objs(NEW_TRACK)).end(),
+           outer=NEW_DATA, archetype=OLD_DOOR)
+    export("InterpGroup", "InterpGroup", Props(b).end(), outer=NEW_DATA, number=2, archetype=OLD_RAMP)
+    export("InterpTrackMove", "Move", Props(b).end(), outer=NEW_DOOR, archetype=OLD_TRACK)
+    export("SeqVar_Object", "SeqVar_Object", Props(b).end(), outer=NEW_SEQ, archetype=OLD_VAR)
+    export("SeqVar_Object", "SeqVar_Object", Props(b).object("ObjValue", 0).end(), outer=NEW_SEQ, number=2, archetype=OLD_RVAR)
+    export("SeqAct_Interp", "SeqAct_Interp", links(NEW_DATA, NEW_VAR, NEW_RVAR), outer=NEW_SEQ, archetype=OLD_ACT)
+    # The level's copy, bound to the level's actor
+    export("Sequence", "Main_Sequence", Props(b).end())
+    export("PrefabSequence", "Shuttle_Seq", Props(b).end(), outer=MAIN, archetype=NEW_SEQ)
+    export("InterpData", "InterpData", Props(b).array("InterpGroups", 2, _objs(DOOR, RAMP)).end(), outer=SEQ, archetype=NEW_DATA)
+    export("InterpGroup", "InterpGroup", Props(b).array("InterpTracks", 1, _objs(TRACK)).end(), outer=DATA, archetype=NEW_DOOR)
+    export("InterpGroup", "InterpGroup", Props(b).end(), outer=DATA, number=2, archetype=NEW_RAMP)
+    export("InterpTrackMove", "Move", Props(b).end(), outer=DOOR, archetype=NEW_TRACK)
+    export("SeqVar_Object", "SeqVar_Object", Props(b).object("ObjValue", ACTOR).end(), outer=SEQ, archetype=NEW_VAR)
+    export("SeqVar_Object", "SeqVar_Object", Props(b).end(), outer=SEQ, number=2, archetype=NEW_RVAR)
+    export("SeqAct_Interp", "SeqAct_Interp", links(DATA, VAR, RVAR), outer=SEQ, archetype=NEW_ACT)
+    assert export("InterpActor", "InterpActor", Props(b).end()) == ACTOR
+    pkg = ME3Package("Prefab.pcc", raw_bytes=b.build())
+
+    assert [i.name for i in list_cutscenes(pkg)] == ["Shuttle_Seq"]  # the templates aren't played
+    cs = parse_cutscenes(pkg)[0]
+    assert cs.length == 7.5 and [g.name for g in cs.groups] == ["Door", "Ramp"]
+    door, ramp = cs.groups
+    move = door.move_track
+    assert move is not None and [p.value for p in move.pos_curve.points] == [(0.0, 0.0, 0.0), (0.0, 0.0, 300.0)]
+    assert door.binding.actors == [ACTOR]  # the level's own value wins
+    assert ramp.binding.actors == []  # cleared in the current version, not the first one's actor
+    # The template, read by index, binds the prefab's archetype actor
+    assert parse_cutscene(pkg, OLD_DATA).groups[0].binding.actors == [ARC_ACTOR]
 
 
 def test_euler_to_rotator():

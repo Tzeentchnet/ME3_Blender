@@ -5,7 +5,7 @@ import struct
 import pytest
 
 from me3_io.package import ME3Package
-from me3_io.properties import parse_export_properties
+from me3_io.properties import PropertyCollection, PropertyItem, merge_properties, parse_export_properties
 from synth import PccBuilder, Props
 
 
@@ -80,3 +80,32 @@ def test_component_header_color_and_utf16(pkg_and_props):
     props, _ = parse_export_properties(pkg, light)
     assert props["LightColor"] == (30, 20, 10, 255)  # (R, G, B, A) from BGRA
     assert props["Label"] == "Shépard"
+
+
+def test_merge_properties():
+    """An object's own properties, then its archetype's: by name and array index, an array whole,
+    a struct field by field, and a None the object sets stays None."""
+    def coll(*items):
+        return PropertyCollection(list(items), 0)
+
+    own = coll(
+        PropertyItem("ObjValue", "ObjectProperty", 0),
+        PropertyItem("Points", "ArrayProperty", [1]),
+        PropertyItem("Track", "StructProperty", coll(PropertyItem("Mode", "ByteProperty", "B"))),
+        PropertyItem("Slot", "IntProperty", 5, array_index=1),
+    )
+    base = coll(
+        PropertyItem("ObjValue", "ObjectProperty", 12),
+        PropertyItem("Points", "ArrayProperty", [1, 2, 3]),
+        PropertyItem("Track", "StructProperty", coll(PropertyItem("Mode", "ByteProperty", "A"),
+                                                     PropertyItem("Scale", "FloatProperty", 2.0))),
+        PropertyItem("Slot", "IntProperty", 4, array_index=0),
+        PropertyItem("Slot", "IntProperty", 9, array_index=1),
+        PropertyItem("GroupName", "NameProperty", "Door"),
+    )
+    m = merge_properties(own, base)
+    assert m.get("ObjValue") == 0 and m.get("Points") == [1] and m.get("GroupName") == "Door"
+    track = m.get("Track")
+    assert track.get("Mode") == "B" and track.get("Scale") == 2.0
+    assert sorted((it.array_index, it.value) for it in m.get_all("Slot")) == [(0, 4), (1, 5)]
+    assert merge_properties(own, coll()) is own

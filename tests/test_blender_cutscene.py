@@ -575,14 +575,16 @@ def run_move_camera_tests() -> None:
     print("[PASS] Anchored Move camera in its TargetPoint's frame; the cut back to gameplay has no marker")
 
     # 17. Relative to the camera actor (IMF_RelativeToInitial), found by its tag: the shuttle landing.
-    #     The package's two prefab cutscenes share a name, so they get their prefab's name in front.
+    #     The package keeps 19 versions of two shuttle prefabs' sequences: templates the game never
+    #     plays, so not listed. The level's copy of one is, under its own name.
     path = os.path.join(COOKED, "BioD_Cat002_100Intro.pcc")
     pkg = ME3Package(path)
     names = [i.name for i in matinee.list_cutscenes(pkg)]
-    assert len(names) == len(set(names)) and "Shuttle_CineInterior.PrefabSequence_5.InterpData_0" in names, names
+    assert len(names) == len(set(names)) and "AlliDropShip_Full_Seq" in names, names
+    assert not any("PrefabSequence" in n for n in names), names
     try:
         bpy.ops.import_scene.me3_cutscene(filepath=path, cutscene="", characters=False, props=False)
-        raise AssertionError("an empty name should not pick one of three cutscenes with cameras")
+        raise AssertionError("an empty name should not pick one of two cutscenes with cameras")
     except RuntimeError as ex:
         assert "cutscenes match" in str(ex), ex
     name = "Shuttle_Landing.InterpData_2"
@@ -997,8 +999,8 @@ def run_sidebar_tests() -> None:
     cams = [o for o in scene.objects if o.type == "CAMERA"]
     want = next(i for i in infos if i.name == CUTSCENE).cameras
     assert len(cams) == want, [o.name for o in cams]
-    # A package listed by its path, with many cutscenes: most have no camera, and three names
-    # share "Shuttle", which the import tells apart by the exact name the list hands it
+    # A package listed by its path, with many cutscenes: most have no camera, and two names
+    # share "Shuttle_Landing", which the import tells apart by the exact name the list hands it
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
     props = scene.me3_props
@@ -1008,11 +1010,11 @@ def run_sidebar_tests() -> None:
     assert bpy.ops.me3.list_cutscenes() == {"FINISHED"}
     items = props.cutscene_items
     with_cams = [it.name for it in items if it.cameras]
-    assert len(items) == 111 and len(with_cams) == 3, (len(items), with_cams)
+    assert len(items) == 92 and len(with_cams) == 2, (len(items), with_cams)
     assert items[props.active_cutscene_index].name == with_cams[0] and props.cutscene_package_loaded == path
-    props.cutscene_filter = "shuttle_cineinterior"
+    props.cutscene_filter = "shuttle_landing"
     shown = [it.name for it in items if panels.cutscene_item_shown(it, props)]
-    assert shown == ["Shuttle_CineInterior.PrefabSequence_5.InterpData_0"], shown
+    assert shown == ["Shuttle_Landing.InterpData_2"], shown
     props.cutscene_cameras_only = False
     assert len([it for it in items if panels.cutscene_item_shown(it, props)]) > 1
     assert bpy.ops.import_scene.me3_cutscene(

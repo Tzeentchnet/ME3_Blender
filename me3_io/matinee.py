@@ -37,7 +37,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Un
 from .level import actor_index, compose_ue3_matrix, mul_ue3_row_matrices
 from .light_rig import LightingKey, parse_lighting_keys
 from .package import ExportEntry, ME3Package
-from .properties import PropertyCollection, parse_export_properties
+from .properties import PropertyCollection, export_properties_inherited, parse_export_properties
 
 
 Value = Union[float, Tuple[float, ...]]
@@ -892,7 +892,7 @@ def _dof_keys(props: PropertyCollection) -> List[DofKey]:
 
 
 def parse_track(pkg: ME3Package, exp: ExportEntry) -> InterpTrack:
-    props, _ = parse_export_properties(pkg, exp)
+    props = export_properties_inherited(pkg, exp)
     tr = InterpTrack(
         uindex=exp.uindex,
         class_name=exp.class_name,
@@ -951,7 +951,7 @@ def parse_track(pkg: ME3Package, exp: ExportEntry) -> InterpTrack:
 
 
 def parse_group(pkg: ME3Package, exp: ExportEntry) -> InterpGroup:
-    props, _ = parse_export_properties(pkg, exp)
+    props = export_properties_inherited(pkg, exp)
     name = props.get("GroupName")
     grp = InterpGroup(
         uindex=exp.uindex,
@@ -978,7 +978,7 @@ def _set_object_sources(pkg: ME3Package) -> Dict[int, List[int]]:
     out: Dict[int, List[int]] = {}
     for exp in pkg.find_exports_by_class("SeqAct_SetObject"):
         try:
-            props, _ = parse_export_properties(pkg, exp)
+            props = export_properties_inherited(pkg, exp)
         except Exception:
             continue
         targets: List[int] = []
@@ -1012,7 +1012,7 @@ def _variable_binding(pkg: ME3Package, var_uids: Sequence[int], set_sources: Opt
         if cls == "SeqVar_Player":
             b.player = True
             continue
-        vprops, _ = parse_export_properties(pkg, v_exp)
+        vprops = export_properties_inherited(pkg, v_exp)
         if cls == "SFXSeqVar_Hench":
             # A squad mate: the first of these in the squad (m_aRealPriorities: hench_garrus,
             # hench_kaidan, ...); empty for "whoever is in the squad's first / second slot"
@@ -1051,7 +1051,7 @@ def _external_sources(pkg: ME3Package, ext: ExportEntry, props: PropertyCollecti
         refs = {}
         for e in pkg.find_exports_by_class("SequenceReference"):
             try:
-                target = parse_export_properties(pkg, e)[0].get("oSequenceReference", 0)
+                target = export_properties_inherited(pkg, e).get("oSequenceReference", 0)
             except Exception:
                 continue
             if isinstance(target, int) and target > 0:
@@ -1064,7 +1064,7 @@ def _external_sources(pkg: ME3Package, ext: ExportEntry, props: PropertyCollecti
         if h_exp is None:
             continue
         try:
-            h_props = parse_export_properties(pkg, h_exp)[0]
+            h_props = export_properties_inherited(pkg, h_exp)
         except Exception:
             continue
         for vl in h_props.get("VariableLinks", []) or []:
@@ -1080,7 +1080,7 @@ def _seq_act_links(pkg: ME3Package) -> Dict[int, Tuple[int, Dict[str, List[int]]
     for exp in pkg.exports:
         if not exp.class_name.endswith("SeqAct_Interp"):
             continue
-        props, _ = parse_export_properties(pkg, exp)
+        props = export_properties_inherited(pkg, exp)
         links: Dict[str, List[int]] = {}
         data_uid = 0
         for vl in props.get("VariableLinks", []) or []:
@@ -1146,9 +1146,9 @@ def parse_cutscene(pkg: ME3Package, interp_data: Union[int, ExportEntry], _links
     exp = interp_data if isinstance(interp_data, ExportEntry) else pkg.get_export(interp_data)
     if exp is None or exp.class_name != "InterpData":
         raise ValueError(f"{interp_data} is not an InterpData export of {pkg.name}")
-    props, _ = parse_export_properties(pkg, exp)
+    props = export_properties_inherited(pkg, exp)
     links = _links if _links is not None else _seq_act_links(pkg)
-    names = _names if _names is not None else _cutscene_names(pkg, pkg.find_exports_by_class("InterpData"))
+    names = _names if _names is not None else _cutscene_names(pkg, cutscene_datas(pkg))
     seq_act, var_links, looping = links.get(exp.uindex, (0, {}, False))
     set_sources = _set_object_sources(pkg) if var_links else {}
     cs = Cutscene(
@@ -1465,8 +1465,33 @@ def resolve_move_camera(pkg: ME3Package, cs: Cutscene, rig: CameraRig) -> Tuple[
     return cam, ""
 
 
+def in_prefab(pkg: ME3Package, exp: ExportEntry) -> bool:
+    """True for an export inside a Prefab: a prefab's own Kismet sequence, or one of the earlier
+    versions of it that the package keeps as its archetypes. The game never plays these: a level
+    plays the copy its PrefabInstance made (Main_Sequence.Prefabs.<prefab>_Seq), bound to the
+    level's actors, while the prefab's own binds the prefab's archetype actors."""
+    seen = set()
+    e: Optional[ExportEntry] = exp
+    while e is not None and e.uindex not in seen:
+        seen.add(e.uindex)
+        if e.class_name == "Prefab":
+            return True
+        e = pkg.get_export(e.outer_index) if e.outer_index > 0 else None
+    return False
+
+
+def cutscene_datas(pkg: ME3Package) -> List[ExportEntry]:
+    """The package's InterpData that a level can play: all but those of prefab templates (in_prefab).
+    BioD_Cat002_100Intro holds 19 versions of two shuttle prefabs' sequences and plays one copy."""
+    memo = pkg.memo.get("cutscene_datas")
+    if memo is None:
+        memo = [d for d in pkg.find_exports_by_class("InterpData") if not in_prefab(pkg, d)]
+        pkg.memo["cutscene_datas"] = memo
+    return list(memo)
+
+
 def parse_cutscenes(pkg: ME3Package) -> List[Cutscene]:
-    datas = pkg.find_exports_by_class("InterpData")
+    datas = cutscene_datas(pkg)
     links = _seq_act_links(pkg)
     names = _cutscene_names(pkg, datas)
     return [parse_cutscene(pkg, d, links, names) for d in datas]

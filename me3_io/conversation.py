@@ -35,7 +35,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from .matinee import TIME_EPS, Cutscene, GroupBinding, _obj_name, _set_object_sources, _uids, _variable_binding, find_tagged_actor
 from .package import ExportEntry, ME3Package
-from .properties import PropertyCollection, parse_export_properties
+from .properties import PropertyCollection, export_properties_inherited, parse_export_properties
 
 START_CLASSES = ("SFXSeqAct_StartConversation", "BioSeqAct_StartConversation")
 OWNER = -1  # nSpeakerIndex of the conversation's owner
@@ -163,7 +163,7 @@ def _in_sequence(pkg: ME3Package, exp: ExportEntry, seq_uid: int) -> bool:
 
 
 def _interp_data_of(pkg: ME3Package, act: ExportEntry) -> int:
-    props, _ = parse_export_properties(pkg, act)
+    props = export_properties_inherited(pkg, act)
     for vl in props.get("VariableLinks") or []:
         if not isinstance(vl, PropertyCollection):
             continue
@@ -182,7 +182,7 @@ def _line_interps(pkg: ME3Package, seq_uid: int, max_hops: int = 4) -> Dict[int,
     for evt in pkg.find_exports_by_class("BioSeqEvt_ConvNode"):
         if not _in_sequence(pkg, evt, seq_uid):
             continue
-        props, _ = parse_export_properties(pkg, evt)
+        props = export_properties_inherited(pkg, evt)
         node_id = int(props.get("m_nNodeID", 0) or 0)
         if not node_id or node_id in out:
             continue
@@ -204,7 +204,7 @@ def _line_interps(pkg: ME3Package, seq_uid: int, max_hops: int = 4) -> Dict[int,
                 continue
             if hops >= max_hops:
                 continue
-            op_props = props if uid == evt.uindex else parse_export_properties(pkg, op)[0]
+            op_props = props if uid == evt.uindex else export_properties_inherited(pkg, op)
             for ol in op_props.get("OutputLinks") or []:
                 if not isinstance(ol, PropertyCollection):
                     continue
@@ -270,7 +270,7 @@ def list_start_conversations(pkg: ME3Package) -> List[StartConversation]:
     set_sources: Optional[Dict[int, List[int]]] = None
     for cls in START_CLASSES:
         for act in pkg.find_exports_by_class(cls):
-            props, _ = parse_export_properties(pkg, act)
+            props = export_properties_inherited(pkg, act)
             conv = props.get("Conv", 0)
             if not isinstance(conv, int) or conv == 0:
                 continue
