@@ -635,6 +635,34 @@ def check_cutscene_gestures() -> None:
     print(f"[PASS] ME3 cutscene Drinking.InterpData_1: {len(arms)} characters in their starting poses with {total} gestures")
 
 
+def check_me1_squad_mates() -> None:
+    """The first game's squad mates, which no level places, are built from their pawn types'
+    appearances: on the Citadel arrival, Ashley, Kaidan and Joker (tags with a place after the
+    name, hench_pilot_cockpit) get their body, head and hair, the morph's parameters on Joker's
+    head and cap."""
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    props = bpy.context.scene.me3_props
+    props.me3_root = LE_ROOT
+    props.game = "ME1"
+    assert bpy.ops.me3.scan_install() == {"FINISHED"}
+    assert bpy.ops.import_scene.me3_cutscene(
+        filepath=_cooked("ME1", "BIOA_STA20_A_Arrival_CIN"), cutscene="ANIMCUTSCENE_STA_20_A_Arrival_SEQ04.InterpData_1",
+    ) == {"FINISHED"}
+    arms = {o["me3_group"]: o for o in bpy.data.objects if o.type == "ARMATURE" and "me3_group" in o}
+    squad = {g: a.get("me3_squad_member") for g, a in arms.items()}
+    assert squad == {"Ash_": "BIOG_HumanFemale_Hench_C", "Joker_": "BIOG_Pilot_Hench_C",
+                     "Kaiden1_": "BIOG_HumanMale_Hench_C", "PC_": None}, squad
+    parts = {g: sorted(c.name.rsplit("_", 1)[-1] for c in a.children if c.type == "MESH") for g, a in arms.items() if squad[g]}
+    assert all(len(p) == 3 and {"Hair", "Head"} <= set(p) for p in parts.values()), parts  # body, head, hair
+    body = next(c for c in arms["Ash_"].children if c.type == "MESH" and not c.name.endswith(("_Head", "_Hair")))
+    assert [s.material.name for s in body.material_slots] == ["HMF_ARM_HVYa_MAT_11a"], [s.material.name for s in body.material_slots]
+    joker = {c.name.rsplit("_", 1)[-1]: c for c in arms["Joker_"].children if c.type == "MESH"}
+    assert all(s.material.name.endswith(".hench_pilot") for part in ("Head", "Hair") for s in joker[part].material_slots), (
+        [s.material.name for s in joker["Hair"].material_slots])
+    assert joker["Hair"].material_slots[0].material.name.startswith("HMM_HAT_Cap_MAT_1a")
+    print(f"[PASS] ME1 squad mates from their appearances: {', '.join(f'{g} ({squad[g]})' for g in sorted(parts))}")
+
+
 def run_blender_tests() -> None:
     ext.register()
     for game, case in CASES.items():
@@ -647,6 +675,7 @@ def run_blender_tests() -> None:
     check_stage_cameras()
     check_conversations()
     check_cutscene_gestures()
+    check_me1_squad_mates()
     # The original game's kind of error for the 2007 / 2010 releases is clear, not a crash
     game_mod = _sub("me3_io.game")
     try:

@@ -125,6 +125,9 @@ class SkeletalMeshInstance:
     # morph's base head) and on the hair the morph adds. The game applies it at run time
     # (see morph_face.py).
     morph_head: Optional[Tuple[ME3Package, ExportEntry]] = None
+    # The morph's material parameters go onto material_overrides too: they are an appearance's
+    # plain instances (appearance.py), not ones cooked for this pawn with the morph's values
+    morph_materials: bool = False
     # The actor export the component belongs to, and the component's own transform relative to
     # it (None: identity). Cutscenes move the actor and keep the component offset (pawn bodies
     # sit 88 units below the actor).

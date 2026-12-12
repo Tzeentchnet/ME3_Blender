@@ -34,6 +34,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
+from .appearance import find_squad_type
 from .level import actor_index, compose_ue3_matrix, mul_ue3_row_matrices
 from .light_rig import LightingKey, parse_lighting_keys
 from .package import ExportEntry, ME3Package
@@ -1274,10 +1275,15 @@ def _is_pawn_class(class_name: str) -> bool:
 
 def find_squad_member(resolver, tag: str) -> Optional[Tuple[ME3Package, int]]:
     """(henchman package, export uindex) of the squad mate `tag` names (hench_liara): the actor
-    with that tag in its henchman package, else the package's one placed pawn. None when the tag
+    with that tag in its henchman package, else the package's one placed pawn. The first game
+    has no henchman packages: there it is the squad mate's pawn type (hench_asari in
+    BIOG_Asari_Hench_C), whose appearance gives its meshes (appearance.py). None when the tag
     isn't a squad mate's or the game has no such package."""
     if resolver is None:
         return None
+    if getattr(getattr(resolver, "game", None), "number", 0) == 1:
+        hit = find_squad_type(resolver, tag)
+        return (hit[0], hit[1].uindex) if hit is not None else None
     for name in squad_package_names(tag):
         try:
             pkg = resolver.get_package(name)

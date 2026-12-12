@@ -22,6 +22,7 @@ from ..me3_io.level import (
     select_streaming_levels,
     stage_component_uids,
 )
+from ..me3_io.morph_face import ParameterOverrides
 from ..me3_io.package import ME3Package
 
 from .ambient_builder import AmbientPoser, ensure_poses
@@ -219,7 +220,10 @@ def _apply_material_overrides(
     obj: bpy.types.Object,
     overrides: List[Optional[Tuple[ME3Package, object]]],
     mat_builder: Optional[MaterialBuilder],
+    parameters: Optional[ParameterOverrides] = None,
 ) -> None:
+    """Put the component's material instances on the object's slots, with `parameters` (a morph
+    head's) over them when given."""
     if mat_builder is None or not overrides:
         return
     for slot_idx, mat_ref in enumerate(overrides):
@@ -227,7 +231,7 @@ def _apply_material_overrides(
             try:
                 while len(obj.material_slots) <= slot_idx:
                     obj.data.materials.append(None)
-                mat = mat_builder.get_or_create_material(mat_ref[0], mat_ref[1])
+                mat = mat_builder.get_or_create_material(mat_ref[0], mat_ref[1], overrides=parameters)
                 obj.material_slots[slot_idx].link = "OBJECT"
                 obj.material_slots[slot_idx].material = mat
             except Exception as ex:

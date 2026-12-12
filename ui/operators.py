@@ -836,7 +836,7 @@ def _cinematic_message(name, stats, actors, effects, lights, keyed) -> str:
             print(f"    {group.rstrip('_')}'s face: {source}")
         for label, names in (
             ("stand-in", actors.stand_ins),
-            ("squad mates (their henchman package's model)", actors.squad),
+            ("squad mates (their henchman package's model; in the first game, their appearance)", actors.squad),
             ("in their reference pose", _posed_by_gestures(actors, "none")),
             ("gesturing over their reference pose (no starting pose)", _posed_by_gestures(actors, "over")),
             ("plot variants left out", actors.alternates),
@@ -1322,7 +1322,7 @@ def _conversation_line_message(st) -> str:
             msg += f", {len(on_marks)} on the stage's marks"
             print(f"    on the stage's marks: {', '.join(on_marks)}")
         if p.squad:
-            print(f"    squad mates on the stage's marks (their henchman package's model): {', '.join(p.squad)}")
+            print(f"    squad mates on the stage's marks (their henchman package's model; in the first game, their appearance): {', '.join(p.squad)}")
         if p.runtime or p.missing:
             print(f"    performers given at runtime or not found: {', '.join(p.runtime + p.missing)}")
     return msg + _gesture_message(st.posed, st.poses_missing, st.gestures)

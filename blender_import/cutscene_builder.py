@@ -43,6 +43,7 @@ from ..me3_io.level import (
     mul_ue3_row_matrices,
     parse_level,
 )
+from ..me3_io.appearance import appearance_instances, is_pawn_type, pawn_appearance
 from ..me3_io.light_rig import KeyLights, LightRig, key_lights, parse_light_rig
 from ..me3_io.matinee import (
     TIME_EPS,
@@ -828,7 +829,7 @@ def _build_parts(
         else:
             part_name = f"{name}_{m_exp.object_name}"
         if inst is not None:
-            extra = mesh_builder.morph_kwargs(m_pkg, m_exp, inst.morph_head, any(inst.material_overrides))
+            extra = mesh_builder.morph_kwargs(m_pkg, m_exp, inst.morph_head, any(inst.material_overrides) and not inst.morph_materials)
         else:
             extra = _face_kwargs(face, m_pkg, m_exp)
         try:
@@ -841,8 +842,19 @@ def _build_parts(
         if arm is None:
             arm = a
         if inst is not None:
-            _apply_material_overrides(mesh_obj, inst.material_overrides, mat_builder)
+            params = None
+            if inst.morph_materials:
+                morph = extra.get("morph")
+                params = extra.get("material_overrides") or (morph.overrides if morph is not None else None)
+            _apply_material_overrides(mesh_obj, inst.material_overrides, mat_builder, params)
     return arm
+
+
+def is_squad_package(name: str) -> bool:
+    """A squad mate's package: a henchman level (BioH_Liara_00) or, in the first game, the one
+    defining its pawn type (BIOG_Asari_Hench_C)."""
+    low = name.lower()
+    return low.startswith("bioh_") or (low.startswith("biog_") and low.endswith("_hench_c"))
 
 
 @dataclass
@@ -949,7 +961,15 @@ class ActorFinder:
         return actor_index(a_pkg).get(uid)
 
     def skeletal(self, a_pkg: ME3Package, uid: int) -> List[SkeletalMeshInstance]:
-        """The actor's skeletal mesh components, the body before the parts attached to it."""
+        """The actor's skeletal mesh components, the body before the parts attached to it. For the
+        first game's squad mates (find_squad_member gives their pawn type, not an actor), the parts
+        their appearance gives."""
+        exp = a_pkg.get_export(uid) if uid > 0 else None
+        if exp is not None and is_pawn_type(exp.class_name):
+            app = pawn_appearance(self.resolver, a_pkg, exp)
+            for name in app.missing:
+                note_issue(self.resolver, "squad mate appearance", f"{app.name}: {name}", FileNotFoundError("not found"))
+            return appearance_instances(app, uid, exp.object_name)
         return order_skeletal_instances([i for i in self.level(a_pkg).skeletal_instances if i.actor_uid == uid])
 
     def static(self, a_pkg: ME3Package, uid: int) -> List[StaticMeshInstance]:
@@ -1181,7 +1201,7 @@ def build_cutscene_actors(
             stats.player_faces[group.name] = face.source if face is not None else "the default Shepard's head"
         if key is not None:
             arm["me3_level_actor"] = f"{a_pkg.name}.{finder.info(a_pkg, key[1]).name}" if finder.info(a_pkg, key[1]) else a_pkg.name
-            if a_pkg.name.lower().startswith("bioh_"):
+            if is_squad_package(a_pkg.name):
                 arm["me3_squad_member"] = a_pkg.name
                 stats.squad.append(group.name)
 
