@@ -700,6 +700,40 @@ def check_me1_squad_mates() -> None:
     print(f"[PASS] ME1 squad mates from their appearances: {', '.join(f'{g} ({squad[g]})' for g in sorted(parts))}")
 
 
+def check_me2_cutscene_players() -> None:
+    """The second game's cutscenes take the player from a shared sequence's outputs: PM for the
+    male Shepard and PF for the female, whatever the group is called (Thane's son on the Citadel:
+    Shep_ and HMF_PCFem_). The female stand-in wears her head, spelled HMF_HED_PROSheppard_MDL
+    in this game. A cutscene whose only player group is HMM_PC_ (the guards' perp walk, through
+    the Player Pawn output) plays it on either Shepard."""
+    built = {}
+    for package, cutscene, player in (
+        ("BioD_CitAsL", "ANIMCUTSCENE_CitAsl_300_Success", "FEMALE"),
+        ("BioD_CitAsL", "ANIMCUTSCENE_CitAsl_300_Success", "MALE"),
+        ("BioD_CitHub_200Dialogue", "ANIMCUTSCENE_CitAsL_100_PerpWalk", "FEMALE"),
+    ):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        props = bpy.context.scene.me3_props
+        props.me3_root = LE_ROOT
+        props.game = "ME2"
+        assert bpy.ops.me3.scan_install() == {"FINISHED"}
+        assert bpy.ops.import_scene.me3_cutscene(
+            filepath=_cooked("ME2", package), cutscene=cutscene, player=player, import_materials=False,
+        ) == {"FINISHED"}
+        arms = {o["me3_group"]: o for o in bpy.data.objects if o.type == "ARMATURE" and "me3_group" in o}
+        players = {g: sorted(c.name.rsplit("_", 1)[-1] for c in a.children if c.type == "MESH")
+                   for g, a in arms.items() if "me3_player_face" in a}
+        built[(cutscene, player)] = players
+        meshes = sorted({c.data.name for a in arms.values() if "me3_player_face" in a for c in a.children if c.type == "MESH"})
+        if player == "FEMALE":
+            assert any("HMF_HED_PROSheppard_MDL" in m for m in meshes), meshes
+    assert list(built[("ANIMCUTSCENE_CitAsl_300_Success", "FEMALE")]) == ["HMF_PCFem_"], built
+    assert list(built[("ANIMCUTSCENE_CitAsl_300_Success", "MALE")]) == ["Shep_"], built
+    assert list(built[("ANIMCUTSCENE_CitAsL_100_PerpWalk", "FEMALE")]) == ["HMM_PC_"], built
+    print("[PASS] ME2 cutscene players from the shared sequence: PF -> HMF_PCFem_ (her head), PM -> Shep_, "
+          "Player Pawn's HMM_PC_ on a female Shepard")
+
+
 def run_blender_tests() -> None:
     ext.register()
     for game, case in CASES.items():
@@ -714,6 +748,7 @@ def run_blender_tests() -> None:
     check_cutscene_gestures()
     check_me1_squad_mates()
     check_me1_conversation_characters()
+    check_me2_cutscene_players()
     # The original game's kind of error for the 2007 / 2010 releases is clear, not a crash
     game_mod = _sub("me3_io.game")
     try:

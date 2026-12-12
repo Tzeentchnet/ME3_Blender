@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
 from .appearance import find_squad_type
 from .level import actor_index, compose_ue3_matrix, mul_ue3_row_matrices
@@ -452,6 +452,12 @@ class GroupBinding:
     actors: List[int] = field(default_factory=list)  # export/import uindices (SeqVar_Object.ObjValue)
     tags: List[str] = field(default_factory=list)  # BioSeqVar_ObjectFindByTag tags
     player: bool = False  # SeqVar_Player
+    # "HMM" / "HMF" when the variable holds the player only for that Shepard (the second game's
+    # PM / PF outputs of its shared player-and-squad sequence), else ""
+    player_kind: str = ""
+    # Actors or tags found through what a sequence writes into the variable (any of its
+    # branches: a plot's stand-in, a placeholder): a group's own m_nmSFXFindActor goes first
+    from_outputs: bool = False
 
 
 @dataclass(slots=True)
@@ -1002,12 +1008,108 @@ def _set_object_sources(pkg: ME3Package) -> Dict[int, List[int]]:
     return out
 
 
+# Outputs of a shared Kismet sequence that hold the player, by the label of the variable inside
+# it. The second game's cutscenes take the player and the squad from one shared sequence
+# (SequenceReference links PM, PF, H1M, H1F, ..., Player Pawn, First Henchman, ...): PM and PF
+# copy SeqVar_Player for a male or a female Shepard (a BioSeqAct_PMCheckConditional picks which),
+# Player Pawn is found in the squad's member list at runtime, and the henchmen are the runtime
+# squad's (BioSeqAct_GetSquadInfo), which no data names.
+PLAYER_OUTPUT_KINDS = {"pm": "HMM", "pf": "HMF", "player pawn": ""}
+
+
+def _sequence_outputs(pkg: ME3Package) -> Dict[int, List[Tuple[int, str]]]:
+    """Variable uindex -> the variables a Kismet sequence writes into it: [(SeqVar_External
+    uindex, its lower-cased VariableLabel)].
+
+    A sequence (or a SequenceReference playing a shared one) links an outside variable to its
+    SeqVar_External through a variable link (LinkVar); when a SeqAct_SetObject inside writes that
+    external, the outside variable is the sequence's output. Inputs (externals nothing inside
+    writes) are left out, so a variable is never bound to what another caller passes in."""
+    out = pkg.memo.get("sequence_outputs")
+    if out is not None:
+        return out  # type: ignore[return-value]
+    out = {}
+    written = {t for t in _set_object_sources(pkg)}
+    externals: Dict[Tuple[int, str], ExportEntry] = {}
+    for e in pkg.find_exports_by_class("SeqVar_External"):
+        if e.uindex in written:
+            externals[(e.outer_index, _obj_name(e).lower())] = e
+    if externals:
+        holders = list(pkg.find_exports_by_class("SequenceReference")) + list(pkg.find_exports_by_class("Sequence"))
+        for h in holders:
+            try:
+                props = export_properties_inherited(pkg, h)
+            except Exception:
+                continue
+            seq = props.get("oSequenceReference", 0) if h.class_name == "SequenceReference" else h.uindex
+            if not isinstance(seq, int) or seq <= 0:
+                continue
+            for vl in props.get("VariableLinks", []) or []:
+                if not isinstance(vl, PropertyCollection):
+                    continue
+                ext = externals.get((seq, str(vl.get("LinkVar", "") or "").lower()))
+                if ext is None:
+                    continue
+                label = str(export_properties_inherited(pkg, ext).get("VariableLabel", "") or "").lower()
+                for u in _uids(vl.get("LinkedVariables")):
+                    out.setdefault(u, []).append((ext.uindex, label))
+    pkg.memo["sequence_outputs"] = out
+    return out
+
+
+def _named_variables(pkg: ME3Package) -> Dict[Tuple[int, str], List[int]]:
+    """(sequence uindex, lower-cased VarName) -> the variables with that name directly in it: what
+    a SeqVar_ScopedNamed or SeqVar_Named (FindVarName) stands for."""
+    out = pkg.memo.get("named_variables")
+    if out is None:
+        out = {}
+        for e in pkg.exports:
+            if not e.class_name.startswith(("SeqVar_", "BioSeqVar_", "SFXSeqVar_")) or e.class_name in ("SeqVar_ScopedNamed", "SeqVar_Named"):
+                continue
+            # VarName is rare: read it only from exports that have properties to read
+            try:
+                name = parse_export_properties(pkg, e)[0].get("VarName")
+            except Exception:
+                continue
+            if name is not None and str(name) not in ("", "None"):
+                out.setdefault((e.outer_index, str(name).lower()), []).append(e.uindex)
+        pkg.memo["named_variables"] = out
+    return out  # type: ignore[return-value]
+
+
+def _named_sources(pkg: ME3Package, v_exp: ExportEntry, props: PropertyCollection) -> List[int]:
+    """The variables a SeqVar_ScopedNamed / SeqVar_Named names: those with its FindVarName in its
+    own sequence or the nearest enclosing one that has any (a SeqVar_Named searches the whole
+    level: any sequence of the package, when its own chain has none)."""
+    want = str(props.get("FindVarName", "") or "").lower()
+    if want in ("", "none"):
+        return []
+    named = _named_variables(pkg)
+    seq = v_exp.outer_index
+    while seq > 0:
+        hit = named.get((seq, want))
+        if hit:
+            return [u for u in hit if u != v_exp.uindex]
+        s_exp = pkg.get_export(seq)
+        seq = s_exp.outer_index if s_exp is not None and s_exp.class_name.endswith("Sequence") else 0
+    if v_exp.class_name == "SeqVar_Named":
+        return [u for (s, n), uids in named.items() if n == want for u in uids if u != v_exp.uindex]
+    return []
+
+
 def _variable_binding(pkg: ME3Package, var_uids: Sequence[int], set_sources: Optional[Dict[int, List[int]]] = None) -> GroupBinding:
     b = GroupBinding()
     seen = set()
-    todo = list(var_uids)
+    # (variable, reached through a sequence's output): what an output's chain finds is marked
+    # (GroupBinding.from_outputs)
+    todo: List[Tuple[int, bool]] = [(u, False) for u in var_uids]
+    kinds: Set[str] = set()
+
+    def push(uids: Iterable[int], via: bool) -> None:
+        todo.extend((u, via) for u in uids)
+
     while todo:
-        uid = todo.pop(0)
+        uid, via = todo.pop(0)
         if uid in seen:
             continue
         seen.add(uid)
@@ -1025,21 +1127,43 @@ def _variable_binding(pkg: ME3Package, var_uids: Sequence[int], set_sources: Opt
             for name in vprops.get("m_aRealPriorities") or []:
                 if str(name) not in ("", "None") and str(name) not in b.tags:
                     b.tags.append(str(name))
+                    b.from_outputs |= via
             continue
         if cls == "SeqVar_External":
             # A sequence's input: what its holder links to the variable outside
-            todo.extend(_external_sources(pkg, v_exp, vprops))
+            push(_external_sources(pkg, v_exp, vprops), via)
+            continue
+        if cls in ("SeqVar_ScopedNamed", "SeqVar_Named"):
+            # Stands for the variable of that name (VarName) in an enclosing sequence
+            push(_named_sources(pkg, v_exp, vprops), via)
             continue
         obj = vprops.get("ObjValue", 0)
         tag = vprops.get("m_sObjectTagToFind")
         if isinstance(obj, int) and obj != 0:
             if obj not in b.actors:
                 b.actors.append(obj)
+                b.from_outputs |= via
         elif tag is not None and str(tag) != "None":
-            b.tags.append(str(tag))
-        elif set_sources:
-            # Empty in the package: filled at runtime by a SeqAct_SetObject
-            todo.extend(set_sources.get(uid, ()))
+            if str(tag).lower() == "player":
+                b.player = True  # the second game finds the player by its Tag
+            elif str(tag) not in b.tags:
+                b.tags.append(str(tag))
+                b.from_outputs |= via
+        else:
+            # Empty in the package: filled at runtime by a SeqAct_SetObject, or as the output of
+            # a sequence that writes it (the player from the second game's shared sequence)
+            if set_sources:
+                push(set_sources.get(uid, ()), via)
+            for ext, label in _sequence_outputs(pkg).get(uid, ()):
+                if label in PLAYER_OUTPUT_KINDS:
+                    b.player = True
+                    kinds.add(PLAYER_OUTPUT_KINDS[label])
+                elif set_sources:
+                    # What the sequence writes into it, in one branch or another: a variable
+                    # bound in the package (a stunt actor, a placeholder), or another runtime source
+                    push(set_sources.get(ext, ()), True)
+    if b.player and len(kinds) == 1:
+        b.player_kind = next(iter(kinds))
     return b
 
 

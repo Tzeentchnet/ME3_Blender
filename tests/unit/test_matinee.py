@@ -281,6 +281,88 @@ def test_set_object_bindings_and_actor_groups(actors_pkg):
 
 
 @pytest.fixture(scope="module")
+def shared_sequence_pkg():
+    """The second game's way of handing a cutscene the player and the squad: the cutscene's
+    sequence plays a shared sequence (SequenceReference) whose outputs PM and PF copy SeqVar_Player
+    and whose H1M copies a variable only the runtime squad fills; a group named by a scoped named
+    variable of the enclosing sequence; a group found by the Tag Player; an input the shared
+    sequence only reads."""
+    b = PccBuilder()
+    cls = {n: b.add_import("Engine", "Class", n) for n in (
+        "Sequence", "SequenceReference", "InterpData", "InterpGroup", "InterpTrackAnimControl", "InterpTrackMove",
+        "SeqAct_Interp", "SeqAct_SetObject", "SeqVar_Object", "SeqVar_Player", "SeqVar_External", "SeqVar_ScopedNamed",
+        "BioSeqVar_ObjectFindByTag", "SkeletalMeshActor",
+    )}
+    net = struct.pack("<i", 0)
+
+    def export(cls_name, name, props, outer=0):
+        return b.add_export(cls[cls_name], name, data=net + props, outer=outer)
+
+    def link(desc, *uids, var=""):
+        p = Props(b).str("LinkDesc", desc).array("LinkedVariables", len(uids), _objs(*uids))
+        if var:
+            p.name("LinkVar", var)
+        return p.end()
+
+    actor = export("SkeletalMeshActor", "SkeletalMeshActor", Props(b).end())
+    main = export("Sequence", "Main_Sequence", Props(b).end())
+    boss = export("SeqVar_Object", "SeqVar_Object_Boss", Props(b).object("ObjValue", actor).name("VarName", "oBoss").end(), outer=main)
+    sub = export("Sequence", "ANIMCUTSCENE_Shared", Props(b).end(), outer=main)
+    shared = export("Sequence", "Sequence_Shared", Props(b).end(), outer=main)
+    ext = {label: export("SeqVar_External", f"SeqVar_External_{label}", Props(b).str("VariableLabel", label).end(), outer=shared)
+           for label in ("PM", "PF", "H1M", "Hench", "Stunt")}
+    player = export("SeqVar_Player", "SeqVar_Player", Props(b).end(), outer=shared)
+    squad = export("SeqVar_Object", "SeqVar_Object_Squad", Props(b).end(), outer=shared)
+    stunt = export("SeqVar_Object", "SeqVar_Object_Stunt", Props(b).object("ObjValue", actor).end(), outer=shared)
+    for target, value in ((ext["PM"], player), (ext["PF"], player), (ext["H1M"], squad), (ext["Stunt"], stunt)):
+        vl = link("Target", target) + link("Value", value)
+        export("SeqAct_SetObject", "SeqAct_SetObject", Props(b).array("VariableLinks", 2, vl).end(), outer=shared)
+    v = {n: export("SeqVar_Object", f"SeqVar_Object_{n}", Props(b).end(), outer=sub) for n in ("PM", "PF", "H1", "In", "St")}
+    refs = [link(label, v[n], var=f"SeqVar_External_{label}")
+            for label, n in (("PM", "PM"), ("PF", "PF"), ("H1M", "H1"), ("Hench", "In"), ("Stunt", "St"))]
+    export("SequenceReference", "SequenceReference", Props(b).object("oSequenceReference", shared)
+           .array("VariableLinks", len(refs), b"".join(refs)).end(), outer=sub)
+    scoped = export("SeqVar_ScopedNamed", "SeqVar_ScopedNamed", Props(b).name("FindVarName", "oBoss").end(), outer=sub)
+    find = export("BioSeqVar_ObjectFindByTag", "BioSeqVar_ObjectFindByTag", Props(b).str("m_sObjectTagToFind", "Player").end(), outer=sub)
+    key = Props(b).name("AnimSeqName", "x").end()
+    names = {"Shep_": v["PM"], "HMF_PCFem_": v["PF"], "HMM_Hench1_": v["H1"], "Boss_": scoped, "Input_": v["In"], "Stunt_": v["St"], "Player": find}
+    groups = []
+    for n in names:
+        if n == "Player":
+            t = export("InterpTrackMove", "Move", Props(b).struct(
+                "PosTrack", "InterpCurveVector", _curve(b, _point(b, 0.0, (0.0, 0.0, 0.0)))).end())
+        else:
+            t = export("InterpTrackAnimControl", "Anim", Props(b).array("AnimSeqs", 1, key).end())
+        groups.append(export("InterpGroup", "InterpGroup", Props(b).name("GroupName", n).array("InterpTracks", 1, _objs(t)).end()))
+    data = export("InterpData", "InterpData", Props(b).array("InterpGroups", len(groups), _objs(*groups))
+                  .float("InterpLength", 5.0).end(), outer=sub)
+    links = [link("Data", data)] + [link(n, u) for n, u in names.items()]
+    export("SeqAct_Interp", "SeqAct_Interp", Props(b).array("VariableLinks", len(links), b"".join(links)).end(), outer=sub)
+    return ME3Package("Shared.pcc", raw_bytes=b.build()), actor
+
+
+def test_shared_sequence_outputs(shared_sequence_pkg):
+    pkg, actor = shared_sequence_pkg
+    cs = parse_cutscenes(pkg)[0]
+    shep, fem = cs.group("Shep_").binding, cs.group("HMF_PCFem_").binding
+    assert shep.player and shep.player_kind == "HMM" and not shep.actors
+    assert fem.player and fem.player_kind == "HMF"
+    # The runtime squad's slot stays unbound, and so does a variable the shared sequence only reads
+    for name in ("HMM_Hench1_", "Input_"):
+        b = cs.group(name).binding
+        assert not (b.player or b.actors or b.tags), name
+    boss = cs.group("Boss_").binding
+    assert boss.actors == [actor] and not boss.from_outputs  # the enclosing sequence's oBoss
+    # An actor the shared sequence writes into the output (one branch's stand-in) is marked
+    stunt = cs.group("Stunt_").binding
+    assert stunt.actors == [actor] and stunt.from_outputs
+    tagged = cs.group("Player").binding
+    assert tagged.player and tagged.tags == [] and tagged.player_kind == ""
+    assert [g.name for g in cs.actor_groups()] == ["Shep_", "HMF_PCFem_", "Boss_", "Stunt_"]
+    assert [g.name for g in cs.placed_groups()] == []  # the player is placed by the game
+
+
+@pytest.fixture(scope="module")
 def move_pkg():
     """Cameras keyed with their own Move track, one per MoveFrame: world (bound to a camera actor
     with its own FOV), relative to the camera actor found by tag in the level, relative to the

@@ -56,6 +56,7 @@ from ..me3_io.matinee import (
     dof_at,
     euler_to_rotator,
     find_squad_member,
+    find_tagged_actor,
     group_toggle,
     group_visibility,
     light_color,
@@ -546,12 +547,14 @@ def _build_stage_cameras(
 # The player is filled in at runtime (SeqVar_Player). Stand-in: the casual outfit, then the
 # default Shepard's own head (and hair): unique heads, not morphs. A custom Shepard (a save's
 # morph head) wears the character creator's base head instead, named by PLAYER_BASE_FACES'
-# m_oBaseHead, with the morph applied and the morph's hair.
+# m_oBaseHead, with the morph applied and the morph's hair. A mesh name may list alternatives
+# (a|b), the first one the package has wins.
 PLAYER_STAND_INS = {
     "HMM": (("BIOG_HMM_ARM_CTH_R", "HMM_ARM_CTHa_MDL"), ("BIOG_HMM_HED_PROMorph", "HMM_HED_PROSheppard_MDL")),
     "HMF": (
         ("BIOG_HMF_ARM_CTH_R", "HMF_ARM_CTHa_MDL"),
-        ("BIOG_HMF_HED_PROMorph_R", "HMF_HED_PROShepard_MDL"),
+        # The first two games spell her head with two p's, as his is in all three
+        ("BIOG_HMF_HED_PROMorph_R", "HMF_HED_PROShepard_MDL|HMF_HED_PROSheppard_MDL"),
         ("BIOG_HMF_HIR_PRO", "HMF_HIR_PROShepard_MDL"),
     ),
 }
@@ -562,6 +565,19 @@ PLAYER_BASE_FACES = {
     "HMM": ("BIOG_MORPH_FACE", "Player_Base_Male"),
     "HMF": ("BIOG_MORPH_FACE", "Player_Base_Female"),
 }
+
+
+def _is_player_group(group: InterpGroup) -> bool:
+    return (group.binding.player or group.find_actor.lower() == "player") and not group.binding.actors
+
+
+def _player_group_kind(group: InterpGroup) -> str:
+    """"HMM" / "HMF": the Shepard a player group is for, by its link (the second game's PM / PF)
+    or its name (HMM_PC_ / HMF_PC_); "" when neither says."""
+    if group.binding.player_kind:
+        return group.binding.player_kind
+    upper = group.name.upper()
+    return "HMF" if upper.startswith("HMF") else "HMM" if upper.startswith("HMM") else ""
 
 
 @dataclass
@@ -925,6 +941,16 @@ class ActorFinder:
                 self._located[group.uindex] = hit
                 return hit
             try:
+                hit = None
+                if group.binding.from_outputs and group.find_actor and group.find_actor.lower() != "player":
+                    # What a sequence writes into the variable may be another branch's (a
+                    # placeholder TargetPoint, the stunt actor when the squad mate is away): the
+                    # actor the group names by tag (hench_ashley) goes first
+                    uid = find_tagged_actor(self.pkg, group.find_actor)
+                    hit = (self.pkg, uid) if uid else (self.find_tagged([group.find_actor]) or self.squad_member([group.find_actor]))
+                    if hit is not None:
+                        self._located[group.uindex] = hit
+                        return hit
                 hit = locate_group_actor(self.pkg, group)
                 tags = ([group.find_actor] if group.find_actor else []) + group.binding.tags
                 if hit is None and tags and not group.binding.player and group.find_actor.lower() != "player":
@@ -1105,6 +1131,11 @@ def build_cutscene_actors(
             groups += [(g, False) for g in cs.placed_groups()]
         if gesturing:
             groups += [(g, False) for g in cs.gesture_groups()]
+    # Which Shepard each player group is for: its link says (PM / PF) or its name does (HMM_PC_ /
+    # HMF_PC_). A cutscene whose player groups name one Shepard only plays them on either (the
+    # variable holds the player, whoever it is), so they take the Shepard asked for.
+    player_kinds = {g.uindex: _player_group_kind(g) for g, _ in groups if _is_player_group(g)}
+    either = len({k for k in player_kinds.values() if k}) < 2
     for group, animated in groups:
         name = _display_name(group)
         comp_local = None
@@ -1116,9 +1147,10 @@ def build_cutscene_actors(
         level_names: Set[str] = set()
         a_pkg = pkg
         hidden_in_level = False
-        if (group.binding.player or group.find_actor.lower() == "player") and not group.binding.actors:
-            upper = group.name.upper()
-            kind = "HMF" if upper.startswith("HMF") else "HMM" if upper.startswith("HMM") else ("HMF" if want_player == "FEMALE" else "HMM")
+        if _is_player_group(group):
+            kind = player_kinds.get(group.uindex, "")
+            if not kind or (either and not group.binding.player_kind):
+                kind = "HMF" if want_player == "FEMALE" else "HMM"
             if not characters or want_player == "NONE" or (want_player == "FEMALE") != (kind == "HMF"):
                 stats.skipped.append(group.name)
                 continue
@@ -1130,7 +1162,8 @@ def build_cutscene_actors(
                 if i > 0 and face is not None:
                     break  # the face's base head and hair below
                 p_pkg = resolver.get_package(p_name)
-                m_exp = next((e for e in p_pkg.find_exports_by_class("SkeletalMesh") if e.object_name == m_name), None) if p_pkg else None
+                meshes = {e.object_name: e for e in p_pkg.find_exports_by_class("SkeletalMesh")} if p_pkg else {}
+                m_exp = next((meshes[n] for n in m_name.split("|") if n in meshes), None)
                 if m_exp is None:
                     note_issue(resolver, "cutscene stand-in", f"{p_name}.{m_name}", FileNotFoundError("not found"))
                     continue
