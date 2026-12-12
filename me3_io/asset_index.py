@@ -19,12 +19,17 @@ Reading a package's tables decodes only the blocks that hold them (ME3Package ta
 install indexes in under two minutes, and the index is cached (AssetIndex.save / load_cached).
 The index also keeps, for each level package, how many cutscenes and conversations it holds and
 whether it streams levels itself, which the sidebar lists by map. No Blender here: me3_io only.
+
+The Legendary Edition's three games are the same files in every install, so the add-on ships
+their indexes (SHIPPED_DIR, tools/build_asset_indexes.py): one fits an install whose packages
+have the same names and sizes (content_signature), wherever it lies; a mod changes that.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import lzma
 import os
 import re
 import threading
@@ -34,8 +39,12 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .package import ME3Package
 
-# Bump when the categories or groups change: a cache of another version is read again
-INDEX_VERSION = 2
+# Bump when the categories or groups change: a cache of another version is read again, and the
+# shipped indexes must be built again (tools/build_asset_indexes.py)
+INDEX_VERSION = 3
+
+# The indexes shipped with the add-on: <game key>.assets.xz
+SHIPPED_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "asset_indexes")
 
 # (id, label, description, Blender icon)
 CATEGORIES: Tuple[Tuple[str, str, str, str], ...] = (
@@ -115,6 +124,10 @@ _CHARACTER_PACKAGES: Tuple[Tuple[re.Pattern, str], ...] = (
 
 # Packages not worth reading: a GUID table, and the first game's sound sets
 _SKIP_PACKAGES = re.compile(r"^(guidcache.*|snd_.*)$")
+# A package's other languages: the second game's Startup_DEU, Startup_FRA (English is Startup_INT),
+# the first game's Garrus_SS_DE, Garrus_SS_RA (English: Garrus_SS). An install may hold only some,
+# and they add no assets, so the index leaves them out
+_LANGUAGE_SUFFIX = re.compile(r"^(.+)_(deu|esn|fra|ita|jpn|pol|rus|cze|hun|de|fr|it|es|pl|plpc|ra|ru)$")
 
 # Export classes a package's summary counts
 _LEVEL_CLASSES = {
@@ -159,6 +172,7 @@ class PackageInfo:
 class AssetIndex:
     game: str = ""  # the game profile's key
     signature: str = ""  # install_signature when built
+    content: str = ""  # content_signature when built: what a shipped index is matched by
     entries: List[AssetEntry] = field(default_factory=list)
     packages: Dict[str, PackageInfo] = field(default_factory=dict)  # lower-case package name ->
     errors: List[Tuple[str, str]] = field(default_factory=list)  # (package, error)
@@ -185,6 +199,7 @@ class AssetIndex:
             "version": INDEX_VERSION,
             "game": self.game,
             "signature": self.signature,
+            "content": self.content,
             "entries": [[e.name, e.path, e.kind, e.category, e.group, e.package, e.copies, e.label] for e in self.entries],
             "packages": {k: asdict(v) for k, v in self.packages.items()},
             "errors": self.errors,
@@ -197,6 +212,7 @@ class AssetIndex:
         return cls(
             game=d["game"],
             signature=d["signature"],
+            content=d.get("content", ""),
             entries=[AssetEntry(*row) for row in d["entries"]],
             packages={k: PackageInfo(**v) for k, v in d["packages"].items()},
             errors=[tuple(e) for e in d.get("errors", [])],
@@ -469,10 +485,44 @@ def _read_tables(resolver, stem: str) -> Tuple[Optional[ME3Package], int]:
     return ME3Package(loc, tables_only=True), os.path.getsize(loc)
 
 
+def language_variants(stems: Iterable[str]) -> set:
+    """The lower-case names among `stems` that are a package's other languages: <name>_<language>
+    where the name has two languages or more (Startup_DEU and Startup_FRA, Garrus_SS_DE and
+    Garrus_SS_RA), so a name that merely ends like one is kept."""
+    bases: Dict[str, List[str]] = {}
+    for s in stems:
+        m = _LANGUAGE_SUFFIX.match(s.lower())
+        if m:
+            bases.setdefault(m.group(1), []).append(s.lower())
+    return {s for found in bases.values() if len(found) > 1 for s in found}
+
+
 def indexed_packages(resolver) -> List[str]:
-    """The lower-case package names an index reads: all but localisation, GUID and sound packages."""
+    """The lower-case package names an index reads: all but localisation, GUID and sound packages
+    and other languages' packages."""
     game = resolver.game
-    return sorted(s for s in resolver.pcc_index if not game.is_localization(s) and not _SKIP_PACKAGES.match(s))
+    stems = [s for s in resolver.pcc_index if not game.is_localization(s) and not _SKIP_PACKAGES.match(s)]
+    other_languages = language_variants(stems)
+    return sorted(s for s in stems if s not in other_languages)
+
+
+def content_signature(resolver) -> str:
+    """Changes when what the index reads does: the indexed packages' names (as their files spell
+    them) and sizes; a package in a DLC archive, the archive's name and size. Unlike
+    install_signature it leaves out the folder and the files' times, so one game's files give
+    the same signature in every install: what a shipped index is matched by."""
+    h = hashlib.sha1()
+    h.update(f"{INDEX_VERSION}|{resolver.game.key}\n".encode())
+    for stem in indexed_packages(resolver):
+        kind, loc = resolver.pcc_index[stem]
+        path = loc if kind == "disk" else getattr(loc[0], "path", "")
+        try:
+            size = str(os.path.getsize(path))
+        except OSError:
+            size = "?"
+        where = "" if kind == "disk" else f"|{os.path.basename(path)}"
+        h.update(f"{resolver.display_name(stem)}{where}|{size}\n".encode())
+    return h.hexdigest()
 
 
 def install_signature(resolver) -> str:
@@ -538,6 +588,7 @@ def build_index(
         raise IndexCancelled()
     index = assemble_index(resolver, results)
     index.signature = signature
+    index.content = content_signature(resolver)
     return index
 
 
@@ -618,5 +669,48 @@ def load_cached(path: str, resolver, signature: Optional[str] = None) -> Optiona
     if index.game != resolver.game.key:
         return None
     if index.signature != (signature if signature is not None else install_signature(resolver)):
+        return None
+    return index
+
+
+# ---------------------------------------------------------------------------
+# Shipped indexes
+# ---------------------------------------------------------------------------
+
+
+def shipped_file(game_key: str, folder: str = SHIPPED_DIR) -> str:
+    return os.path.join(folder, f"{game_key}.assets.xz")
+
+
+def save_shipped(index: AssetIndex, folder: str = SHIPPED_DIR) -> str:
+    """Write `index` as the shipped index of its game (LZMA JSON), without its install signature,
+    which names the folder it was built in. Returns the file written."""
+    if not index.content:
+        raise ValueError("the index has no content signature (build it with build_index)")
+    d = index.to_json()
+    d["signature"] = ""
+    os.makedirs(folder, exist_ok=True)
+    path = shipped_file(index.game, folder)
+    tmp = path + ".tmp"
+    with lzma.open(tmp, "wt", encoding="utf-8", preset=9 | lzma.PRESET_EXTREME) as f:
+        json.dump(d, f, separators=(",", ":"))
+    os.replace(tmp, path)
+    return path
+
+
+def load_shipped(resolver, folder: str = SHIPPED_DIR, content: Optional[str] = None) -> Optional[AssetIndex]:
+    """The shipped index of the resolver's game when it fits the install (same content
+    signature: the same packages, unmodded), else None."""
+    path = shipped_file(resolver.game.key, folder)
+    if not os.path.isfile(path):
+        return None
+    try:
+        with lzma.open(path, "rt", encoding="utf-8") as f:
+            index = AssetIndex.from_json(json.load(f))
+    except (OSError, EOFError, lzma.LZMAError, ValueError, KeyError, TypeError):
+        return None
+    if index.game != resolver.game.key or not index.content:
+        return None
+    if index.content != (content if content is not None else content_signature(resolver)):
         return None
     return index

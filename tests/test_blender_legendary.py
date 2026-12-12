@@ -734,8 +734,88 @@ def check_me2_cutscene_players() -> None:
           "Player Pawn's HMM_PC_ on a female Shepard")
 
 
+def check_scan_restore() -> None:
+    """A scan comes back in new scenes, after a restart and in a reopened file, from the cache;
+    with an empty cache, an unmodded install's index is the shipped one."""
+    assets = _sub("ui.assets")
+    operators = _sub("ui.operators")
+    ai = _sub("me3_io.asset_index")
+    cache = tempfile.mkdtemp(prefix="me3_scan_restore_", dir=OUT_DIR)
+    real_cache_dir = assets.cache_dir
+    assets.cache_dir = lambda: cache
+    try:
+        assets.clear_index_jobs()
+        operators.clear_resolver_cache()
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        props = bpy.context.scene.me3_props
+        props.me3_root = LE_ROOT
+        props.game = "ME1"
+        assert bpy.ops.me3.scan_install() == {"FINISHED"}
+        job = assets.current_job(bpy.context)
+        shipped = os.path.isfile(ai.shipped_file("LE1"))
+        assert job.state == "ready", job.state
+        if shipped:  # read nothing: the shipped index fits the install, and is now its cache
+            assert "shipped" in job.message, job.message
+            assert os.path.isfile(job.cache_path)
+        n_levels = len(props.level_items)
+        assert assets.scan_records()[0]["game"] == "ME1"
+
+        def new_scene(name):
+            scene = bpy.data.scenes.new(name)
+            assert len(scene.me3_props.level_items) == 0
+            return scene
+
+        # A new scene (no folder set anywhere): the last scan's folder and game, and its lists
+        s2 = new_scene("Restore2")
+        assert assets.restore_scan(s2)
+        p2 = s2.me3_props
+        assert (p2.game, os.path.normpath(p2.me3_root)) == ("ME1", os.path.normpath(LE_ROOT))
+        assert len(p2.level_items) == n_levels
+        assert assets.current_index(assets.scene_context(s2)) is job.index  # the loaded index, shared
+        assert not assets.restore_scan(s2)  # nothing left to restore
+
+        # A new session: nothing in memory, the index from the cache
+        assets.clear_index_jobs()
+        operators.clear_resolver_cache()
+        s3 = new_scene("Restore3")
+        assert "from the cache" in assets.restore_scan(s3)
+        assert len(s3.me3_props.level_items) == n_levels
+
+        # The folder set, Game on Auto: the folder's latest scan (Mass Effect 1, not Auto's 3)
+        s4 = new_scene("Restore4")
+        s4.me3_props.me3_root = LE_ROOT
+        assert assets.restore_scan(s4) and s4.me3_props.game == "ME1"
+        # A game never scanned: nothing
+        s5 = new_scene("Restore5")
+        s5.me3_props.me3_root = LE_ROOT
+        s5.me3_props.game = "ME2"
+        assert not assets.restore_scan(s5) and len(s5.me3_props.level_items) == 0
+
+        # A saved file reopened in a new session: its lists are kept (browsed category, ticks), the
+        # index comes back
+        p2.browse = "WEAPON"
+        assert len(p2.asset_items) > 0
+        p2.asset_items[0].selected = True
+        path = os.path.join(OUT_DIR, "scan_restore.blend")
+        bpy.ops.wm.save_as_mainfile(filepath=path)
+        assets.clear_index_jobs()
+        operators.clear_resolver_cache()
+        bpy.ops.wm.open_mainfile(filepath=path)
+        s2 = bpy.data.scenes["Restore2"]
+        assert assets.current_job(assets.scene_context(s2)) is None
+        assert assets.restore_scan(s2)
+        assert s2.me3_props.asset_items[0].selected and s2.me3_props.asset_items_category == "WEAPON"
+        assert assets.current_index(assets.scene_context(s2)) is not None
+    finally:
+        assets.cache_dir = real_cache_dir
+        assets.clear_index_jobs()
+    print(f"[PASS] scan restore: new scene, new session, folder on Auto, reopened file ({n_levels} levels, "
+          f"{'shipped' if shipped else 'read'} index)")
+
+
 def run_blender_tests() -> None:
     ext.register()
+    check_scan_restore()
     for game, case in CASES.items():
         run_game(game, case)
     check_terrain()

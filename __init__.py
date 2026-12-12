@@ -5,7 +5,7 @@ from __future__ import annotations
 import bpy
 from bpy.props import PointerProperty, StringProperty
 
-from .ui.assets import ASSET_CLASSES, clear_index_jobs
+from .ui.assets import ASSET_CLASSES, clear_index_jobs, on_file_loaded
 from .ui.operators import (
     IMPORT_SCENE_OT_me3_animset,
     IMPORT_SCENE_OT_me3_conversation,
@@ -75,9 +75,12 @@ def register():
         bpy.utils.register_class(cls)
     bpy.types.Scene.me3_props = PointerProperty(type=ME3SceneProperties)
     bpy.types.TOPBAR_MT_file_import.append(_menu_func_import)
+    bpy.app.handlers.load_post.append(on_file_loaded)
 
 
 def unregister():
+    if on_file_loaded in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(on_file_loaded)
     bpy.types.TOPBAR_MT_file_import.remove(_menu_func_import)
     if hasattr(bpy.types.Scene, "me3_props"):
         del bpy.types.Scene.me3_props

@@ -62,7 +62,7 @@ python tests\test_legendary_parsers.py
 & "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" --command extension build --source-dir . --output-dir dist
 ```
 
-`blender_manifest.toml` leaves `tests/`, `docs/`, `tools/`, `dist/` and dot-files out of the package. `material_graphs/` is included.
+`blender_manifest.toml` leaves `tests/`, `docs/`, `tools/`, `dist/` and dot-files out of the package. `material_graphs/` and `asset_indexes/` are included.
 
 ## Updating the material graph archives
 
@@ -73,6 +73,16 @@ The bundled archives in `material_graphs/` come from [LegendaryExplorer](https:/
 
 The script overwrites the files in `material_graphs`. LegendaryExplorer compresses its archives with Brotli, which Blender's Python can't read, so they are repacked once as LZMA.
 
+## Updating the shipped asset indexes
+
+`asset_indexes/LE1.assets.xz`, `LE2.assets.xz` and `LE3.assets.xz` are the Legendary Edition games' [asset indexes](../USAGE.md#the-asset-index), which a first scan uses instead of reading the install's packages. Build them again after changing `INDEX_VERSION`, the categories or groups, or anything else an index holds (the unit test `test_shipped_indexes_are_current` fails until you do):
+
+```powershell
+python tools/build_asset_indexes.py "<Mass Effect Legendary Edition folder>"
+```
+
+Use an unmodded install: the script skips a game with `DLC_MOD_*` folders, but can't see replaced packages. Each game takes 10 to 30 seconds.
+
 ## Project layout
 
 | Path | Purpose |
@@ -81,8 +91,9 @@ The script overwrites the files in `material_graphs`. LegendaryExplorer compress
 | `me3_io/` | Blender-independent readers: game profiles (`game.py`), `.pcc` packages, `.sfar` DLC archives, `.tfc` texture caches, UE3 properties, meshes, textures, materials, animations, levels, light-maps, and the asset index that sorts a game's models into categories (`asset_index.py`) |
 | `blender_import/` | Scene construction: coordinate conversion, mesh/armature, material, animation, level and baked-lighting builders |
 | `ui/` | Operators (`operators.py`), the Mass Explorer sidebar panels (`panels.py`), and the asset browser's index jobs and operators (`assets.py`) |
-| `tools/` | `convert_graph_archives.py`: repacks LegendaryExplorer's material graph archives (not part of the extension zip) |
+| `tools/` | `convert_graph_archives.py`: repacks LegendaryExplorer's material graph archives; `build_asset_indexes.py`: builds the shipped asset indexes (not part of the extension zip) |
 | `material_graphs/` | LegendaryExplorer's material graph archives, repacked (`LE<n>.graphs.xz`) |
+| `asset_indexes/` | The Legendary Edition games' asset indexes (`LE<n>.assets.xz`) |
 | `tests/` | `unit/`: game-free pytest suite. Parser and Blender integration scripts (need a game install) |
 | `docs/` | File formats, importer architecture, materials, roadmap and work record |
 

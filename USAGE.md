@@ -70,7 +70,7 @@ What to expect from each game:
 ## Importing levels
 
 1. Open the **Mass Explorer** tab in the 3D Viewport sidebar.
-2. Click **Scan Game Installation**. This finds every `.pcc` and `.tfc` in `CookedPCConsole` and in the DLC, and lists the game's levels. It also starts reading the [asset index](#the-asset-index), which sorts the game's models into categories. The report names the game that was scanned.
+2. Click **Scan Game Installation**. This finds every `.pcc` and `.tfc` in `CookedPCConsole` and in the DLC, and lists the game's levels. It also loads the [asset index](#the-asset-index), which sorts the game's models into categories (shipped with the add-on for the Legendary Edition, else read in the background the first time). The report names the game that was scanned. You scan once: new scenes and later sessions [get the scan back](#scans-carry-over) by themselves.
 3. Under **Browse**, keep **Levels** picked. The list shows the whole maps (`BioP_*`; Mass Effect 1's `BIOA_<map>00`). Type in the search field to narrow it. The globe button next to the field is **Maps Only**: turn it off to list every sub-level too, to import one on its own.
 4. Select a map, tick the sub-levels you want, then click **Import <map> (Whole Map)**. The options are under **Level Import Options**, closed by default.
 
@@ -195,7 +195,15 @@ Under **Import Options**, below the list. These are separate from the level opti
 
 Sorting the models means reading the name and export tables of every package, about 6,500 for the Legendary Edition's Mass Effect 3. **Scan Game Installation** starts this in the background the first time. A progress bar under the scan button shows it, and the level list can be used meanwhile. It takes 10 to 30 seconds, depending on the game and the disk. The **Cutscenes** and **Conversations** panels also use the index, to know which of a map's packages hold cutscenes and start conversations.
 
+**Legendary Edition: no wait.** The add-on comes with the index of each of the Legendary Edition's three games (`asset_indexes/`, about 300 KB). The first scan uses it when the install's packages are the ones it was built from: the same names and sizes, whatever the folder. That holds for an unmodded Steam or EA App install, in any language. A modded install (a `DLC_MOD_*` folder, replaced packages) doesn't match, so its index is read as above. The report says where the index came from: *shipped with the add-on*, *from the cache*, or the time the read took.
+
 The index is then saved in the extension's user folder (`extensions/.user/user_default/io_scene_me3/asset_index`), one file per game install, and later scans load it in a fraction of a second. It is read again by itself when the install's packages change (a DLC added, a mod installed). To read it again anyway, click the refresh button next to the asset count. The cross button cancels a running read.
+
+### Scans carry over
+
+The add-on remembers the installs you scanned (`scans.json` in the same folder). A scene without a level list gets the scan back when the sidebar is first drawn for it: a new scene, a new file, or a new Blender session. It takes the install its **Game Directory** and **Game** settings name. With **Game** on *Auto* it takes the folder's latest scan (so a Mass Effect 1 scan of a Legendary Edition folder stays Mass Effect 1). With no folder set in the scene or the preferences, it takes the latest scan and fills those two settings in. A saved `.blend` keeps its lists, ticks included, and gets its asset index back the same way.
+
+Carrying a scan over only loads what is stored: the index from the cache (or the shipped one). If the install changed since, or the read never finished, the scene stays empty until you click **Scan Game Installation**. A game you never scanned in that folder isn't carried over.
 
 ## File → Import menu
 

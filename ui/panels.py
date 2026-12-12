@@ -24,6 +24,7 @@ from .assets import (
     current_job,
     fill_asset_items,
     kind_icon,
+    request_restore,
     shown_asset_items,
     ticked_or_active,
 )
@@ -665,6 +666,8 @@ class VIEW3D_PT_me3_importer(bpy.types.Panel):
         box.prop(props, "game")
         box.operator("me3.scan_install", icon="FILE_REFRESH")
         scanned = len(props.level_items) > 0
+        if not scanned or current_job(context) is None:
+            request_restore(context.scene)  # a new scene, or a new session: the last scan, from the cache
         if scanned:
             self._draw_index_status(box, context)
 

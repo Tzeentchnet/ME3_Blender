@@ -199,6 +199,74 @@ def test_index_cache_round_trip(tmp_path):
     assert ai.load_cached(path, res) is None
 
 
+def test_other_languages_are_left_out():
+    stems = ["startup_int", "startup_deu", "startup_fra", "garrus_ss", "garrus_ss_de", "garrus_ss_ra",
+             "biod_cit_es", "sfxgame_pol"]  # one name ending like a language is kept
+    assert ai.language_variants(stems) == {"startup_deu", "startup_fra", "garrus_ss_de", "garrus_ss_ra"}
+
+    class R:
+        game = ME3
+        pcc_index = {s: ("disk", s) for s in stems + ["biod_nor_loc_int"]}
+
+    assert ai.indexed_packages(R()) == ["biod_cit_es", "garrus_ss", "sfxgame_pol", "startup_int"]
+
+
+def test_content_signature_ignores_folder_and_times(tmp_path):
+    files = {"BioD_Small_100": _package(), "BioH_Liara_00": _package()}
+    os.makedirs(tmp_path / "a")
+    os.makedirs(tmp_path / "b")
+    a = _Resolver(str(tmp_path / "a"), files)
+    b = _Resolver(str(tmp_path / "b"), files)
+    os.utime(b.pcc_index["biod_small_100"][1], (1, 1))
+    assert ai.install_signature(a) != ai.install_signature(b)
+    assert ai.content_signature(a) == ai.content_signature(b)
+    with open(b.pcc_index["biod_small_100"][1], "ab") as f:  # a modded package
+        f.write(b"\0" * 10)
+    assert ai.content_signature(a) != ai.content_signature(b)
+    assert ai.content_signature(a) != ai.content_signature(_Resolver(str(tmp_path / "a"), files, game=LE1))
+
+
+def test_shipped_index_fits_installs_with_the_same_packages(tmp_path):
+    files = {"BioD_Small_100": _package(), "SFXGUI_W_A_Argus": _package()}
+    for d in ("built", "user", "ship"):
+        os.makedirs(tmp_path / d)
+    built = _Resolver(str(tmp_path / "built"), files)
+    index = ai.build_index(built, workers=1)
+    assert index.content == ai.content_signature(built)
+    path = ai.save_shipped(index, str(tmp_path / "ship"))
+    assert path.endswith("ME3.assets.xz")
+
+    user = _Resolver(str(tmp_path / "user"), files)  # another folder, other file times
+    shipped = ai.load_shipped(user, str(tmp_path / "ship"))
+    assert shipped is not None and shipped.signature == ""  # the builder's folder is not kept
+    assert [(e.name, e.package) for e in shipped.entries] == [(e.name, e.package) for e in index.entries]
+    assert shipped.info("biod_small_100").cutscenes == 1
+    # Cached for the user's install, it loads as their own index
+    shipped.signature = ai.install_signature(user)
+    shipped.save(ai.cache_file(str(tmp_path), user))
+    assert ai.load_cached(ai.cache_file(str(tmp_path), user), user) is not None
+
+    with open(user.pcc_index["biod_small_100"][1], "ab") as f:  # a mod
+        f.write(b"\0" * 10)
+    assert ai.load_shipped(user, str(tmp_path / "ship")) is None
+    assert ai.load_shipped(_Resolver(str(tmp_path / "built"), files, game=LE1), str(tmp_path / "ship")) is None
+
+
+def test_shipped_indexes_are_current():
+    """The indexes shipped in asset_indexes/ were built by this INDEX_VERSION (after a bump, run
+    tools/build_asset_indexes.py)."""
+    import json
+    import lzma
+
+    found = [f for f in os.listdir(ai.SHIPPED_DIR) if f.endswith(".assets.xz")] if os.path.isdir(ai.SHIPPED_DIR) else []
+    for name in found:
+        with lzma.open(os.path.join(ai.SHIPPED_DIR, name), "rt", encoding="utf-8") as f:
+            d = json.load(f)
+        assert d["version"] == ai.INDEX_VERSION, f"{name} is version {d['version']}: rebuild it"
+        assert d["game"] == name.split(".")[0] and d["content"] and not d["signature"]
+        assert len(d["entries"]) > 1000
+
+
 def test_build_reports_unreadable_packages_and_cancels(tmp_path):
     import threading
 

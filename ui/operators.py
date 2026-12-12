@@ -100,11 +100,8 @@ def get_game(context: Optional[bpy.types.Context] = None) -> str:
     return ""
 
 
-def get_me3_root(context: Optional[bpy.types.Context] = None) -> str:
-    """Resolve the game install folder: scene setting, then add-on preference, then auto-detect.
-
-    Returns '' when nothing is configured or found.
-    """
+def configured_me3_root(context: Optional[bpy.types.Context] = None) -> str:
+    """The game folder set in the scene, else in the add-on preference; '' when neither is set."""
     ctx = context or bpy.context
     if ctx and hasattr(ctx, "scene") and ctx.scene and hasattr(ctx.scene, "me3_props"):
         p = ctx.scene.me3_props.me3_root.strip()
@@ -116,7 +113,16 @@ def get_me3_root(context: Optional[bpy.types.Context] = None) -> str:
             p = getattr(addon.preferences, "me3_root", "").strip()
             if p:
                 return bpy.path.abspath(p)
-    return detect_me3_root(get_game(ctx))
+    return ""
+
+
+def get_me3_root(context: Optional[bpy.types.Context] = None) -> str:
+    """Resolve the game install folder: scene setting, then add-on preference, then auto-detect.
+
+    Returns '' when nothing is configured or found.
+    """
+    ctx = context or bpy.context
+    return configured_me3_root(ctx) or detect_me3_root(get_game(ctx))
 
 
 _NO_ROOT_MSG = (
@@ -256,7 +262,8 @@ class ME3_OT_scan_install(bpy.types.Operator):
     bl_label = "Scan Game Installation"
     bl_description = (
         "Find the game's packages (CookedPCConsole and DLC): list its maps at once, and index its characters, "
-        "weapons, vehicles, props and other assets (read once, then cached)"
+        "weapons, vehicles, props and other assets (read once, then cached; the Legendary Edition's come with "
+        "the add-on). New scenes and later sessions get the last scan back by themselves"
     )
 
     def execute(self, context):
@@ -281,34 +288,38 @@ class ME3_OT_scan_install(bpy.types.Operator):
         norm = os.path.normpath(me3_root)
         _RESOLVER_CACHE.pop(_resolver_key(norm, game), None)
         res = get_resolver(norm, game)
-        biop, subs = res.list_level_packages()
 
         props = context.scene.me3_props
-        props.level_items.clear()
-        props.sublevel_items.clear()
-        props.sublevel_parent = ""
-        for name in biop:
-            it = props.level_items.add()
-            it.name = res.display_name(name)
-            it.kind = res.game.level_kind(name)
-        for name in subs:
-            it = props.level_items.add()
-            it.name = res.display_name(name)
-            it.kind = res.game.level_kind(name)
-        from .assets import fill_asset_items, start_index
+        n_maps, n_subs = fill_level_items(props, res)
+        from .assets import fill_asset_items, remember_scan, start_index
 
         job = start_index(context, res)
         if job.state == "ready":
             fill_asset_items(props, job.index)
         props.active_level_index = 0
         refresh_sublevel_list(context)
-        msg = f"{res.game.title}: {len(res.pcc_index)} packages, {len(biop)} maps, {len(subs)} sub-levels"
+        remember_scan(norm, game)
+        msg = f"{res.game.title}: {len(res.pcc_index)} packages, {n_maps} maps, {n_subs} sub-levels"
         if job.state == "ready":
             msg += f"; {job.message}"
         elif job.state == "building":
             msg += "; reading the packages' assets (see the sidebar)"
         self.report({"INFO"}, msg)
         return {"FINISHED"}
+
+
+def fill_level_items(props, res: AssetResolver) -> tuple:
+    """Put the install's levels in the scene's list: the whole maps, then the sub-levels (the
+    sub-level checklist is emptied). Returns (maps, sub-levels)."""
+    biop, subs = res.list_level_packages()
+    props.level_items.clear()
+    props.sublevel_items.clear()
+    props.sublevel_parent = ""
+    for name in biop + subs:
+        it = props.level_items.add()
+        it.name = res.display_name(name)
+        it.kind = res.game.level_kind(name)
+    return len(biop), len(subs)
 
 
 def _report_result(op: bpy.types.Operator, message: str, issues: Optional[IssueLog]) -> None:

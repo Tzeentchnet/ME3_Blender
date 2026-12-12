@@ -38,7 +38,7 @@ DLC is read in place, from the 2012 game's `Default.sfar` archives or the Legend
 ## Quick start
 
 1. Open **3D Viewport → Sidebar (N) → Mass Explorer** and set **Game Directory** to your game folder.
-2. Click **Scan Game Installation**. The first scan of a game also sorts its models into categories in the background (10 to 30 seconds), and later scans reuse the result.
+2. Click **Scan Game Installation**. The first scan of a game also sorts its models into categories in the background (10 to 30 seconds; at once for an unmodded Legendary Edition, whose indexes come with the add-on). New scenes and later Blender sessions get the scan back without scanning again.
 3. Under **Browse**, keep **Levels**: pick a map, choose which sub-levels to tick, and click **Import <map> (Whole Map)**. Or pick **Characters**, **Weapons**, **Vehicles**, **Props** or another category, and import single assets.
 4. With the map picked, the **Cutscenes** and **Conversations** sub-panels list the cutscenes and conversations that play in it, step by step. The **Animations** sub-panel puts animations on an armature. **File → Import** takes any `.pcc` file.
 

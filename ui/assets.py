@@ -1,12 +1,18 @@
 """The sidebar's asset browser: the install's asset index, its category lists, and importing assets.
 
 Scan Game Installation lists the levels at once and starts the asset index (me3_io.asset_index):
-from the cache when the install hasn't changed, else read in a background thread while the
-sidebar shows its progress. The scene's asset list holds the browsed category only.
+from the cache when the install hasn't changed, else from the index shipped for an unmodded
+Legendary Edition game, else read in a background thread while the sidebar shows its progress.
+The scene's asset list holds the browsed category only.
+
+A scan is remembered (scans.json beside the cache): a scene without the lists, a new one or one
+in a new session, gets them back when the sidebar is first drawn (restore_scan), from the
+cache only, never by reading the packages again.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import threading
@@ -21,14 +27,18 @@ from ..blender_import.material_builder import MaterialBuilder
 from ..blender_import.mesh_builder import EmptyMeshError, MeshBuilder
 from ..me3_io import asset_index as ai
 from ..me3_io.diagnostics import note_issue
+from ..me3_io.game import pick_install
 from .operators import (
     _report_result,
     _resolver_key,
     _run_guarded,
+    configured_me3_root,
+    fill_level_items,
     get_game,
     get_me3_root,
     get_resolver,
     import_package_models,
+    refresh_sublevel_list,
 )
 
 # The browser's views: the levels, then the index's categories
@@ -83,22 +93,45 @@ def current_index(context) -> Optional[ai.AssetIndex]:
     return job.index if job is not None and job.state == "ready" else None
 
 
-def start_index(context, resolver, force: bool = False) -> _IndexJob:
-    """Load the install's index from the cache, else read it: in this thread when Blender runs
-    without a window (scripts and tests), else in the background."""
+def _stored_index(cache_path: str, resolver) -> Tuple[Optional[ai.AssetIndex], str]:
+    """The install's index without reading its packages: its cache, else the index shipped for
+    its game when the install's packages are those it was built from (then cached). Returns
+    (index or None, where it came from)."""
+    signature = ai.install_signature(resolver)
+    index = ai.load_cached(cache_path, resolver, signature)
+    if index is not None:
+        return index, "from the cache"
+    index = ai.load_shipped(resolver)
+    if index is None:
+        return None, ""
+    index.signature = signature
+    try:
+        index.save(cache_path)
+    except OSError as ex:
+        print(f"[ME3] Could not save the asset index to {cache_path}: {ex}")
+    return index, "shipped with the add-on"
+
+
+def start_index(context, resolver, force: bool = False, cache_only: bool = False) -> Optional[_IndexJob]:
+    """Load the install's index from the cache or the shipped indexes, else read it: in this
+    thread when Blender runs without a window (scripts and tests), else in the background.
+    `force` reads it whatever is stored. `cache_only` never reads: it returns the index already
+    loaded or stored, else None."""
     key = _resolver_key(resolver.me3_root, resolver.game.key)
     job = _JOBS.get(key)
-    if job is not None and job.state == "building":
+    if job is not None and (job.state == "building" or (cache_only and job.state == "ready")):
         return job
+    cache_path = ai.cache_file(cache_dir(), resolver)
+    stored, source = (None, "") if force else _stored_index(cache_path, resolver)
+    if stored is None and cache_only:
+        return None
     job = _IndexJob(key)
     _JOBS[key] = job
-    job.cache_path = ai.cache_file(cache_dir(), resolver)
-    if not force:
-        cached = ai.load_cached(job.cache_path, resolver)
-        if cached is not None:
-            job.index, job.state = cached, "ready"
-            job.message = f"{len(cached.entries):,} assets (from the cache)"
-            return job
+    job.cache_path = cache_path
+    if stored is not None:
+        job.index, job.state = stored, "ready"
+        job.message = f"{len(stored.entries):,} assets ({source})"
+        return job
     job.state = "building"
     job.started = time.perf_counter()
 
@@ -174,27 +207,31 @@ def _on_index_finished(job: _IndexJob) -> None:
     the map's cutscene and conversation packages, and a checklist whose hub levels it now knows."""
     if job.state != "ready":
         return
-    from .operators import refresh_sublevel_list  # noqa: F401 (operators is loaded by now)
-    from .panels import refresh_map_packages
-
     for scene in bpy.data.scenes:
         props = getattr(scene, "me3_props", None)
-        if props is None:
-            continue
-        ctx = scene_context(scene)
-        if _context_key(ctx) != job.key:
-            continue
-        if props.browse != LEVELS:
-            fill_asset_items(props, job.index)
-        try:
-            refresh_map_packages(ctx, force=True)
-            hubs_unlisted = props.sublevel_parent and not any(s.hub for s in props.sublevel_items) and any(
-                (job.index.info(s.name) or ai.PackageInfo()).streams for s in props.sublevel_items
-            )
-            if hubs_unlisted:
-                refresh_sublevel_list(ctx, force=True)
-        except Exception as ex:  # a timer has nowhere to report
-            print(f"[ME3] after the asset index: {type(ex).__name__}: {ex}")
+        if props is not None and _context_key(scene_context(scene)) == job.key:
+            _scene_index_ready(scene, job.index)
+
+
+def _scene_index_ready(scene, index: ai.AssetIndex, keep: bool = False) -> None:
+    """Fill what waited for the index in a scene: the browsed category's list, the map's
+    cutscene and conversation packages, and a checklist whose hub levels it now knows. `keep`
+    leaves lists made with the index as they are (a file saved with them: their ticks)."""
+    from .panels import refresh_map_packages
+
+    props = scene.me3_props
+    ctx = scene_context(scene)
+    if props.browse != LEVELS and not (keep and props.asset_items and props.asset_items_category == props.browse):
+        fill_asset_items(props, index)
+    try:
+        refresh_map_packages(ctx, force=not keep)
+        hubs_unlisted = props.sublevel_parent and not any(s.hub for s in props.sublevel_items) and any(
+            (index.info(s.name) or ai.PackageInfo()).streams for s in props.sublevel_items
+        )
+        if hubs_unlisted:
+            refresh_sublevel_list(ctx, force=True)
+    except Exception as ex:  # a timer has nowhere to report
+        print(f"[ME3] after the asset index: {type(ex).__name__}: {ex}")
 
 
 class _SceneContext:
@@ -219,6 +256,143 @@ def clear_index_jobs() -> None:
     for job in _JOBS.values():
         job.cancel.set()
     _JOBS.clear()
+    _RESTORE_TRIED.clear()
+
+
+# ---------------------------------------------------------------------------
+# Scans remembered across scenes and sessions
+# ---------------------------------------------------------------------------
+
+_SCANS_FILE = "scans.json"
+_MAX_SCANS = 8
+
+
+def scan_records() -> List[dict]:
+    """The installs scanned, the latest first: {root, game ('' for Auto), key (_resolver_key)}."""
+    try:
+        with open(os.path.join(cache_dir(), _SCANS_FILE), "r", encoding="utf-8") as f:
+            records = json.load(f).get("scans", [])
+    except (OSError, ValueError, AttributeError):
+        return []
+    return [r for r in records if isinstance(r, dict) and r.get("root") and isinstance(r.get("key"), list)]
+
+
+def remember_scan(me3_root: str, game: str) -> None:
+    """Note that the install of `me3_root` and `game` was scanned, as the latest."""
+    key = list(_resolver_key(me3_root, game))
+    records = [r for r in scan_records() if r["key"] != key]
+    records.insert(0, {"root": os.path.normpath(me3_root), "game": game, "key": key})
+    path = os.path.join(cache_dir(), _SCANS_FILE)
+    try:
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"scans": records[:_MAX_SCANS]}, f, indent=1)
+        os.replace(path + ".tmp", path)
+    except OSError as ex:
+        print(f"[ME3] Could not note the scan in {path}: {ex}")
+
+
+def _record_usable(record: dict) -> bool:
+    return pick_install(record["root"], record.get("game", "")) is not None
+
+
+def _scan_to_restore(ctx) -> Optional[Tuple[str, str, Dict[str, str]]]:
+    """The remembered scan a scene without lists gets back: the one of the install its settings
+    name; with Game on Auto, the folder's latest scan; with no folder set (scene or preference),
+    the latest scan of all. Returns (folder, game, the scene settings to set: Game, and Game
+    Directory when none is set), or None."""
+    records = [r for r in scan_records() if _record_usable(r)]
+    if not records:
+        return None
+    key = list(_context_key(ctx) or ())
+    if any(r["key"] == key for r in records):
+        return get_me3_root(ctx), get_game(ctx), {}
+    if ctx.scene.me3_props.game != "AUTO":
+        return None
+    configured = configured_me3_root(ctx)
+    if configured:
+        norm = os.path.normcase(os.path.normpath(configured))
+        record = next((r for r in records if os.path.normcase(r["root"]) == norm), None)
+        if record is None:
+            return None
+        return configured, record["game"], {"game": record["game"] or "AUTO"}
+    record = records[0]
+    return record["root"], record["game"], {"me3_root": record["root"], "game": record["game"] or "AUTO"}
+
+
+def restore_scan(scene) -> str:
+    """Give a scene the scan it lacks: the level list and the asset index of the install it
+    names, or of the last one scanned (see _scan_to_restore), when the index is stored; a
+    scene whose lists were saved with it gets its index back. Nothing is read but the cache.
+    Returns what was restored ('' for nothing)."""
+    props = getattr(scene, "me3_props", None)
+    if props is None:
+        return ""
+    ctx = scene_context(scene)
+    listed = len(props.level_items) > 0
+    if listed:
+        if current_job(ctx) is not None:
+            return ""
+        root, game, settings = get_me3_root(ctx), get_game(ctx), {}
+    else:
+        found = _scan_to_restore(ctx)
+        if found is None:
+            return ""
+        root, game, settings = found
+    if not root or pick_install(root, game) is None:
+        return ""
+    res = get_resolver(root, game)
+    job = start_index(ctx, res, cache_only=True)
+    if job is None:
+        return ""
+    if not listed:
+        for name, value in settings.items():  # their update empties the lists, filled below
+            setattr(props, name, value)
+        fill_level_items(props, res)
+        if props.active_level_index != 0:
+            props.active_level_index = 0
+        refresh_sublevel_list(ctx)
+    if job.state == "ready":
+        _scene_index_ready(scene, job.index, keep=listed)
+    # else being read: _on_index_finished fills the scene when it is done
+    what = f"{res.game.title}: {job.message or 'asset index being read'}" + (
+        "" if listed else f", {len(props.level_items)} levels"
+    )
+    print(f"[ME3] Scene {scene.name}: restored the scan of {what}")
+    return what
+
+
+# Scenes the sidebar has asked to restore this session (pointer, name)
+_RESTORE_TRIED: set = set()
+
+
+def request_restore(scene) -> None:
+    """From the sidebar's draw, which can't change the scene: restore its scan on a timer,
+    once per scene and session."""
+    tag = (scene.as_pointer(), scene.name)
+    if tag in _RESTORE_TRIED:
+        return
+    _RESTORE_TRIED.add(tag)
+
+    def run():
+        target = next((s for s in bpy.data.scenes if s.as_pointer() == tag[0]), None)
+        if target is not None:
+            try:
+                if restore_scan(target):
+                    _redraw_sidebars()
+            except Exception as ex:  # a timer has nowhere to report
+                import traceback
+
+                traceback.print_exc()
+                print(f"[ME3] Could not restore the scan of scene {tag[1]}: {type(ex).__name__}: {ex}")
+        return None
+
+    bpy.app.timers.register(run, first_interval=0.0)
+
+
+@bpy.app.handlers.persistent
+def on_file_loaded(_filepath="") -> None:
+    """A loaded file's scenes are new: let the sidebar restore them."""
+    _RESTORE_TRIED.clear()
 
 
 # ---------------------------------------------------------------------------
