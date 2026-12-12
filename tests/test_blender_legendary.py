@@ -347,7 +347,7 @@ def check_me2_vignettes() -> None:
 
 
 def check_material_graphs() -> None:
-    """Authored material graphs (LegendaryExplorer's archives, see the README): the white vertex
+    """Authored material graphs (LegendaryExplorer's archives, see docs/materials.md): the white vertex
     colour a mesh without colours reads, then, when the archives are installed, which materials
     `auto` translates: those with no shader-checked builder (the third game's volumetric glow, the
     second game's Opaque_MM), not the checked ones (the third game's Opaque_MM). The parameters a
@@ -368,7 +368,7 @@ def check_material_graphs() -> None:
     mg = _sub("me3_io.material_graph")
     mg.reset_archives()
     if not (mg.archive_installed("LE2") and mg.archive_installed("LE3")):
-        print("[SKIP] Material graphs: no LE2/LE3 graph archives installed (see the README)")
+        print("[SKIP] Material graphs: no LE2/LE3 graph archives installed (see docs/materials.md)")
         return
     resolver_mod = _sub("me3_io.asset_resolver")
     mb = _sub("blender_import.material_builder")

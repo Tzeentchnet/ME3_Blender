@@ -4,6 +4,9 @@
 
 ## Documentation
 
+- [Usage Guide](../USAGE.md) — Every import and its options, baked lighting, cutscenes, conversations, conventions and limitations.
+- [Materials](materials.md) — How materials are rebuilt: authored graphs (`ME3_GRAPH_MATERIALS`), hand-built masters, generic fallbacks and textures.
+- [Development](development.md) — Development install, tests and their environment variables, building the extension zip, updating the material graph archives, project layout.
 - [File Formats](file-formats.md) — What differs between the games (section 0), and binary layouts and serialization rules for `.pcc` packages, `.sfar` DLC archives, `.tfc` texture caches, UE3 primitives/tagged properties, `StaticMesh`, `SkeletalMesh`, `Texture2D`, `Material`/`MaterialInstanceConstant`, `AnimSet`/`AnimSequence`, `Level`/Actor structures, and Matinee (`InterpData`) cutscenes.
 - [Roadmap](ROADMAP.md) — The work that is still open: findings, planned releases, the gaps in Mass Effect 1 and 2, and longer-term directions.
 - [Work Done](workdone.md) — The record of finished work, moved out of the roadmap: audit and review findings, releases, cutscenes, and Legendary Edition support.

@@ -1,0 +1,89 @@
+# Development
+
+## Development install
+
+Clone the repository and link it into your extensions folder, so your edits take effect after a Blender restart:
+
+```powershell
+# Windows (run from an elevated prompt or with Developer Mode enabled)
+New-Item -ItemType SymbolicLink `
+  -Path "$env:APPDATA\Blender Foundation\Blender\5.2\extensions\user_default\io_scene_me3" `
+  -Target "F:\path\to\ME3_Blender"
+```
+
+## Testing
+
+`tests/unit` needs neither Blender nor the game. It runs on every push (GitHub Actions):
+
+```powershell
+python -m pip install numpy pytest
+python -m pytest tests/unit
+```
+
+The other scripts run against a real game install:
+
+```powershell
+# Parser tests (plain Python 3.11+ with NumPy, no Blender needed)
+python tests\test_me3_parsers.py
+
+# End-to-end import tests inside Blender
+& "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" -b --factory-startup --python tests\test_blender_import.py
+# Cutscene import: cameras, characters, props, light rigs and effects (BioD_ProEar_140Invasion), the sidebar's cutscene list, then Matinee-keyed cameras, moved actors, and keyed materials and lights (Kro)
+& "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" -b --factory-startup --python tests\test_blender_cutscene.py
+```
+
+These scripts read the game location from the `ME3_ROOT` environment variable (the folder that contains `BIOGame`) and skip when it is unset. The Blender scripts save and reload a `.blend` in `ME3_TEST_OUT`, or in the system temp folder when that is unset.
+
+```powershell
+$env:ME3_ROOT = "D:\Games\Mass Effect 3"
+```
+
+Two more scripts run the same checks on each game of a Legendary Edition install, named by `LE_ROOT`:
+
+```powershell
+$env:LE_ROOT = "D:\Games\Mass Effect Legendary Edition"
+
+# Parsers: packages, textures, meshes, materials, animations, levels and cutscenes of all three games
+python tests\test_legendary_parsers.py
+
+# In Blender: scan, level import with light-maps, BC5/BC7 textures, models, animations, a cutscene per game, stage cameras and a conversation per game
+& "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" -b --factory-startup --python tests\test_blender_legendary.py
+```
+
+| Variable | Used by |
+| --- | --- |
+| `ME3_ROOT` | The 2012 game's folder, for the Mass Effect 3 parser and Blender tests |
+| `LE_ROOT` | The Legendary Edition folder, for the Legendary tests |
+| `ME3_TEST_OUT` | Where the Blender tests save their `.blend` files |
+
+## Building the extension zip
+
+```powershell
+& "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" --command extension build --source-dir . --output-dir dist
+```
+
+`blender_manifest.toml` leaves `tests/`, `docs/`, `tools/`, `dist/` and dot-files out of the package. `material_graphs/` is included.
+
+## Updating the material graph archives
+
+The bundled archives in `material_graphs/` come from [LegendaryExplorer](https://github.com/ME3Tweaks/LegendaryExplorer) (see [Materials](materials.md#authored-material-graphs)). To update them from a newer LegendaryExplorer:
+
+1. Download `LE1MaterialGraphArchive.zip`, `LE2MaterialGraphArchive.zip` and `LE3MaterialGraphArchive.zip` from `LegendaryExplorer/LegendaryExplorerCore/Embedded/` on the Beta branch.
+2. Run `pip install brotli`, then `python tools/convert_graph_archives.py <folder with the zips>`.
+
+The script overwrites the files in `material_graphs`. LegendaryExplorer compresses its archives with Brotli, which Blender's Python can't read, so they are repacked once as LZMA.
+
+## Project layout
+
+| Path | Purpose |
+| --- | --- |
+| `__init__.py` | Extension entry point: preferences, File → Import menu entries, registration |
+| `me3_io/` | Blender-independent readers: game profiles (`game.py`), `.pcc` packages, `.sfar` DLC archives, `.tfc` texture caches, UE3 properties, meshes, textures, materials, animations, levels, light-maps |
+| `blender_import/` | Scene construction: coordinate conversion, mesh/armature, material, animation, level and baked-lighting builders |
+| `ui/` | Operators and the Mass Explorer sidebar panel |
+| `tools/` | `convert_graph_archives.py`: repacks LegendaryExplorer's material graph archives (not part of the extension zip) |
+| `material_graphs/` | LegendaryExplorer's material graph archives, repacked (`LE<n>.graphs.xz`) |
+| `tests/` | `unit/`: game-free pytest suite. Parser and Blender integration scripts (need a game install) |
+| `docs/` | File formats, importer architecture, materials, roadmap and work record |
+
+For the module-by-module structure, see [Importer architecture](importer-architecture.md).
