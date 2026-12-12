@@ -18,8 +18,8 @@ from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatPrope
 from ..me3_io import asset_index as ai
 from .assets import (
     LEVELS,
+    asset_filter,
     asset_group_items,
-    asset_item_shown,
     current_index,
     current_job,
     fill_asset_items,
@@ -511,7 +511,8 @@ class ME3_UL_asset_list(bpy.types.UIList):
 
     def filter_items(self, context, data, propname):
         items = getattr(data, propname)
-        return [self.bitflag_filter_item if asset_item_shown(it, data) else 0 for it in items], []
+        shown = asset_filter(data)
+        return [self.bitflag_filter_item if shown(it) else 0 for it in items], []
 
     def draw_filter(self, context, layout):
         pass
@@ -837,7 +838,7 @@ class VIEW3D_PT_me3_importer(bpy.types.Panel):
 
         picked = ticked_or_active(props)
         active = props.asset_items[props.active_asset_index] if 0 <= props.active_asset_index < len(props.asset_items) else None
-        if active is not None and asset_item_shown(active, props):
+        if active is not None and asset_filter(props)(active):
             col = box.column(align=True)
             col.scale_y = 0.85
             if active.kind == ai.KIND_PACKAGE:

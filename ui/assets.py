@@ -436,42 +436,63 @@ def fill_asset_items(props, index: Optional[ai.AssetIndex]) -> None:
 
 
 _GROUP_ITEMS: List[Tuple[str, str, str]] = []
+_GROUP_FOR: Tuple = (None, None)  # (index, category) _GROUP_ITEMS was counted for
 
 
 def asset_group_items(self, context):
-    """The browsed category's groups (the list is kept: Blender needs its strings to live)."""
-    global _GROUP_ITEMS
+    """The browsed category's groups (the list is kept: Blender needs its strings to live).
+
+    Blender calls this on every read of asset_group, so the counts are kept until the index or the
+    category changes: counting walks the whole index (11,000 entries in the third game).
+    """
+    global _GROUP_ITEMS, _GROUP_FOR
     index = current_index(context) if context is not None else None
+    category = None if index is None or self.browse == LEVELS else self.browse
+    if _GROUP_ITEMS and _GROUP_FOR[0] is index and _GROUP_FOR[1] == category:
+        return _GROUP_ITEMS
     items = [("ALL", "All Groups", "Show every group of the category")]
-    if index is not None and self.browse != LEVELS:
+    if category is not None:
         counts: Dict[str, int] = {}
         for e in index.entries:
-            if e.category == self.browse:
+            if e.category == category:
                 counts[e.group] = counts.get(e.group, 0) + 1
         for g in sorted(counts, key=str.lower):
             items.append((g, f"{g} ({counts[g]})", f"Show only {g}"))
     _GROUP_ITEMS = items
+    _GROUP_FOR = (index, category)
     return _GROUP_ITEMS
 
 
-def asset_item_shown(item, props) -> bool:
-    if props.asset_group != "ALL" and item.group != props.asset_group:
-        return False
+def asset_filter(props):
+    """A test of whether the list shows an item, reading the group and filter text once.
+
+    Read them once per pass, not per item: a category can list 7,000 assets, redrawn on every
+    mouse move over the sidebar.
+    """
+    group = props.asset_group
     text = props.asset_filter.strip().lower()
-    return not text or text in item.name.lower() or text in item.path.lower() or text in item.group.lower()
+
+    def shown(item) -> bool:
+        if group != "ALL" and item.group != group:
+            return False
+        return not text or text in item.name.lower() or text in item.path.lower() or text in item.group.lower()
+
+    return shown
 
 
 def shown_asset_items(props) -> list:
-    return [it for it in props.asset_items if asset_item_shown(it, props)]
+    shown = asset_filter(props)
+    return [it for it in props.asset_items if shown(it)]
 
 
 def ticked_or_active(props) -> list:
     """The ticked assets the filter shows, else the active one."""
-    ticked = [it for it in props.asset_items if it.selected and asset_item_shown(it, props)]
+    shown = asset_filter(props)
+    ticked = [it for it in props.asset_items if it.selected and shown(it)]
     if ticked:
         return ticked
     i = props.active_asset_index
-    if 0 <= i < len(props.asset_items) and asset_item_shown(props.asset_items[i], props):
+    if 0 <= i < len(props.asset_items) and shown(props.asset_items[i]):
         return [props.asset_items[i]]
     return []
 
@@ -526,10 +547,11 @@ class ME3_OT_select_assets(bpy.types.Operator):
 
     def execute(self, context):
         props = context.scene.me3_props
+        shown = asset_filter(props)
         for it in props.asset_items:
             if self.action == "NONE":
                 it.selected = False
-            elif asset_item_shown(it, props):
+            elif shown(it):
                 it.selected = True if self.action == "ALL" else not it.selected
         return {"FINISHED"}
 
