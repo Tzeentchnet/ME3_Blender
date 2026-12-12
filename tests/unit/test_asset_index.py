@@ -290,3 +290,63 @@ def test_group_spellings_merge():
     ]
     ai._merge_group_spellings(entries)
     assert [e.group for e in entries] == ["AlliCruiserA", "AlliCruiserA", "AlliCruiserA", "Allicruisera"]
+
+
+def _outfit_package(heads=("ARIA_HED_MDL",), extra: int = 0) -> bytes:
+    """A character package: Aria's body, and one actor per head in `heads` wearing the body with
+    that head (its component's ParentAnimComponent: the body's) and hair on the head."""
+    import struct
+
+    from synth import Props
+
+    b = PccBuilder()
+    c_pkg = b.add_import("Core", "Class", "Package")
+    c_sk = b.add_import("Engine", "Class", "SkeletalMesh")
+    c_smc = b.add_import("Engine", "Class", "SkeletalMeshComponent")
+    ara = b.add_export(c_pkg, "BIOG_ASA_ARM_ARA_R", export_flags=FORCED)
+    body = b.add_export(c_sk, "ASA_ARM_ARA_MDL", data=b"\0" * 4, outer=ara)
+    hair = b.add_export(c_sk, "ASA_HIR_ARA_MDL", data=b"\0" * 4, outer=ara)
+    meshes = b.add_export(c_pkg, "SkelMeshes", outer=ara)
+    head_uids = {h: b.add_export(c_sk, h, data=b"\0" * 4, outer=meshes) for h in dict.fromkeys(heads)}
+    lone = b.add_export(c_sk, "ASA_ARM_LONE_MDL", data=b"\0" * 4, outer=ara)
+
+    def comp(mesh, parent=0):
+        p = Props(b).object("SkeletalMesh", mesh)
+        if parent:
+            p = p.object("ParentAnimComponent", parent)
+        return b.add_export(c_smc, "SkeletalMeshComponent", data=struct.pack("<ii", 0, 0) + p.end())
+
+    for h in heads:
+        body_c = comp(body)
+        head_c = comp(head_uids[h], body_c)
+        comp(hair, head_c)  # on the head: still the body's outfit
+    comp(lone)  # worn alone
+    for i in range(extra):
+        b.add_export(c_pkg, f"Filler{i}")
+    return b.build(compressed=True)
+
+
+def test_outfits_put_a_body_and_its_head_together(tmp_path):
+    files = {
+        "BioH_Aria_00_NC": _outfit_package(("ARIA_HED_MDL",), extra=50),
+        # A level wears the body with Aria's head twice and another head once
+        "BioD_Omg_100": _outfit_package(("ARIA_HED_MDL", "ARIA_HED_MDL", "ASA_HED_PROMorph_MDL")),
+    }
+    index = ai.build_index(_Resolver(str(tmp_path), files), workers=2)
+    assert not index.errors
+    body = "BIOG_ASA_ARM_ARA_R.ASA_ARM_ARA_MDL"
+    head = "BIOG_ASA_ARM_ARA_R.SkelMeshes.ARIA_HED_MDL"
+    hair = "BIOG_ASA_ARM_ARA_R.ASA_HIR_ARA_MDL"
+    # Aria's head is worn by three actors, the other head by one
+    assert sorted(index.outfits, key=lambda o: -o[2]) == [
+        [body, [hair, head], 3], [body, [hair, "BIOG_ASA_ARM_ARA_R.SkelMeshes.ASA_HED_PROMorph_MDL"], 1]
+    ]
+    for part in (body, head, hair, head.lower()):
+        assert [e.path for e in index.outfit_for(part)] == [body, hair, head]
+    # The other head brings its own outfit; a part worn alone brings nothing
+    other = index.outfit_for("BIOG_ASA_ARM_ARA_R.SkelMeshes.ASA_HED_PROMorph_MDL")
+    assert [e.name for e in other] == ["ASA_ARM_ARA_MDL", "ASA_HIR_ARA_MDL", "ASA_HED_PROMorph_MDL"]
+    assert index.outfit_for("BIOG_ASA_ARM_ARA_R.ASA_ARM_LONE_MDL") == []
+    assert index.entry(head).package in files
+    again = ai.AssetIndex.from_json(index.to_json())
+    assert again.outfits == index.outfits and [e.path for e in again.outfit_for(head)] == [body, hair, head]

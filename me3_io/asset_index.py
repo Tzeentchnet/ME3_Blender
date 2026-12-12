@@ -23,6 +23,11 @@ without their AnimSet, under the BioAnimSetData that has their bone names; see
 me3_io.animation), each from the package that holds the most of its sequences. A second pass
 reads each set's bone names from that package (the index's rigs), so a character's armature finds
 the sets made for its skeleton (animsets_for_rig).
+A third pass reads the components of the packages holding two character parts or more: a head,
+hair or headgear is put on a body by its SkeletalMeshComponent's ParentAnimComponent (the body's
+component), and the meshes one body component carries are an outfit (AssetIndex.outfits), so a
+body brings in its head and a head its body (outfit_for). Names don't tell: Aria's body
+ASA_ARM_ARA_MDL wears ARIA_HED_MDL.
 The index also keeps, for each level package, how many cutscenes and conversations it holds and
 whether it streams levels itself, which the sidebar lists by map. No Blender here: me3_io only.
 
@@ -49,7 +54,7 @@ from .package import ME3Package
 
 # Bump when the categories or groups change: a cache of another version is read again, and the
 # shipped indexes must be built again (tools/build_asset_indexes.py)
-INDEX_VERSION = 4
+INDEX_VERSION = 5
 
 # The indexes shipped with the add-on: <game key>.assets.xz
 SHIPPED_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "asset_indexes")
@@ -188,6 +193,9 @@ class AssetIndex:
     packages: Dict[str, PackageInfo] = field(default_factory=dict)  # lower-case package name ->
     errors: List[Tuple[str, str]] = field(default_factory=list)  # (package, error)
     rigs: List[List[str]] = field(default_factory=list)  # the bone names animation sets key, each list once
+    # [body path, [the paths of the parts on it], how many actors wear it] (read_outfits)
+    outfits: List[list] = field(default_factory=list)
+    _lookups: Optional[dict] = field(default=None, init=False, repr=False, compare=False)
 
     def category(self, category: str) -> List[AssetEntry]:
         return [e for e in self.entries if e.category == category]
@@ -204,6 +212,35 @@ class AssetIndex:
     def info(self, package: str) -> Optional[PackageInfo]:
         return self.packages.get(package.lower())
 
+    def _lookup(self) -> dict:
+        if self._lookups is None:
+            by_path: Dict[str, AssetEntry] = {}
+            for e in self.entries:
+                if e.kind in (KIND_SKELETAL, KIND_STATIC):
+                    by_path.setdefault(e.path.lower(), e)
+            outfit_of: Dict[str, list] = {}
+            for o in self.outfits:
+                for p in [o[0], *o[1]]:
+                    cur = outfit_of.get(p.lower())
+                    # The most worn; then the one it is the body of; then the fuller one
+                    if cur is None or (o[2], o[0].lower() == p.lower(), len(o[1])) > (cur[2], cur[0].lower() == p.lower(), len(cur[1])):
+                        outfit_of[p.lower()] = o
+            self._lookups = {"path": by_path, "outfit": outfit_of}
+        return self._lookups
+
+    def entry(self, path: str) -> Optional[AssetEntry]:
+        """The mesh entry with this object path, or None."""
+        return self._lookup()["path"].get(path.lower())
+
+    def outfit_for(self, path: str) -> List[AssetEntry]:
+        """The outfit a character part is worn in most (read_outfits): its body's entry first,
+        then the parts on it; [] when no actor wears it with other parts."""
+        o = self._lookup()["outfit"].get(path.lower())
+        if o is None:
+            return []
+        parts = [self.entry(p) for p in [o[0], *o[1]]]
+        return [e for e in parts if e is not None] if parts[0] is not None else []
+
     # -- cache ------------------------------------------------------------------------------
 
     def to_json(self) -> dict:
@@ -219,6 +256,7 @@ class AssetIndex:
             "packages": {k: asdict(v) for k, v in self.packages.items()},
             "errors": self.errors,
             "rigs": self.rigs,
+            "outfits": self.outfits,
         }
 
     @classmethod
@@ -233,6 +271,7 @@ class AssetIndex:
             packages={k: PackageInfo(**v) for k, v in d["packages"].items()},
             errors=[tuple(e) for e in d.get("errors", [])],
             rigs=d.get("rigs", []),
+            outfits=d.get("outfits", []),
         )
 
     def save(self, path: str) -> None:
@@ -652,6 +691,8 @@ def build_index(
         raise IndexCancelled()
     index = assemble_index(resolver, results)
     read_rigs(resolver, index, workers, cancel, (lambda d, t: progress(total + d, total + t)) if progress else None)
+    read_outfits(resolver, index, outfit_packages(index, results), workers, cancel,
+                 (lambda d, t: progress(2 * total + d, 2 * total + t)) if progress else None)
     index.signature = signature
     index.content = content_signature(resolver)
     return index
@@ -724,6 +765,114 @@ def read_rigs(
         index.entries = [e for e in index.entries if id(e) not in dropped]
     order = {c: i for i, c in enumerate(CATEGORY_IDS)}
     index.entries.sort(key=lambda e: (order.get(e.category, 99), e.group.lower(), e.kind != KIND_PACKAGE, e.name.lower()))
+
+
+def outfit_packages(index: AssetIndex, results: Iterable[Tuple[str, Optional[_PackageScan], str]]) -> List[str]:
+    """The packages whose tables hold two character meshes or more: where an actor may wear them
+    together (a squad mate's package, a level's NPCs)."""
+    parts = {e.path.lower() for e in index.entries if e.category == "CHARACTER" and e.kind == KIND_SKELETAL}
+    out = []
+    for stem, scan, _err in results:
+        if scan is None:
+            continue
+        n = sum(1 for row in scan.rows if row.kind == KIND_SKELETAL and row.path.lower() in parts)
+        if n >= 2:
+            out.append(stem)
+    return sorted(out)
+
+
+def package_outfits(pkg: ME3Package) -> List[Tuple[str, Tuple[str, ...]]]:
+    """The outfits a package's actors wear: for each SkeletalMeshComponent that is no other's
+    child (ParentAnimComponent), its mesh's path (as the index lists it: _source_and_path) and the
+    paths of the meshes of the components under it, at any depth. Components with only a mesh
+    from another package (an import) are left out."""
+    from .properties import export_properties_inherited
+
+    mesh_of: Dict[int, str] = {}
+    parent_of: Dict[int, int] = {}
+    for c in pkg.find_exports_by_class("SkeletalMeshComponent"):
+        if c.object_flags & 0x0000001000000000 or c.object_name.startswith("Default__"):
+            continue
+        try:
+            props = export_properties_inherited(pkg, c)
+        except Exception:
+            continue
+        sk = props.get("SkeletalMesh", 0)
+        if isinstance(sk, int) and sk > 0:
+            exp = pkg.get_export(sk)
+            if exp is not None and exp.class_name == "SkeletalMesh":
+                mesh_of[c.uindex] = _source_and_path(pkg, sk)[1]
+        parent = props.get("ParentAnimComponent", 0)
+        if isinstance(parent, int) and parent > 0 and parent != c.uindex:
+            parent_of[c.uindex] = parent
+
+    def root(uid: int) -> int:
+        seen = {uid}
+        while uid in parent_of and parent_of[uid] in mesh_of and parent_of[uid] not in seen:
+            uid = parent_of[uid]
+            seen.add(uid)
+        return uid
+
+    worn: Dict[int, set] = {}
+    for uid, path in mesh_of.items():
+        r = root(uid)
+        if r != uid:
+            worn.setdefault(r, set()).add(path)
+    out = []
+    for r, paths in worn.items():
+        paths.discard(mesh_of[r])
+        if paths:
+            out.append((mesh_of[r], tuple(sorted(paths, key=str.lower))))
+    return out
+
+
+def read_outfits(
+    resolver,
+    index: AssetIndex,
+    stems: Sequence[str],
+    workers: int = 4,
+    cancel: Optional[threading.Event] = None,
+    progress: Optional[Callable[[int, int], None]] = None,
+) -> None:
+    """Read the outfits of `stems` (package_outfits, whole: outfit_packages) into index.outfits:
+    each body with the character parts on it, counted over the actors wearing them."""
+    parts = {e.path.lower(): e.path for e in index.entries if e.category == "CHARACTER" and e.kind == KIND_SKELETAL}
+    total = len(stems)
+    done = [0]
+    lock = threading.Lock()
+
+    def one(stem: str):
+        found: List[Tuple[str, Tuple[str, ...]]] = []
+        if cancel is not None and cancel.is_set():
+            return found
+        try:
+            pkg = _read_whole(resolver, stem) if stem in resolver.pcc_index else None
+            if pkg is not None:
+                found = package_outfits(pkg)
+        except Exception as ex:  # a package without outfits is no loss to the index
+            with lock:
+                index.errors.append((resolver.display_name(stem), f"outfits: {type(ex).__name__}: {ex}"))
+        with lock:
+            done[0] += 1
+            n = done[0]
+        if progress is not None:
+            progress(n, total)
+        return found
+
+    with ThreadPoolExecutor(max_workers=max(1, workers), thread_name_prefix="me3_index_outfits") as pool:
+        results = list(pool.map(one, stems))
+    if cancel is not None and cancel.is_set():
+        raise IndexCancelled()
+    counts: Dict[Tuple[str, Tuple[str, ...]], int] = {}
+    for found in results:
+        for body, worn in found:
+            body = parts.get(body.lower())
+            worn = tuple(sorted({parts[p.lower()] for p in worn if p.lower() in parts} - {body}, key=str.lower))
+            if body is None or not worn:
+                continue
+            counts[(body, worn)] = counts.get((body, worn), 0) + 1
+    index.outfits = [[b, list(w), n] for (b, w), n in sorted(counts.items(), key=lambda kv: (kv[0][0].lower(), -kv[1]))]
+    index._lookups = None
 
 
 def set_fit(track_bones: Sequence[str], rig_bones: "set") -> float:

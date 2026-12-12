@@ -838,6 +838,7 @@ def _import_sequences(
                         anim_set_name=aset.name,
                         apply_rate_scale=apply_rate_scale,
                     )
+                    last_action["me3_armature"] = arm_obj.name  # the Animations panel's Actions list
                     if push_to_nla:
                         push_action_to_nla(arm_obj, last_action)
                 except Exception as ex:
@@ -900,6 +901,10 @@ class IMPORT_SCENE_OT_me3_animset(bpy.types.Operator, ImportHelper):
             fit_scene_range=self.fit_scene_range,
             push_to_nla=self.push_to_nla,
         )
+        if imported:
+            from .preview import stop_preview  # (preview imports this module)
+
+            stop_preview(context, arm_obj, restore=False)  # the import replaces the preview
         _report_result(self, f"Imported {imported} animation actions onto {arm_obj.name}", issues)
         return {"FINISHED"}
 
@@ -1713,7 +1718,7 @@ def list_anim_sequences_into(context, src: str, only_sets: Optional[set] = None,
         it.rate_scale = rate_scale
     props.anim_package_loaded = src
     props.anim_package_name = pkg.name
-    props.active_anim_index = 0
+    props.active_anim_index = -1  # nothing picked: picking a sequence previews it
     return "INFO", f"{pkg.name}: {n_sets} animation sets, {len(rows)} sequences"
 
 
@@ -1852,5 +1857,9 @@ class ME3_OT_import_anim_sequences(bpy.types.Operator):
             fit_scene_range=props.anim_fit_scene_range,
             push_to_nla=props.anim_push_to_nla,
         )
+        if imported:
+            from .preview import stop_preview  # (preview imports this module)
+
+            stop_preview(context, arm_obj, restore=False)  # the import replaces the preview
         _report_result(self, f"Imported {imported} animation actions onto {arm_obj.name}", issues)
         return {"FINISHED"}

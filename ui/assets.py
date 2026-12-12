@@ -544,6 +544,16 @@ def _own_sets(context, package: str) -> list:
         return []
 
 
+# The sets a race's characters play besides their own code's: the third game animates asari and
+# quarians with the human female sets (it has no ASA_* character set), turians, salarians, drell
+# and batarians with the human male ones. Then the rest of the humanoid sets, then all others
+_KIN_CODES: Dict[str, Tuple[str, ...]] = {
+    "asa": ("hmf", "hmm"), "qrn": ("hmf", "hmm"), "tuf": ("hmf", "hmm"), "hmf": ("hmm",),
+    "hmm": ("hmf",), "tur": ("hmm", "hmf"), "sal": ("hmm", "hmf"), "drl": ("hmm", "hmf"),
+    "bat": ("hmm", "hmf"), "vor": ("hmm", "hmf"), "kro": ("hmm", "hmf"), "hmc": ("hmm", "hmf"),
+}
+
+
 @dataclass
 class _RigList:
     """What fill_rig_animations lists for one armature, kept to list it again at once."""
@@ -580,7 +590,13 @@ def _rig_list(context, arm_obj, bones: set, own_pkg: str) -> _RigList:
             (e, fit) for e, fit in ai.animsets_for_rig(index, bones)
             if e.sequences > own.get(e.name.lower(), 0)
         ]
-        found.sort(key=lambda ef: (not (code and ef[0].name.lower().startswith(code + "_")), ef[0].group.lower(), ef[0].name.lower()))
+        order = (code, *_KIN_CODES.get(code, ("hmm", "hmf"))) if code else ("hmm", "hmf")
+
+        def rank(e) -> int:
+            prefix = e.name.lower().split("_", 1)[0]
+            return order.index(prefix) if prefix in order else len(order)
+
+        found.sort(key=lambda ef: (rank(ef[0]), ef[0].group.lower(), ef[0].name.lower()))
         rows.extend((e.name, e.package, e.group, e.sequences, fit, False) for e, fit in found)
         n_index = len(found)
     return _RigList(rows, own_pkg, own_uids, len(own_uids), n_index)
@@ -850,9 +866,11 @@ class ME3_OT_import_assets(bpy.types.Operator):
             else None
         )
         mesh_builder = MeshBuilder(resolver=resolver, mat_builder=mat_builder)
+        index = current_index(context)
         built = 0
         issues_all = None
         new_armatures = []
+        done_paths: set = set()  # the meshes built: a part another one's outfit brought is not built again
         wm = context.window_manager
         wm.progress_begin(0, len(picked))
         t0 = time.perf_counter()
@@ -866,7 +884,10 @@ class ME3_OT_import_assets(bpy.types.Operator):
                         if it.kind == ai.KIND_PACKAGE:
                             ok = self._import_package(context, resolver, it, col, props)
                         else:
-                            ok = self._import_mesh(resolver, mesh_builder, it, col, props)
+                            parts = self._outfit(index, it, props)
+                            if all(p[1].lower() in done_paths for p in parts):
+                                continue
+                            ok = self._import_outfit(resolver, mesh_builder, parts, col, props, done_paths)
                     except Exception as ex:
                         note_issue(resolver, "asset", f"{it.package}.{it.path}", ex)
                         ok = False
@@ -914,32 +935,70 @@ class ME3_OT_import_assets(bpy.types.Operator):
         return f"; {n} animation sets fit {arm_obj.name} ({own} its own): see Animations"
 
     @staticmethod
-    def _import_mesh(resolver, mesh_builder, it, col, props) -> bool:
-        pkg = resolver.get_package(it.package)
+    def _outfit(index, it, props) -> list:
+        """The meshes to build for a picked mesh, as (package, path, kind, name): a character part
+        with what the game puts together with it (asset_index.outfit_for), its body first; else
+        the mesh alone."""
+        alone = [(it.package, it.path, it.kind, it.object_name)]
+        if index is None or it.kind != ai.KIND_SKELETAL or not props.asset_outfit:
+            return alone
+        if (props.asset_items_category or props.browse) != "CHARACTER":
+            return alone
+        parts = index.outfit_for(it.path)
+        return [(e.package, e.path, e.kind, e.name) for e in parts] or alone
+
+    @classmethod
+    def _import_outfit(cls, resolver, mesh_builder, parts, col, props, done_paths: set) -> bool:
+        """Build the first part, then the others bound to its armature."""
+        arm_obj = None
+        built = False
+        for package, path, kind, name in parts:
+            if path.lower() in done_paths:
+                continue
+            done_paths.add(path.lower())
+            try:
+                made = cls._import_mesh(resolver, mesh_builder, package, path, kind, name, col, props, arm_obj)
+            except Exception as ex:
+                if arm_obj is None:
+                    raise  # the body: the outfit fails with it
+                note_issue(resolver, "asset", f"{package}.{path}", ex)
+                continue
+            if made is not None:
+                built = True
+                if arm_obj is None and made is not True:
+                    arm_obj = made
+        return built
+
+    @staticmethod
+    def _import_mesh(resolver, mesh_builder, package, path, kind, name, col, props, target_armature=None):
+        """Build one mesh. Returns its armature (a skeletal mesh), True (a static mesh) or None
+        (a skeletal mesh without vertices)."""
+        pkg = resolver.get_package(package)
         if pkg is None:
-            raise FileNotFoundError(f"package {it.package} not found")
-        exp = _find_export(pkg, it.path)
+            raise FileNotFoundError(f"package {package} not found")
+        exp = _find_export(pkg, path)
         if exp is None:
-            raise LookupError(f"{it.path} not found in {pkg.name}")
-        if it.kind == ai.KIND_STATIC:
+            raise LookupError(f"{path} not found in {pkg.name}")
+        if kind == ai.KIND_STATIC:
             mesh = mesh_builder.get_or_create_static_mesh(pkg, exp)
-            obj = bpy.data.objects.new(it.object_name, mesh)
+            obj = bpy.data.objects.new(name, mesh)
             obj["me3_package"] = pkg.name
-            obj["me3_path"] = it.path
+            obj["me3_path"] = path
             col.objects.link(obj)
             return True
         try:
-            arm_obj, _mesh_obj, _sk = mesh_builder.build_skeletal_mesh(pkg, exp, col)
+            arm_obj, _mesh_obj, _sk = mesh_builder.build_skeletal_mesh(pkg, exp, col, target_armature=target_armature)
         except EmptyMeshError:
-            return False
-        arm_obj["me3_package"] = pkg.name
-        arm_obj["me3_path"] = it.path
+            return None
+        if target_armature is None:
+            arm_obj["me3_package"] = pkg.name
+            arm_obj["me3_path"] = path
         if props.asset_sockets:
             try:
                 mesh_builder.add_sockets(arm_obj, pkg, exp, col)
             except Exception as ex:
                 note_issue(resolver, "sockets", f"{pkg.name}.{exp.object_name}", ex)
-        return True
+        return arm_obj
 
     @staticmethod
     def _import_package(context, resolver, it, col, props) -> bool:

@@ -24,6 +24,7 @@ from .ui.operators import (
     clear_resolver_cache,
 )
 from .ui.panels import PANEL_CLASSES, ME3SceneProperties
+from .ui.preview import PREVIEW_CLASSES
 
 
 class ME3AddonPreferences(bpy.types.AddonPreferences):
@@ -67,7 +68,7 @@ _OPERATOR_CLASSES = (
 )
 
 # Property groups and lists before the panels that use them (PANEL_CLASSES keeps that order)
-_CLASSES = (ME3AddonPreferences,) + _OPERATOR_CLASSES + ASSET_CLASSES + PANEL_CLASSES
+_CLASSES = (ME3AddonPreferences,) + _OPERATOR_CLASSES + ASSET_CLASSES + PREVIEW_CLASSES + PANEL_CLASSES
 
 
 def register():

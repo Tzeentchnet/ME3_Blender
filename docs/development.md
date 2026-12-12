@@ -81,7 +81,7 @@ The script overwrites the files in `material_graphs`. LegendaryExplorer compress
 python tools/build_asset_indexes.py "<Mass Effect Legendary Edition folder>"
 ```
 
-Use an unmodded install: the script skips a game with `DLC_MOD_*` folders, but can't see replaced packages. Each game takes 10 to 30 seconds.
+Use an unmodded install: the script skips a game with `DLC_MOD_*` folders, but can't see replaced packages. Each game takes 75 to 100 seconds: after the package tables it reads each animation set's bone names (`read_rigs`, a few hundred packages read whole), then the character outfits (`read_outfits`, the packages holding two character parts or more, about 800).
 
 ## Project layout
 

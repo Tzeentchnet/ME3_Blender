@@ -32,6 +32,7 @@ from .assets import (
     shown_asset_items,
     ticked_or_active,
 )
+from .preview import action_shown, draw_transport, on_action_picked, on_sequence_picked, preview_action
 from .operators import (
     AMBIENT_POSES_DESC,
     BAKED_LIGHTING_DESC,
@@ -177,6 +178,20 @@ def _on_rig_anim_picked(self, context):
         print(f"[ME3] listing the set's sequences: {type(ex).__name__}: {ex}")
 
 
+def _on_sequence_picked(self, context):
+    try:
+        on_sequence_picked(context)
+    except Exception as ex:  # an update has nowhere to report
+        print(f"[ME3] previewing the sequence: {type(ex).__name__}: {ex}")
+
+
+def _on_action_picked(self, context):
+    try:
+        on_action_picked(context)
+    except Exception as ex:
+        print(f"[ME3] playing the action: {type(ex).__name__}: {ex}")
+
+
 class ME3CutsceneItem(bpy.types.PropertyGroup):
     name: StringProperty(name="Cutscene")  # unique in the package (matinee.list_cutscenes)
     length: FloatProperty(name="Length", subtype="TIME_ABSOLUTE", unit="TIME_ABSOLUTE")
@@ -317,6 +332,12 @@ class ME3SceneProperties(bpy.types.PropertyGroup):
         "with it",
         default=True,
     )
+    asset_outfit: BoolProperty(
+        name="With What It Is Worn With",
+        description="A character part: also import the parts the game puts together with it (a body's head and "
+        "hair, a head's body), bound to the body's armature. Read from the game's own actors",
+        default=True,
+    )
     asset_hide_effects: BoolProperty(
         name="Hide Effect Meshes",
         description="A whole character: put its static meshes (mostly its powers' effect shells, which would "
@@ -351,7 +372,14 @@ class ME3SceneProperties(bpy.types.PropertyGroup):
         default="",
         options={"TEXTEDIT_UPDATE"},
     )
-    active_anim_index: IntProperty(name="Active Sequence", default=0)
+    active_anim_index: IntProperty(name="Active Sequence", default=-1, update=_on_sequence_picked)
+    anim_preview: BoolProperty(
+        name="Preview on Click",
+        description="Clicking a sequence plays it on the armature at once, without importing it (the next click "
+        "replaces it). Keep or Import makes it an Action",
+        default=True,
+    )
+    active_action_index: IntProperty(name="Active Action", default=-1, update=_on_action_picked)
     anim_apply_rate_scale: BoolProperty(
         name="Apply Rate Scale",
         description="Play each sequence at its in-game speed (RateScale). Off keeps the raw 30 fps timing",
@@ -616,6 +644,27 @@ class ME3_UL_anim_list(bpy.types.UIList):
         sub.alignment = "RIGHT"
         speed = f" x{item.rate_scale:.2g}" if abs(item.rate_scale - 1.0) > 1e-3 else ""
         sub.label(text=f"{item.num_frames}f{speed}  {item.anim_set}")
+
+
+class ME3_UL_action_list(bpy.types.UIList):
+    """The Actions imported onto the target armature: clicking one plays it."""
+
+    def filter_items(self, context, data, propname):
+        arm_obj = target_armature(context)
+        items = getattr(data, propname)
+        return [self.bitflag_filter_item if action_shown(a, arm_obj) else 0 for a in items], []
+
+    def draw_filter(self, context, layout):
+        pass
+
+    def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
+        row = layout.row(align=True)
+        row.label(text=item.name, icon="ACTION")
+        sub = row.row()
+        sub.alignment = "RIGHT"
+        sub.enabled = False
+        start, end = item.frame_range
+        sub.label(text=f"{int(round(end - start))}f")
 
 
 def rig_anim_item_shown(item, text: str) -> bool:
@@ -897,6 +946,12 @@ class VIEW3D_PT_me3_importer(bpy.types.Panel):
                 col.label(text=active.path, icon=kind_icon(active.kind))
                 copies = f", and {active.copies - 1} more" if active.copies > 1 else ""
                 col.label(text=f"From {active.package}{copies}", icon="PACKAGE")
+                worn = [e for e in index.outfit_for(active.path) if e.path.lower() != active.path.lower()] \
+                    if active.kind == ai.KIND_SKELETAL and props.browse == "CHARACTER" else []
+                if worn:
+                    sub = col.column(align=True)
+                    sub.active = props.asset_outfit
+                    sub.label(text="Worn with: " + ", ".join(e.name for e in worn), icon="LINKED")
 
         if props.browse == "ANIMATION":
             _hint(box, "Animation sets play on an armature: show the\nsequences, then import them in the Animations panel.\n"
@@ -916,6 +971,9 @@ class VIEW3D_PT_me3_importer(bpy.types.Panel):
             if kinds & {ai.KIND_SKELETAL, ai.KIND_PACKAGE} or props.browse in ("CHARACTER", "WEAPON", "VEHICLE"):
                 col.prop(props, "asset_sockets")
             if props.browse == "CHARACTER":
+                sub = col.column(align=True)
+                sub.active = ai.KIND_SKELETAL in kinds
+                sub.prop(props, "asset_outfit")
                 sub = col.column(align=True)
                 sub.active = not kinds or ai.KIND_PACKAGE in kinds
                 sub.prop(props, "asset_link_parts")
@@ -946,7 +1004,9 @@ class VIEW3D_PT_me3_animations(bpy.types.Panel):
         props = context.scene.me3_props
         target = target_armature(context)
         self._draw_sets(layout, context, props, target)
-        self._draw_sequences(layout, props, target)
+        self._draw_sequences(layout, context, props, target)
+        if target is not None:
+            self._draw_actions(layout, context, props, target)
         header, body = layout.panel("me3_other_anim_package", default_closed=True)
         header.label(text="Another Package or File", icon="FILE_FOLDER")
         if body is not None:
@@ -981,7 +1041,7 @@ class VIEW3D_PT_me3_animations(bpy.types.Panel):
         box.template_list("ME3_UL_rig_anim_list", "", props, "rig_anim_items", props, "active_rig_anim_index", rows=6)
 
     @staticmethod
-    def _draw_sequences(layout, props, target):
+    def _draw_sequences(layout, context, props, target):
         box = layout.box()
         row = box.row()
         row.label(text="2. Sequences", icon="ACTION")
@@ -997,6 +1057,13 @@ class VIEW3D_PT_me3_animations(bpy.types.Panel):
         row = box.row(align=True)
         for action, text in (("ALL", "All"), ("NONE", "None"), ("INVERT", "Invert")):
             row.operator("me3.select_anim_sequences", text=text).action = action
+        row = box.row(align=True)
+        row.prop(props, "anim_preview", icon="PLAY")
+        sub = row.row(align=True)
+        sub.enabled = target is not None and 0 <= props.active_anim_index < len(props.anim_items)
+        sub.operator("me3.preview_anim_sequence", text="Preview", icon="HIDE_OFF")
+        if target is not None and preview_action(target) is not None:
+            draw_transport(box.column(), context, target)
         ticked = sum(1 for it in props.anim_items if it.selected)
         col = box.column(align=True)
         col.prop(props, "anim_apply_rate_scale")
@@ -1009,6 +1076,18 @@ class VIEW3D_PT_me3_animations(bpy.types.Panel):
         sub.enabled = ticked > 0 and target is not None
         what = f" onto {target.name}" if target is not None else ""
         sub.operator("me3.import_anim_sequences", text=f"Import {ticked} Sequence(s){what}", icon="IMPORT")
+
+    @staticmethod
+    def _draw_actions(layout, context, props, target):
+        box = layout.box()
+        box.label(text=f"3. Actions on {target.name}", icon="ACTION")
+        actions = [a for a in bpy.data.actions if action_shown(a, target)]
+        if not actions:
+            box.label(text="Import or Keep a sequence: it is listed here")
+            return
+        box.template_list("ME3_UL_action_list", "", bpy.data, "actions", props, "active_action_index", rows=4)
+        if preview_action(target) is None:
+            draw_transport(box.column(), context, target)
 
 
 def _draw_map_step(layout, context, what: str) -> str:
@@ -1215,6 +1294,7 @@ PANEL_CLASSES = (
     ME3_UL_map_conversation_packages,
     ME3_UL_anim_list,
     ME3_UL_rig_anim_list,
+    ME3_UL_action_list,
     ME3_UL_cutscene_list,
     ME3_UL_conversation_list,
     ME3_UL_conv_line_list,
