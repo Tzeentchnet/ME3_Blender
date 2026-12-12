@@ -11,7 +11,16 @@ from typing import Dict, List, Optional, Tuple
 import bpy
 import numpy as np
 
-from ..me3_io.ambient import AmbientPose, AmbientSequence, ambient_pose, held_sequence, load_ambient_sequence, loop_clip
+from ..me3_io.ambient import (
+    AmbientPose,
+    AmbientSequence,
+    ambient_pose,
+    fits_rig,
+    held_sequence,
+    load_ambient_sequence,
+    loop_clip,
+    mesh_animation_pose,
+)
 from ..me3_io.diagnostics import note_issue
 from ..me3_io.package import ExportEntry, ME3Package
 
@@ -26,6 +35,9 @@ class AmbientPoser:
     posed: int = 0
     # Actors with a gesture module whose idle isn't cooked into the map (the game loads it at run time)
     unposed: List[str] = field(default_factory=list)
+    # Armatures left in their reference pose because their pose's sequence was made for another
+    # rig (me3_io.ambient.fits_rig): "<object> (<set>.<sequence>)"
+    misfits: List[str] = field(default_factory=list)
     _sequences: Dict[Tuple[str, int], Optional[AmbientSequence]] = field(default_factory=dict)
     # (rig, sequence, timing) -> (an action built for it, the frame its keys start at). Characters
     # with the same rig get a copy with its keys moved, instead of a rebuild.
@@ -58,13 +70,30 @@ class AmbientPoser:
             return None
         if pose is None:
             return None
-        return self.apply_pose(arm_obj, pose)
+        misfits = len(self.misfits)
+        done = self.apply_pose(arm_obj, pose)
+        if done is None and len(self.misfits) > misfits and pose.source not in _MESH_SOURCES:
+            # The gesture module's pose is another rig's (an Atlas given the human standing idle):
+            # the mesh's own animation node or tree, if it has one
+            try:
+                alt = mesh_animation_pose(pkg, actor, self.resolver, race)
+            except Exception as ex:
+                note_issue(self.resolver, "ambient pose", f"{pkg.name}.{actor.object_name}", ex)
+                alt = None
+            if alt is not None:
+                done = self.apply_pose(arm_obj, alt)
+                if done is not None:
+                    del self.misfits[misfits]
+        return done
 
     def apply_pose(self, arm_obj: bpy.types.Object, pose: AmbientPose) -> Optional[AmbientPose]:
         """Key `pose` on `arm_obj` (see apply); None when its sequence can't be decoded."""
         amb = self._load(pose)
         if amb is None or not amb.seq.tracks:
             self.unposed.append(arm_obj.name)
+            return None
+        if not fits_rig(amb.seq, arm_obj.data.bones.keys()):
+            self.misfits.append(f"{arm_obj.name} ({pose.anim_set}.{pose.sequence})")
             return None
         scene = bpy.context.scene
         fps = scene.render.fps / scene.render.fps_base
@@ -109,6 +138,10 @@ class AmbientPoser:
         arm_obj["me3_ambient_source"] = pose.source
         self.posed += 1
         return pose
+
+
+# Pose sources that are the mesh's own animation (mesh_animation_pose), not its gesture module's
+_MESH_SOURCES = ("mesh animation", "anim tree")
 
 
 def _rig_signature(arm_obj: bpy.types.Object) -> str:

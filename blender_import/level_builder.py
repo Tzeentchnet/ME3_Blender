@@ -110,6 +110,8 @@ class LevelImportStats:
     stage_cameras: int = 0  # cameras built on the stages' camera bones
     stage_marks: int = 0  # performer marks (node* / pup* bones) on the stages
     ambient_posed: int = 0  # armatures looping an ambient idle
+    # Armatures left in their reference pose: their pose's sequence is another rig's (AmbientPoser.misfits)
+    ambient_misfits: List[str] = field(default_factory=list)
     missing_packages: List[str] = field(default_factory=list)
     issues: IssueLog = field(default_factory=IssueLog)
 
@@ -698,6 +700,9 @@ def import_level_package(
         f"{stats.stages_hidden} stages hidden, {stats.stages_skipped} stages skipped ({stats.stage_cameras} stage cameras, {stats.stage_marks} marks), {stats.ambient_posed} ambient poses, "
         f"{stats.skipped_characters} characters skipped in {time.perf_counter() - t0:.1f}s"
     )
+    if stats.ambient_misfits:
+        shown = ", ".join(stats.ambient_misfits[:8]) + (", ..." if len(stats.ambient_misfits) > 8 else "")
+        print(f"[ME3]   {len(stats.ambient_misfits)} actor(s) left in their reference pose (their default pose is another rig's): {shown}")
     for tname, kept in stats.foliage_thinned:
         print(f"[ME3]   {tname}: foliage thinned to {kept:.0%} of the game's density (Full Detail keeps all)")
     if stats.missing_packages:
@@ -804,3 +809,4 @@ def _import_level_tree(
         stats.decals_lightmapped = decals.lightmapped
     if poser is not None:
         stats.ambient_posed = poser.posed
+        stats.ambient_misfits = list(poser.misfits)

@@ -107,6 +107,8 @@ Mass Effect 3's background characters loop the idle of their ambient performance
 - Mass Effect 2's lite pawns (the crowds of its bars, markets and wards) loop the idle of their mesh's anim tree.
 - Some characters are put to work by a looping Matinee vignette: Mass Effect 2's crew at their stations, guards with rifles at the ready, people asleep, at desks or behind a bar, and a few in the other games. Each plays the vignette's pose, where the vignette places it.
 
+A pose plays only on a rig that has at least half of its sequence's bones. The game's generic conversation archetypes give every stunt actor the human standing idle as its default pose, including Atlases, Reapers, shuttles and weapons. Played on those, the few bones that share a human name (an Atlas's pelvis, hips and shoulders) twisted the body. Such an actor plays its mesh's own animation node if it has one, and otherwise stands in its reference pose. The System Console lists these actors after the import.
+
 The game's random gestures and pose changes are left out. The idle is an action with a Cycles modifier, so it loops on any frame. The armature's `me3_ambient_pose` property names it, and `me3_ambient_vignette` names the vignette's Kismet sequence. Apart from skeletal props, the option only has an effect with **Ignore Characters** off.
 
 ### What a level import builds

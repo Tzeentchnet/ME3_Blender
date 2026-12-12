@@ -7,10 +7,12 @@ import struct
 from me3_io.ambient import (
     ambient_pose,
     choose_pose,
+    fits_rig,
     held_sequence,
     is_ambient_actor_class,
     loop_clip,
     race_of_mesh,
+    rig_fit,
     vignettes,
 )
 from me3_io.animation import AnimSequenceData, BoneTrack
@@ -304,3 +306,24 @@ def test_loop_clip():
     # A looping key starts over from its start offset when the sequence ends
     xs = [v[0] for _t, v in loop_clip(seq, 0.5, 1.0, wraps=True).tracks[0].pos_keys]
     assert xs[:15] == [15.0 + k for k in range(15)] and xs[15] == 15.0 and xs[30] == 15.0
+
+
+def test_rig_fit():
+    """A pose plays only on a rig that has most of its sequence's bones: the human standing idle
+    that the conversation archetypes give every stunt actor twisted an Atlas through the 9 bones
+    it shares with the human skeleton."""
+    human_idle = AnimSequenceData("DL_Idle", "DL_Idle", 1.0, 2, 1.0, [
+        BoneTrack(b, [], [(0.0, (0.0, 0.0, 0.0, 1.0))])
+        for b in ("God", "Root", "Pelvis", "LowerBack", "Chest", "Neck", "Head", "LeftHip", "RightHip", "LeftShoulder",
+                  "RightShoulder", "LeftElbow", "RightElbow", "LeftWrist", "RightWrist", "LeftKnee", "RightKnee",
+                  "LeftAnkle", "RightAnkle", "jawBone")
+    ])
+    atlas = ["God", "Root", "Pelvis", "Spine", "Spine01", "LeftHip", "RightHip", "LeftShoulder", "RightShoulder",
+             "LeftArm", "RightArm", "canopyTop", "rightCannon"]
+    assert rig_fit(human_idle, atlas) == 7 / 20 and not fits_rig(human_idle, atlas)
+    geth_like = [t.bone_name for t in human_idle.tracks if t.bone_name != "jawBone"][:12]  # no face, fewer bones
+    assert fits_rig(human_idle, geth_like)
+    # Half the tracks is enough (the HoverCam's two-track idle has no root bone on the rig)
+    hover = AnimSequenceData("Hover", "Hover", 1.0, 2, 1.0, [BoneTrack("Root", [], []), BoneTrack("Camera", [], [])])
+    assert fits_rig(hover, ["Camera"])
+    assert rig_fit(AnimSequenceData("Empty", "Empty", 0.0, 0, 1.0, []), atlas) == 0.0

@@ -60,6 +60,14 @@ _MAX_TREE_DEPTH = 24
 MIN_LOOP_SPAN = 0.25
 # Always-loaded packages that hold gesture sequences maps import without cooking them
 FALLBACK_PACKAGES = ("GesturesConfig",)
+# A pose plays on a rig only when at least this share of its sequence's tracks name the rig's
+# bones. The generic conversation archetypes give every stunt actor the human standing idle
+# (HMM_DL_StandingDefault DL_Idle, 110 tracks) as its default pose, the Atlases, Reapers, gunships,
+# shuttles and weapons placed as stunt actors included: there the few bones sharing a human name
+# (Pelvis, the hips and shoulders: 9 of the Atlas's 50) took human rotations and twisted the body.
+# Over the third game's levels those fit 0 to 0.41 of the idle's tracks; humanoids fit 0.59 (geth,
+# no face bones) to 1.0; the HoverCam's own two-track idle fits 0.5.
+RIG_FIT_MIN = 0.5
 
 Ref = Tuple[ME3Package, ExportEntry]
 
@@ -649,6 +657,20 @@ def _sample(keys, at: float):
 
 def _source_fps(seq: AnimSequenceData) -> float:
     return seq.num_frames / seq.length if seq.length > 1e-6 and seq.num_frames > 0 else 30.0
+
+
+def rig_fit(seq: AnimSequenceData, bone_names: Iterable[str]) -> float:
+    """The share of the sequence's tracks whose bone the rig has (0 for a sequence with none)."""
+    if not seq.tracks:
+        return 0.0
+    bones = set(bone_names)
+    return sum(1 for t in seq.tracks if t.bone_name in bones) / len(seq.tracks)
+
+
+def fits_rig(seq: AnimSequenceData, bone_names: Iterable[str]) -> bool:
+    """Whether a pose's sequence was made for this rig: at least RIG_FIT_MIN of its tracks land
+    on the rig's bones (see RIG_FIT_MIN)."""
+    return rig_fit(seq, bone_names) >= RIG_FIT_MIN
 
 
 def held_sequence(seq: AnimSequenceData, time: float) -> AnimSequenceData:
