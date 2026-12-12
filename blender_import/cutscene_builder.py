@@ -24,7 +24,7 @@ from __future__ import annotations
 import math
 import os
 from dataclasses import dataclass, field
-from typing import Dict, Iterator, List, Optional, Sequence, Set, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 import bpy
 import mathutils
@@ -60,6 +60,7 @@ from ..me3_io.matinee import (
     group_visibility,
     light_color,
     locate_group_actor,
+    map_tagged_actor,
     material_instance_of,
     resolve_move_camera,
     source_frame,
@@ -901,15 +902,19 @@ class ActorFinder:
         self.squad = squad
         self._squad: Dict[str, Optional[Tuple[ME3Package, int]]] = {}
 
-    def _map_packages(self) -> Iterator[ME3Package]:
+    def map_names(self) -> List[str]:
+        """The packages tagged actors are looked for in, in order ([] without map search)."""
         if not self.search_map or self.resolver is None:
-            return
+            return []
         if self._map_names is None:
             self._map_names = self.resolver.map_packages(self.pkg.name)
-        for name in self._map_names:
-            other = self.resolver.get_package(name)
-            if other is not None:
-                yield other
+        return self._map_names
+
+    def find_tagged(self, tags: Sequence[str]) -> Optional[Tuple[ME3Package, int]]:
+        """The first actor of the map (map_names) tagged with one of `tags`, or None. The tags of
+        a package are read once per resolver (matinee.map_tagged_actor), not once per lookup."""
+        names = [n for n in self.map_names() if n.lower() != self.pkg.name.lower()]
+        return map_tagged_actor(self.resolver, names, tags) if names else None
 
     def locate(self, group: InterpGroup) -> Optional[Tuple[ME3Package, int]]:
         """(package, actor export uindex) of the group's actor, or None (the player, or an actor the
@@ -920,7 +925,10 @@ class ActorFinder:
                 self._located[group.uindex] = hit
                 return hit
             try:
-                hit = locate_group_actor(self.pkg, group, self._map_packages())
+                hit = locate_group_actor(self.pkg, group)
+                tags = ([group.find_actor] if group.find_actor else []) + group.binding.tags
+                if hit is None and tags and not group.binding.player and group.find_actor.lower() != "player":
+                    hit = self.find_tagged(tags)
                 if hit is None and not group.binding.player:
                     hit = self.squad_member([group.find_actor, *group.binding.tags])
             except Exception as ex:

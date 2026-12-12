@@ -120,7 +120,7 @@ def load_stage(
     """The stage the start action names, or (None, why not)."""
     if not (start.stage.actors or start.stage.tags):
         return None, "the start action names no stage"
-    hit = stage_actor(level_pkg, start, (resolver.get_package(n) for n in resolver.map_packages(level_pkg.name)))
+    hit = stage_actor(level_pkg, start, find_tagged=finder.find_tagged)
     if hit is None:
         return None, f"stage {', '.join(start.stage.tags) or start.stage.actors} not found in the map"
     s_pkg, uid = hit
@@ -144,20 +144,18 @@ def load_stage(
 # ---------------------------------------------------------------------------
 
 
-def _bound_actor(
-    level_pkg: ME3Package, b: GroupBinding, siblings: Sequence[ME3Package], finder: Optional[ActorFinder] = None
-) -> Optional[Tuple[ME3Package, int]]:
-    """The actor a start action's link binds: in the level package, by tag in the map, else (a
-    squad mate) the pawn of its henchman package."""
+def _bound_actor(level_pkg: ME3Package, b: GroupBinding, finder: ActorFinder) -> Optional[Tuple[ME3Package, int]]:
+    """The actor a start action's link binds: in the level package, by tag there or in the rest
+    of the map (ActorFinder.find_tagged), else (a squad mate) the pawn of its henchman package."""
     for uid in b.actors:
         if uid > 0 and level_pkg.get_export(uid) is not None:
             return level_pkg, uid
-    for p in [level_pkg, *siblings]:
-        for tag in b.tags:
-            uid = find_tagged_actor(p, tag)
-            if uid:
-                return p, uid
-    return finder.squad_member(b.tags) if finder is not None else None
+    for tag in b.tags:
+        uid = find_tagged_actor(level_pkg, tag)
+        if uid:
+            return level_pkg, uid
+    hit = finder.find_tagged(b.tags) if b.tags else None
+    return hit if hit is not None else finder.squad_member(b.tags)
 
 
 def bind_performers(cs: Cutscene, start: StartConversation) -> None:
@@ -436,12 +434,11 @@ def import_conversation_line(
 
     map_names = [level_pkg.name] + [n for n in resolver.map_packages(level_pkg.name) if n.lower() != level_pkg.name.lower()]
     finder = ActorFinder(conv_pkg, resolver, map_names=map_names)
-    siblings = [p for p in (resolver.get_package(n) for n in map_names[1:]) if p is not None]
     for name in list(start.performers):
         b = start.performers[name]
         if b.player:
             continue
-        hit = _bound_actor(level_pkg, b, siblings, finder)
+        hit = _bound_actor(level_pkg, b, finder)
         if hit is not None:
             finder.bindings[name] = hit
 

@@ -1246,6 +1246,11 @@ def find_tagged_actor(pkg: ME3Package, tag: str) -> int:
     want = tag.strip().lower()
     if not want:
         return 0
+    return actor_tags(pkg).get(want, 0)
+
+
+def actor_tags(pkg: ME3Package) -> Dict[str, int]:
+    """Lower-cased Tag -> the first actor of the package's levels with it."""
     tags = pkg.memo.get("actor_tags")
     if tags is None:
         tags = {}
@@ -1253,7 +1258,35 @@ def find_tagged_actor(pkg: ME3Package, tag: str) -> int:
             if info.tag:
                 tags.setdefault(info.tag.lower(), info.uindex)
         pkg.memo["actor_tags"] = tags
-    return tags.get(want, 0)  # type: ignore[union-attr]
+    return tags  # type: ignore[return-value]
+
+
+def map_tagged_actor(resolver, names: Iterable[str], tags: Sequence[str]) -> Optional[Tuple[ME3Package, int]]:
+    """(package, uindex) of the first actor tagged with one of `tags` in the packages `names`
+    (in order; a map's levels, see AssetResolver.map_packages), or None.
+
+    Each package's tags are kept by the resolver (AssetResolver.derived), so a lookup loads a
+    package only the first time it is asked, and then only the one it finds the actor in. A
+    conversation looked up its stage and performers across the whole map for every line, and
+    with the map past the import's cache budget (the Normandy's 106 packages) it read all of
+    them from disk again each time."""
+    want = [t.strip().lower() for t in tags if t and t.strip()]
+    if not want:
+        return None
+    index = resolver.derived.setdefault("actor_tags", {})
+    for name in names:
+        key = name.lower()
+        known = index.get(key)
+        if known is None:
+            pkg = resolver.get_package(name)
+            known = index[key] = dict(actor_tags(pkg)) if pkg is not None else {}
+        for t in want:
+            uid = known.get(t)  # type: ignore[union-attr]
+            if uid:
+                pkg = resolver.get_package(name)
+                if pkg is not None:
+                    return pkg, uid
+    return None
 
 
 # Squad mates are given to a level at runtime: each is placed, alone, in its own henchman package

@@ -39,6 +39,10 @@ class AssetResolver:
 
         self._pkg_cache: OrderedDict[str, ME3Package] = OrderedDict()
         self._cache_byte_budget = 0  # 0: limit by max_cached_packages (see large_cache)
+        # Data derived from a package that outlives it in the cache (kind -> lower-cased package
+        # name -> data): small indexes, such as a level's actor tags (matinee.map_tagged_actor),
+        # that would otherwise mean loading the package again to ask it
+        self.derived: Dict[str, Dict[str, object]] = {}
         # (package, uindex, hint key) -> result; misses are cached per hint set only.
         # (package, uindex, hints) for resolve_object; ("path", path, class, near, hints) for resolve_path
         self._resolve_cache: Dict[tuple, Optional[Tuple[ME3Package, ExportEntry]]] = {}
@@ -262,13 +266,17 @@ class AssetResolver:
         self._pkg_cache.move_to_end(key)
         self._evict()
 
+    # Between imports the cache keeps at most this many decompressed bytes, besides the package
+    # count: 48 of the first game's layout packages (BIOA_NOR10_*_LAY, ~135 MiB each) held
+    # ~1 GiB in every game's resolver after a conversation import.
+    STEADY_BYTE_BUDGET = 512 << 20
+
     def _evict(self) -> None:
-        budget = self._cache_byte_budget
-        if budget:
-            total = sum(p.buffer_size for p in self._pkg_cache.values())
-            while len(self._pkg_cache) > 1 and total > budget:
-                total -= self._pkg_cache.popitem(last=False)[1].buffer_size
-        else:
+        budget = self._cache_byte_budget or self.STEADY_BYTE_BUDGET
+        total = sum(p.buffer_size for p in self._pkg_cache.values())
+        while len(self._pkg_cache) > 1 and total > budget:
+            total -= self._pkg_cache.popitem(last=False)[1].buffer_size
+        if not self._cache_byte_budget:
             while len(self._pkg_cache) > self.max_cached_packages:
                 self._pkg_cache.popitem(last=False)
 
@@ -279,7 +287,7 @@ class AssetResolver:
         A level import touches every sub-level twice (once to index it for cross-package
         lookups, once to import it). With the 48-package cap a hub like BioP_Nor
         (116 packages, ~450 MiB) parsed everything twice. Afterwards the cache is trimmed
-        back to max_cached_packages so the long-lived resolver stays small.
+        back to max_cached_packages and STEADY_BYTE_BUDGET so the long-lived resolver stays small.
         """
         prev = self._cache_byte_budget
         self._cache_byte_budget = max_bytes

@@ -125,15 +125,24 @@ _NO_ROOT_MSG = (
 )
 
 
+def _resolver_key(me3_root: str, game: str = "") -> tuple:
+    """The cache key of a game's resolver: its install's own folder (`Game\\ME3` of a Legendary
+    Edition folder) and profile, so the sidebar's folder and a package picked inside the install
+    share one resolver, its file index and its package cache."""
+    norm = os.path.normpath(me3_root) if me3_root else ""
+    inst = pick_install(norm, game) if norm else None
+    if inst is not None:
+        return (os.path.normpath(inst.game_dir), inst.profile.key)
+    return (norm, (game or "").upper())
+
+
 def get_resolver(me3_root: str, game: str = "") -> AssetResolver:
     """The cached resolver of the game under `me3_root`; `game` picks one of a Legendary
     Edition folder's three ('' for the default, see me3_io.game.pick_install)."""
-    norm = os.path.normpath(me3_root) if me3_root else ""
-    inst = pick_install(norm, game) if norm else None
-    key = (norm, inst.profile.key if inst is not None else (game or "").upper())
+    key = _resolver_key(me3_root, game)
     res = _RESOLVER_CACHE.get(key)
     if res is None:
-        res = AssetResolver(norm, game=key[1])
+        res = AssetResolver(key[0], game=key[1])
         _RESOLVER_CACHE[key] = res
     return res
 
@@ -267,7 +276,7 @@ class ME3_OT_scan_install(bpy.types.Operator):
                         "packages can't be decompressed without it")
             return {"CANCELLED"}
         norm = os.path.normpath(me3_root)
-        _RESOLVER_CACHE.pop((norm, inst.profile.key), None)
+        _RESOLVER_CACHE.pop(_resolver_key(norm, game), None)
         res = get_resolver(norm, game)
         biop, subs = res.list_level_packages()
 

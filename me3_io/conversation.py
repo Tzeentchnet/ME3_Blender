@@ -31,7 +31,7 @@ Everything here is Blender-independent; blender_import/conversation_builder.py b
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from .matinee import TIME_EPS, Cutscene, GroupBinding, _obj_name, _set_object_sources, _uids, _variable_binding, find_tagged_actor
 from .package import ExportEntry, ME3Package
@@ -303,13 +303,24 @@ def list_start_conversations(pkg: ME3Package) -> List[StartConversation]:
     return out
 
 
-def stage_actor(pkg: ME3Package, start: StartConversation, siblings: Iterable[ME3Package] = ()) -> Optional[Tuple[ME3Package, int]]:
+def stage_actor(
+    pkg: ME3Package, start: StartConversation, siblings: Iterable[ME3Package] = (),
+    find_tagged: Optional[Callable[[Sequence[str]], Optional[Tuple[ME3Package, int]]]] = None,
+) -> Optional[Tuple[ME3Package, int]]:
     """(package, export uindex) of the stage the conversation plays on: bound in `pkg`, or found by
-    its Tag there or in one of `siblings` (the other packages of the map)."""
+    its Tag there or in one of `siblings` (the other packages of the map, walked lazily up to the
+    one that has it), or by `find_tagged` (tags -> the map's actor, ActorFinder.find_tagged) in
+    their place."""
     for uid in start.stage.actors:
         if uid > 0 and pkg.get_export(uid) is not None:
             return pkg, uid
-    for p in [pkg, *siblings]:
+    for tag in start.stage.tags:
+        uid = find_tagged_actor(pkg, tag)
+        if uid:
+            return pkg, uid
+    if find_tagged is not None:
+        return find_tagged(start.stage.tags) if start.stage.tags else None
+    for p in siblings:
         for tag in start.stage.tags:
             uid = find_tagged_actor(p, tag)
             if uid:
