@@ -229,7 +229,28 @@ def run_blender_tests() -> None:
         env = next(n for n in wc.node_tree.nodes if n.type == "TEX_ENVIRONMENT")
         assert env.image.name.startswith("thessia_map_Tex_equirect") and env.image.packed_file and env.inputs["Vector"].links
         assert wc.node_tree.nodes["Principled BSDF"].inputs["Base Color"].links
-    print("[PASS] Packed-sheet materials: LD_Hardsurfaces masks tinted, FrameWindow facade, flat screen/light, water, foliage mask, gunship, force shield, smoke card, tree trunk, cheap water")
+        # Blast decals: Scortchmark_Stack holds three masks (opacity), never colour; DECAL_Ash is
+        # black (Brightness 0), DECAL_Burn_01 glows in Color where its fractal is bright
+        for name, pkg, family in (("DECAL_Ash", bridge, "decal_ash"), ("BlastMark_plusAsh_Decal", cat, "blastmark_ash"),
+                                  ("DECAL_Burn_01", cat, "decal_burn")):
+            dm = _shuttle_mat(name, pkg)
+            db = dm.node_tree.nodes["Principled BSDF"]
+            assert dm.get("me3_material_family") == family and dm.surface_render_method == "BLENDED", (name, dm.get("me3_material_family"))
+            assert not db.inputs["Base Color"].links and db.inputs["Alpha"].links, name
+            stack = [n for n in dm.node_tree.nodes if n.type == "TEX_IMAGE" and n.image.name.startswith("Scortchmark_Stack")]
+            assert stack and all(l.to_node.type == "SEPARATE_COLOR" for n in stack for l in n.outputs["Color"].links), f"{name}: mask stack used as colour"
+            if family == "decal_ash":
+                assert _src(db.inputs["Emission Color"]).type == "COMBXYZ"
+            if family == "decal_burn":
+                assert db.inputs["Emission Color"].links and any(n.type == "TEX_IMAGE" and n.image.name.startswith("fx_Fractal_04C") for n in dm.node_tree.nodes)
+        # Decal_Unlit_MM: colour Diffuse Tint (unset: black) times its texture, opacity its alpha^Mask Sharpness
+        du = _shuttle_mat("Decal_Unlit_MM", cat)
+        dub = du.node_tree.nodes["Principled BSDF"]
+        assert du.get("me3_material_family") == "decal_unlit" and not dub.inputs["Base Color"].links and dub.inputs["Alpha"].links
+        tint = _sub("blender_import.material_builder").find_param_node(du.node_tree, "Diffuse Tint")
+        assert tint is not None and max(tint.outputs[0].default_value[:3]) == 0.0, "Decal_Unlit_MM tint should default to black"
+        assert _src(dub.inputs["Emission Color"]).type == "VECT_MATH"
+    print("[PASS] Packed-sheet materials: LD_Hardsurfaces masks tinted, FrameWindow facade, flat screen/light, water, foliage mask, gunship, force shield, smoke card, tree trunk, cheap water, blast and unlit decals")
 
     # 3b. Character materials: hair/lash/eye/visor families, skin transmission is not a tint,
     # spec-map emissive masks use one channel, and alpha is a packed channel

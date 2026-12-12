@@ -111,13 +111,29 @@ _MASTER_GAMES = {
     "sal_head": ("LE1", "LE2", "LE3", "ME3"),
     "sal_eye": ("LE1", "LE2", "LE3", "ME3"),
 }
+# The third game's unlit decal masters (lower-case root path -> MaterialBuilder._build_<family>),
+# from their authored graphs, which translate them too: the blast decals' Scortchmark_Stack holds
+# masks, not colour, and Decal_Unlit_MM's colour is its tint (black when unset) times its texture.
+# Only the copies whose graphs match are listed; the second game's blast decals and the third
+# game's BioT_Thessia.Env_Materials / Tuchanka unlit decals and BioT_Extended_Ingame burn differ.
+_DECAL_MASTERS = {
+    "biovfx_c_blast_decals.decals.decal_ash": "decal_ash",
+    "biovfx_c_blast_decals.decals.blastmark_plusash_decal": "blastmark_ash",
+    "biovfx_c_blast_decals.decals.decal_burn_01": "decal_burn",
+    "biovfx_omega_bubbleshield.decals.decal_burn_01": "decal_burn",
+    "biot_thessia_monastery.decal_unlit_mm": "decal_unlit",
+    "biot_grissom.decal_unlit_mm": "decal_unlit",
+    "biot_humanslum.humanslum_decal_unlit_mm": "decal_unlit",
+    "biot_nor_engineering.nor_decal_unlit_mm": "decal_unlit",
+}
+_DECAL_GAMES = ("LE3", "ME3")
 _EMISSIVE_VEC_NAMES = ("Emissive_color", "Emis_Color", "Emissive", "QRN_ARM_ALL_Emis_Colour_Vector")
 _ALPHA_FORMATS = ("PF_DXT5", "PF_DXT3", "PF_A8R8G8B8")
 # Texture2D AddressX / AddressY -> Image Texture extension
 _ADDRESS_EXTENSION = {"TA_Wrap": "REPEAT", "TA_Clamp": "EXTEND", "TA_Mirror": "MIRROR"}
 # Bump when material graphs change: it is part of the reuse key of materials and meshes, so
 # a new import into an older .blend builds the new graphs instead of reusing the old ones.
-MATERIAL_GRAPH_VERSION = 21
+MATERIAL_GRAPH_VERSION = 23
 
 
 def graph_mode() -> str:
@@ -2534,6 +2550,126 @@ class MaterialBuilder:
         links.new(base, bsdf.inputs["Base Color"])
         self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, base, alpha)
 
+    # -- the third game's blast decals (BioVFX_C_Blast_Decals), from their authored graphs --
+
+    def _blast_sample(self, nodes, links, ref: Optional[TextureRef], loc, scale=(1.0, 1.0), offset=(0.0, 0.0), label: str = ""):
+        """(R, G, B, A) of `ref` read at the game's scale * uv + offset (see _game_uv), or None."""
+        uv = None
+        if (scale, offset) != ((1.0, 1.0), (0.0, 0.0)):
+            tc = nodes.new("ShaderNodeTexCoord")
+            tc.location = (loc[0] - 900, loc[1])
+            uv = _game_uv(nodes, links, tc.outputs["UV"], scale, offset, (loc[0] - 720, loc[1]))
+        node = self._add_tex_node(nodes, links, ref, loc, label or (ref.export.object_name if ref else ""), uv_socket=uv)
+        if node is None:
+            return None
+        sep = nodes.new("ShaderNodeSeparateColor")
+        sep.location = (loc[0] + 280, loc[1])
+        links.new(node.outputs["Color"], sep.inputs["Color"])
+        return sep.outputs["Red"], sep.outputs["Green"], sep.outputs["Blue"], node.outputs["Alpha"]
+
+    def _blast_fade(self, nodes, links, mdata: MaterialData, loc):
+        """Fade_Off, which scales the opacity: a scalar in most of these masters, a vector (whose R the
+        scalar Opacity takes) in DECAL_Ash."""
+        vec = _named_vec(mdata, "Fade_Off")
+        if vec is None:
+            return self._tnt_scalar(nodes, mdata, "Fade_Off", 1.0, loc)
+        sep = nodes.new("ShaderNodeSeparateColor")
+        sep.location = (loc[0] + 200, loc[1])
+        links.new(_param_rgb(nodes, links, *vec, loc), sep.inputs["Color"])
+        return sep.outputs["Red"]
+
+    def _blast_finish(self, mat, mdata: MaterialData, nodes, links, bsdf, out_node, colour, opacity, fade_loc) -> None:
+        """Unlit and translucent: `colour` (a socket, or black) at clamp(opacity) * Fade_Off."""
+        bsdf.inputs["Base Color"].default_value = (0.0, 0.0, 0.0, 1.0)
+        alpha = _math(nodes, links, "MULTIPLY", _math(nodes, links, "ADD", opacity, 0.0, (fade_loc[0] - 200, fade_loc[1]), clamp=True),
+                      self._blast_fade(nodes, links, mdata, (fade_loc[0] - 400, fade_loc[1] - 200)), fade_loc)
+        self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, colour, alpha)
+
+    def _build_decal_ash(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """DECAL_Ash (BioVFX_C_Blast_Decals), as its authored graph does it. Scortchmark_Stack S holds
+        three masks, no colour: opacity clamp(1.1 S.g (0.5 S.r + 1.7 S.b)) Fade_Off.r, colour the grey
+        Brightness (no default: black)."""
+        s = self._blast_sample(nodes, links, _get_tex_ci(mdata, "Scortchmark_Stack"), (-1400, 300))
+        b = self._tnt_scalar(nodes, mdata, "Brightness", 0.0, (-900, -200))
+        colour = _combine_xyz(nodes, links, (b, b, b), (-700, -200))
+        if s is None:
+            self._blast_finish(mat, mdata, nodes, links, bsdf, out_node, colour, 0.0, (-200, 400))
+            return
+        rb = _weighted_scalar_sum(nodes, links, ((0.5, s[0]), (1.7, s[2])), (-900, 400))
+        opacity = _math(nodes, links, "MULTIPLY", _math(nodes, links, "MULTIPLY", s[1], rb, (-700, 400)), 1.1, (-550, 400))
+        self._blast_finish(mat, mdata, nodes, links, bsdf, out_node, colour, opacity, (-200, 400))
+
+    def _build_blastmark_ash(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """BlastMark_plusAsh_Decal (BioVFX_C_Blast_Decals), as its authored graph does it: black, opacity
+        clamp(0.2 S.g S.r + S.a) Fade_Off, S = Scortchmark_Stack."""
+        s = self._blast_sample(nodes, links, _get_tex_ci(mdata, "Scortchmark_Stack"), (-1400, 300))
+        opacity = 0.0
+        if s is not None:
+            gr = _math(nodes, links, "MULTIPLY", _math(nodes, links, "MULTIPLY", s[1], 0.2, (-900, 400)), s[0], (-750, 400))
+            opacity = _math(nodes, links, "ADD", gr, s[3], (-600, 400))
+        self._blast_finish(mat, mdata, nodes, links, bsdf, out_node, None, opacity, (-200, 400))
+
+    def _build_decal_burn(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """DECAL_Burn_01 (BioVFX_C_Blast_Decals), as its authored graph does it, with S = Scortchmark_Stack,
+        F = fx_Fractal_04C and T the game's time (seconds):
+          opacity = clamp(Alpha S.a + 4 S.g S.b + 3 S.b(2 uv - 0.5)) Fade_Off
+          f = F.r(3 uv + Distortion F.rg(8 uv)),  k = clamp(inner_glow (1.1 - f), 0, 1)
+          colour = S.r(g uv + (1 - g) / 2) 5 f (1 - k) 0.35 F.r(3 uv + (0, 0.01 T)) Color + 0.0001, g = 4 glow
+        a black scorch with embers glowing in Color where the fractal noise is bright."""
+        from .material_graph_builder import time_socket_group
+
+        stack = _get_tex_ci(mdata, "Scortchmark_Stack")
+        fractal = _get_tex_ci(mdata, "fx_Fractal_04C")
+        s = self._blast_sample(nodes, links, stack, (-1400, 900))
+        s2 = self._blast_sample(nodes, links, stack, (-1400, 600), (2.0, 2.0), (-0.5, -0.5), "Scortchmark_Stack (2 uv - 0.5)")
+        opacity = 0.0
+        if s is not None:
+            alpha = self._tnt_scalar(nodes, mdata, "Alpha", 0.5, (-1000, 1100))
+            gb = _math(nodes, links, "MULTIPLY", _math(nodes, links, "MULTIPLY", s[1], s[2], (-900, 900)), 4.0, (-750, 900))
+            opacity = _math(nodes, links, "ADD", _math(nodes, links, "MULTIPLY", s[3], alpha, (-750, 1100)), gb, (-600, 1000))
+            if s2 is not None:
+                opacity = _math(nodes, links, "ADD", opacity, _math(nodes, links, "MULTIPLY", s2[2], 3.0, (-750, 700)), (-450, 900))
+
+        colour = None
+        g = 4.0 * _get_scalar_ci(mdata, "glow", default=0.8)
+        e = self._blast_sample(nodes, links, stack, (-1400, 200), (g, g), ((1.0 - g) / 2.0,) * 2, "Scortchmark_Stack (glow)")
+        if fractal is not None and e is not None:
+            warp = self._add_tex_node(nodes, links, fractal, (-2600, -300), "fx_Fractal_04C (8 uv)",
+                                      uv_socket=_game_uv(nodes, links, nodes.new("ShaderNodeTexCoord").outputs["UV"], (8.0, 8.0), loc=(-2900, -300)))
+            dist = self._tnt_scalar(nodes, mdata, "Distortion", 0.2, (-2600, -560))
+            d = _vmath(nodes, links, "MULTIPLY", _vmath(nodes, links, "SCALE", warp.outputs["Color"], dist, (-2350, -300)).outputs["Vector"],
+                       (1.0, 1.0, 0.0), (-2180, -300)).outputs["Vector"]
+            f = self._blast_sample(nodes, links, fractal, (-1400, -300), (3.0, 3.0), d, "fx_Fractal_04C (warped)")[0]
+            inner = self._tnt_scalar(nodes, mdata, "inner_glow", 9.0, (-1000, -560))
+            k = _math(nodes, links, "MULTIPLY", _math(nodes, links, "SUBTRACT", 1.1, f, (-850, -400)), inner, (-700, -400), clamp=True)
+            ember = _math(nodes, links, "MULTIPLY", _math(nodes, links, "MULTIPLY", f, 5.0, (-850, -300)),
+                          _math(nodes, links, "SUBTRACT", 1.0, k, (-550, -400)), (-400, -300))
+            time = nodes.new("ShaderNodeGroup")
+            time.node_tree = time_socket_group()
+            time.location = (-2600, -800)
+            pan = _combine_xyz(nodes, links, (0.0, _math(nodes, links, "MULTIPLY", time.outputs[0], 0.01, (-2400, -800))), (-2200, -800))
+            p = self._blast_sample(nodes, links, fractal, (-1400, -800), (3.0, 3.0), pan, "fx_Fractal_04C (panning)")[0]
+            m = _math(nodes, links, "MULTIPLY", _math(nodes, links, "MULTIPLY", ember, p, (-250, -300)), 0.35, (-100, -300))
+            m = _math(nodes, links, "MULTIPLY", m, e[0], (50, -300))
+            tint = self._tnt_vec(nodes, links, mdata, "Color", (30.0, 5.0, 0.0, 1.0), (-200, -600))
+            colour = _vmath(nodes, links, "ADD", _vmath(nodes, links, "SCALE", tint, m, (200, -400)).outputs["Vector"],
+                            (1e-4, 1e-4, 1e-4), (360, -400)).outputs["Vector"]
+        self._blast_finish(mat, mdata, nodes, links, bsdf, out_node, colour, opacity, (-200, 900))
+
+    def _build_decal_unlit(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
+        """Decal_Unlit_MM (BioT_Thessia_Monastery), as its authored graph does it: unlit, translucent,
+        colour `Diffuse Tint` D.rgb, opacity D.a^`Mask Sharpness` `Opacity`, D = `Diffuse Texture`. The
+        tint has no default, so the decal is black (a grime stain) unless an instance sets one."""
+        bsdf.inputs["Base Color"].default_value = (0.0, 0.0, 0.0, 1.0)
+        tex, d = self._tnt_tex(nodes, links, mdata, "Diffuse Texture", (-1200, 300))
+        colour = self._tnt_vec(nodes, links, mdata, "Diffuse Tint", (0.0, 0.0, 0.0, 1.0), (-900, -100))
+        alpha = self._tnt_scalar(nodes, mdata, "Opacity", 1.0, (-700, 600))
+        if tex is not None:
+            colour = _vmath(nodes, links, "MULTIPLY", colour, tex.outputs["Color"], (-600, 0)).outputs["Vector"]
+            sharp = self._tnt_scalar(nodes, mdata, "Mask Sharpness", 0.5, (-900, 600))
+            alpha = _math(nodes, links, "MULTIPLY", _math(nodes, links, "POWER", d[3], sharp, (-650, 500)), alpha, (-450, 500), clamp=True)
+        self._apply_blend_mode(mat, mdata, nodes, links, bsdf, out_node, colour, alpha)
+
     def _build_wi_marker(self, mat: bpy.types.Material, mdata: MaterialData, nodes, links, bsdf, out_node) -> None:
         """WI_Mat (the first game's world-interaction marker, WI_Lying_MDL), as its pixel shader does it:
         a flat blue, albedo (0, 0.2, 1), emission (0, 0.1, 0.5), specular colour (0, 0.2, 1) at Phong
@@ -4056,6 +4192,10 @@ class MaterialBuilder:
             self._build_volumetric_shell(mat, mdata, nodes, links, bsdf, out_node)
         elif vol_kind == "sheet":
             self._build_fogsheet(mat, mdata, nodes, links, bsdf, out_node)
+        elif mdata.root_path.lower() in _DECAL_MASTERS and pkg.game.key in _DECAL_GAMES:
+            family = _DECAL_MASTERS[mdata.root_path.lower()]
+            getattr(self, f"_build_{family}")(mat, mdata, nodes, links, bsdf, out_node)
+            mat["me3_material_family"] = family
         elif root == "me3_opaque_mm":
             self._build_me3_opaque(mat, mdata, nodes, links, bsdf, out_node)
         elif root == "vertexblend_surface2ice_mm":
