@@ -11,6 +11,8 @@ from me3_io.level import (
     expand_streaming_levels,
     hub_streaming_levels,
     in_level,
+    parse_level,
+    prefab_actors,
     select_streaming_levels,
 )
 from me3_io.package import ME3Package
@@ -211,3 +213,43 @@ def test_actor_keeps_its_archetypes_transform():
     info = actor_index(pkg)[nested.uindex]
     assert info.location == (1.0, 2.0, 3.0) and info.rotation == (0, 16384, 0) and not info.hidden
     assert abs(info.draw_scale3d[2] - 0.035) < 1e-6
+
+
+def _prefab_with_mesh(list_archetypes: bool = True):
+    """A Prefab holding a StaticMeshActor template with its mesh component (placed in the prefab's
+    frame), an Emitter template, and its Kismet sequence; and a level actor that is not the prefab's."""
+    b = PccBuilder()
+    cls = {c: b.add_import("Engine", "Class", c) for c in (
+        "Level", "Prefab", "StaticMeshActor", "StaticMeshComponent", "StaticMesh", "Emitter", "PrefabSequence")}
+    net = struct.pack("<i", 0)
+    vec = lambda *v: struct.pack("<3f", *v)
+    mesh = b.add_export(cls["StaticMesh"], "Crate01_S", b"\0" * 4)
+    level = b.add_export(cls["Level"], "PersistentLevel")
+    b.add_export(cls["StaticMeshActor"], "StaticMeshActor", net + Props(b).end(), outer=level)
+    prefab = b.add_export(cls["Prefab"], "Crate01_S_Prefab")
+    actor = b.add_export(cls["StaticMeshActor"], "Crate01_S_Prefab_Arc0", outer=prefab)
+    comp = b.add_export(cls["StaticMeshComponent"], "StaticMeshComponent0",
+                        struct.pack("<i", 0) + net + Props(b).object("StaticMesh", mesh).end(), outer=actor)
+    b.exports[actor - 1].data = net + Props(b).struct("location", "Vector", vec(10.0, 20.0, 30.0)) \
+        .object("StaticMeshComponent", comp).end()
+    emitter = b.add_export(cls["Emitter"], "Crate01_S_Prefab_Arc1", net + Props(b).end(), outer=prefab)
+    b.add_export(cls["PrefabSequence"], "PrefabSequence_0", net + Props(b).end(), outer=prefab)
+    props = Props(b)
+    if list_archetypes:
+        props.array("PrefabArchetypes", 2, struct.pack("<2i", actor, emitter))
+    b.exports[prefab - 1].data = net + props.end()
+    pkg = ME3Package("Synth.pcc", raw_bytes=b.build())
+    return pkg, pkg.get_export(prefab), pkg.get_export(actor), pkg.get_export(emitter)
+
+
+def test_prefab_actors_and_their_parse():
+    for listed in (True, False):  # PrefabArchetypes, else the actors saved inside the prefab
+        pkg, prefab, actor, emitter = _prefab_with_mesh(listed)
+        assert [e.uindex for e in prefab_actors(pkg, prefab)] == [actor.uindex, emitter.uindex]
+        lvl = parse_level(pkg, actors=prefab_actors(pkg, prefab))
+        # Only the template, in the prefab's frame; not the level's own actor; no streaming levels
+        assert [i.mesh_export.object_name for i in lvl.static_instances] == ["Crate01_S"]
+        assert lvl.static_instances[0].local_to_world[12:15] == (10.0, 20.0, 30.0)
+        assert lvl.streaming_levels == []
+    # The level's parse leaves the template out, as before
+    assert all(i.actor_uid != actor.uindex for i in parse_level(pkg).static_instances)

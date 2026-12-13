@@ -346,6 +346,12 @@ class ME3SceneProperties(bpy.types.PropertyGroup):
         "enclose it at the origin) in an excluded _EffectMeshes collection",
         default=True,
     )
+    asset_prefab_centered: BoolProperty(
+        name="Prefab at the Origin",
+        description="A prefab: move its contents so their middle sits at the origin (standing on it), instead of "
+        "where its saved actors put them, which is often their place in the level the prefab was made from",
+        default=False,
+    )
     asset_at_cursor: BoolProperty(
         name="At the 3D Cursor", description="Place imported assets at the 3D cursor, else at the origin",
         default=True,
@@ -944,6 +950,12 @@ class VIEW3D_PT_me3_importer(bpy.types.Panel):
             col.scale_y = 0.85
             if active.kind == ai.KIND_PACKAGE:
                 col.label(text=f"Whole character: every model in {active.package}", icon="OUTLINER_OB_ARMATURE")
+            elif active.kind == ai.KIND_PREFAB:
+                col.label(text=active.path, icon=kind_icon(active.kind))
+                copies = f", and {active.copies - 1} more" if active.copies > 1 else ""
+                col.label(text=f"From {active.package}{copies}", icon="PACKAGE")
+                where = "centred on the origin" if props.asset_prefab_centered else "at its origin"
+                col.label(text=f"Its meshes and lights, under an empty {where}", icon="EMPTY_AXIS")
             else:
                 col.label(text=active.path, icon=kind_icon(active.kind))
                 copies = f", and {active.copies - 1} more" if active.copies > 1 else ""
@@ -981,6 +993,8 @@ class VIEW3D_PT_me3_importer(bpy.types.Panel):
                 sub.active = not kinds or ai.KIND_PACKAGE in kinds
                 sub.prop(props, "asset_link_parts")
                 sub.prop(props, "asset_hide_effects")
+            if ai.KIND_PREFAB in kinds or props.browse == "PREFAB":
+                col.prop(props, "asset_prefab_centered")
             col.prop(props, "asset_at_cursor")
             sub = col.row()
             sub.active = len(picked) > 1

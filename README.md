@@ -7,7 +7,7 @@
 | | |
 | --- | --- |
 | **Levels** | Whole maps with their streaming sub-levels (including the areas hub levels stream in turn): meshes, characters, lights (with their lighting channels), terrain, foliage, decals and cinematic stages, organised into collections. Optional baked light-maps give the in-game look without re-lighting |
-| **Assets** | The game's models browsed by category: characters (whole, or one part), weapons with their in-game names, vehicles, props, architecture, effects and AnimSets, each in groups, with import options of their own |
+| **Assets** | The game's models browsed by category: characters (whole, or one part), weapons with their in-game names, vehicles, props, architecture, effects, AnimSets and prefabs (groups of actors the levels place together), each in groups, with import options of their own |
 | **Models** | Static meshes, and skeletal meshes with their armatures, weights and sockets. Heads, hair and headgear are bound to the body, and characters get their customised faces (morph heads). Optionally split into one object per bone, to select a model's parts on their own |
 | **Materials** | Node materials with block-compressed textures packed into the `.blend`. Hand-built graphs for many master materials, and the Legendary Edition's authored material graphs translated into Blender nodes |
 | **Animations** | AnimSequences as Blender 5 layered Actions, picked one by one or imported in bulk. An imported character lists the animation sets made for its skeleton, its own package's first; click a sequence to watch it play before importing it. Placed characters can loop their in-game idle |

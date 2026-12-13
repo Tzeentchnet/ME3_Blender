@@ -31,6 +31,12 @@ ASA_ARM_ARA_MDL wears ARIA_HED_MDL.
 The index also keeps, for each level package, how many cutscenes and conversations it holds and
 whether it streams levels itself, which the sidebar lists by map. No Blender here: me3_io only.
 
+Prefabs are listed too (category PREFAB): a Prefab is a group of template actors saved together
+(BioDpl_Sta.Crates.Crate01_S_Prefab, GUI_SF_WeaponBench.Prefab.WeaponBench), which a level places
+as copies. Its tables name its actors (exports inside it) and their components, so only prefabs
+with a mesh or light to build are listed (effect-only and gameplay-only ones would import nothing).
+Every package's copy of a prefab is the same, so it is loaded from the smallest.
+
 The Legendary Edition's three games are the same files in every install, so the add-on ships
 their indexes (SHIPPED_DIR, tools/build_asset_indexes.py): one fits an install whose packages
 have the same names and sizes (content_signature), wherever it lies; a mod changes that.
@@ -54,7 +60,7 @@ from .package import ME3Package
 
 # Bump when the categories or groups change: a cache of another version is read again, and the
 # shipped indexes must be built again (tools/build_asset_indexes.py)
-INDEX_VERSION = 5
+INDEX_VERSION = 6
 
 # The indexes shipped with the add-on: <game key>.assets.xz
 SHIPPED_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "asset_indexes")
@@ -70,6 +76,9 @@ CATEGORIES: Tuple[Tuple[str, str, str, str], ...] = (
     ("EFFECT", "Effects", "Meshes of visual effects: power shells, holograms, light shafts, debris bursts", "SHADERFX"),
     ("ANIMATION", "Animations", "AnimSets: combat, ambient and gesture animations of characters and props", "ACTION"),
     ("OTHER", "Other", "Meshes no naming rule places: cinematic stages, cutscene objects, test assets", "QUESTION"),
+    # Last: the sidebar's Browse enum numbers its items in this order, and a saved scene keeps the number
+    ("PREFAB", "Prefabs", "Groups of actors the levels place together: furniture sets, terminals with their "
+     "holograms, ladders, the weapon bench, whole level pieces", "OUTLINER_COLLECTION"),
 )
 CATEGORY_IDS = tuple(c[0] for c in CATEGORIES)
 
@@ -78,6 +87,7 @@ KIND_STATIC = "STATIC"
 KIND_SKELETAL = "SKELETAL"
 KIND_ANIMSET = "ANIMSET"
 KIND_PACKAGE = "PACKAGE"  # a whole character package
+KIND_PREFAB = "PREFAB"  # a Prefab's template actors, built together
 _KIND_OF_CLASS = {"StaticMesh": KIND_STATIC, "SkeletalMesh": KIND_SKELETAL, "AnimSet": KIND_ANIMSET}
 _DATA_SUFFIX = "_bioanimsetdata"  # a loose set's BioAnimSetData: <set>_BioAnimSetData, or BioAnimSetData_<n>
 
@@ -446,6 +456,36 @@ def is_cutscene_source(source: str) -> bool:
     return s.endswith("_a") and not s.startswith("biog_")
 
 
+# A prefab's folder names that say nothing of what it holds
+_PREFAB_GENERIC_FOLDERS = frozenset(("prefab", "prefabs", "prefeb", "temp", "delete", "vfx"))
+
+
+def prefab_group(source: str, path: str, map_name: Callable[[str], str] = lambda s: "") -> str:
+    """The group of a prefab at `path` (its package first), made in `source`: its folder in the
+    package (BioDpl_Sta.Crates.Crate01_S_Prefab: Crates), else the package's name (a level's map,
+    BioPrefab_ExpMov: ExpMov). An effect's or a prop's own package (BioVFX_*, BIOG_V_*, BioApl_*,
+    BIOG_APL_*: one or two prefabs each) groups as Effects, Props or Vehicles."""
+    low = source.lower()
+    if low.startswith(("biovfx_", "vfx_", "biog_v_")):
+        return "Effects"
+    if low.startswith(("bioapl_", "biog_apl_", "bioa_apl_")):
+        return "Vehicles" if "veh" in low.split("_")[:3] else "Props"
+    for folder in path.split(".")[1:-1]:
+        if folder.lower() not in _PREFAB_GENERIC_FOLDERS:
+            # TREASURE -> Treasure, industrial -> Industrial, GUI and AlliDropShip kept
+            return _pretty(folder.lower() if folder.isupper() and len(folder) > 3 else folder)
+    s = source.lower()
+    t = s.split("_")
+    if t[0] in ("bioa", "biod", "biop"):
+        m = map_name(s)
+        if m:
+            return m.upper()
+    rest = [p for p in source.split("_")[1:] if p]
+    while len(rest) > 1 and len(rest[-1]) == 1:  # BIOG_ActionStations_Q
+        rest.pop()
+    return _pretty("_".join(rest)) or source
+
+
 def character_package_group(stem: str) -> Optional[str]:
     """The group of a package listed whole as a character, by its name, or None."""
     low = stem.lower()
@@ -524,6 +564,7 @@ def scan_package(pkg: ME3Package, size: int) -> _PackageScan:
             name = f"{exp.object_name}_{exp.object_number - 1}" if exp.object_number > 0 else exp.object_name
             rows.append(_Row(kind, f"{path}|{cls}".lower(), path, name, source))
     rows.extend(_loose_set_rows(pkg))
+    rows.extend(_prefab_rows(pkg))
     info = PackageInfo()
     for cls, attr in _LEVEL_CLASSES.items():
         n = len(pkg.find_exports_by_class(cls))
@@ -564,6 +605,37 @@ def _loose_set_rows(pkg: ME3Package) -> List[_Row]:
             weight = sum(1 for n in beside if not any(n.startswith(p) for p in named))
         name = base or (f"{e.object_name}_{e.object_number - 1}" if e.object_number > 0 else e.object_name)
         rows.append(_Row(KIND_ANIMSET, f"{path}|bioanimsetdata".lower(), path, name, source, weight))
+    return rows
+
+
+# Components a prefab import builds something from (light components: every *LightComponent)
+_BUILT_COMPONENTS = ("StaticMeshComponent", "SkeletalMeshComponent")
+
+
+def _prefab_rows(pkg: ME3Package) -> List[_Row]:
+    """The package's Prefabs with something to build, from its tables: an actor inside the prefab
+    (its template, <prefab>_Arc<n>) with a mesh or light component."""
+    prefabs = [e for e in pkg.find_exports_by_class("Prefab")
+               if not (e.object_flags & 0x0000001000000000 or e.object_name.startswith("Default__"))]
+    if not prefabs:
+        return []
+    children: Dict[int, List] = {}
+    for e in pkg.exports:
+        if e.outer_index > 0:
+            children.setdefault(e.outer_index, []).append(e)
+    rows = []
+    for p in prefabs:
+        built = any(
+            c.class_name in _BUILT_COMPONENTS or c.class_name.endswith("LightComponent")
+            for actor in children.get(p.uindex, ())
+            for c in children.get(actor.uindex, ())
+            if not c.object_name.startswith("Default__")
+        )
+        if not built:
+            continue
+        source, path = _source_and_path(pkg, p.uindex)
+        name = f"{p.object_name}_{p.object_number - 1}" if p.object_number > 0 else p.object_name
+        rows.append(_Row(KIND_PREFAB, f"{path}|prefab".lower(), path, name, source))
     return rows
 
 
@@ -924,10 +996,13 @@ def assemble_index(resolver, results: Iterable[Tuple[str, Optional[_PackageScan]
             if is_weapon_pkg and row.kind == KIND_SKELETAL:
                 holders.setdefault(row.key, []).append(resolver.display_name(stem))
     for key, (_size, stem, row) in best.items():
-        category, group = categorize(
-            "StaticMesh" if row.kind == KIND_STATIC else "SkeletalMesh" if row.kind == KIND_SKELETAL else "AnimSet",
-            row.source, row.name, game.map_name,
-        )
+        if row.kind == KIND_PREFAB:
+            category, group = "PREFAB", prefab_group(row.source, row.path, game.map_name)
+        else:
+            category, group = categorize(
+                "StaticMesh" if row.kind == KIND_STATIC else "SkeletalMesh" if row.kind == KIND_SKELETAL else "AnimSet",
+                row.source, row.name, game.map_name,
+            )
         label = ""
         if category == "WEAPON":
             for holder in sorted(holders.get(key, ()), key=len):

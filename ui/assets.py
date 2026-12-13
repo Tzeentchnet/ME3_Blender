@@ -28,6 +28,7 @@ import bpy
 from bpy.props import EnumProperty
 from mathutils import Vector
 
+from ..blender_import.level_builder import build_prefab
 from ..blender_import.material_builder import MaterialBuilder
 from ..blender_import.mesh_builder import EmptyMeshError, MeshBuilder
 from ..me3_io import asset_index as ai
@@ -416,6 +417,7 @@ _KIND_ICONS = {
     ai.KIND_SKELETAL: "ARMATURE_DATA",
     ai.KIND_ANIMSET: "ACTION",
     ai.KIND_PACKAGE: "OUTLINER_OB_ARMATURE",
+    ai.KIND_PREFAB: "OUTLINER_COLLECTION",
 }
 
 
@@ -807,6 +809,25 @@ def _bounds(objs) -> Optional[Tuple[Vector, Vector]]:
     return (lo, hi) if found else None
 
 
+def _center_prefab(context, root) -> None:
+    """Move a prefab's empty so its contents sit at the origin: the box around its meshes in the
+    view layer (not its excluded _Hidden actors, nor viewport-hidden volumetrics) centred in X and
+    Y, its bottom at Z = 0. Lights alone (no mesh) are centred on their mean location."""
+    context.view_layer.update()
+    in_layer = context.view_layer.objects
+    parts = [o for o in root.children_recursive if o.name in in_layer]
+    box = _bounds([o for o in parts if o.visible_get()]) or _bounds(parts)
+    if box is not None:
+        lo, hi = box
+        middle = Vector(((lo.x + hi.x) / 2.0, (lo.y + hi.y) / 2.0, lo.z))
+    elif parts:
+        middle = sum((o.matrix_world.translation for o in parts), Vector()) / len(parts)
+    else:
+        return
+    root.location -= middle
+    root["me3_prefab_offset"] = tuple(-middle)  # where the empty was moved from the prefab's origin
+
+
 class _Placer:
     """Puts each imported asset at the 3D cursor, or in a row along +X from it."""
 
@@ -883,6 +904,10 @@ class ME3_OT_import_assets(bpy.types.Operator):
                     try:
                         if it.kind == ai.KIND_PACKAGE:
                             ok = self._import_package(context, resolver, it, col, props)
+                        elif it.kind == ai.KIND_PREFAB:
+                            ok = self._import_prefab(
+                                context, resolver, mesh_builder, mat_builder, it, col, props.asset_prefab_centered
+                            )
                         else:
                             parts = self._outfit(index, it, props)
                             if all(p[1].lower() in done_paths for p in parts):
@@ -1001,6 +1026,27 @@ class ME3_OT_import_assets(bpy.types.Operator):
             except Exception as ex:
                 note_issue(resolver, "sockets", f"{pkg.name}.{exp.object_name}", ex)
         return arm_obj
+
+    @staticmethod
+    def _import_prefab(context, resolver, mesh_builder, mat_builder, it, col, centered: bool = False) -> bool:
+        """Build a prefab's actors under an empty at its origin (level_builder.build_prefab). With
+        `centered`, the empty is moved so the visible meshes' box is centred on the origin in X and
+        Y and stands on it in Z: a prefab's saved actors often keep their place in the level it
+        was made from, far from its origin."""
+        pkg = resolver.get_package(it.package)
+        if pkg is None:
+            raise FileNotFoundError(f"package {it.package} not found")
+        exp = _find_export(pkg, it.path)
+        if exp is None:
+            raise LookupError(f"{it.path} not found in {pkg.name}")
+        root, stats = build_prefab(pkg, exp, resolver, mesh_builder, mat_builder, col)
+        if root is None:
+            raise LookupError(f"{it.path}: no mesh or light to build")
+        if centered:
+            _center_prefab(context, root)
+        print(f"[ME3] Prefab {it.path}: {stats.static_instances} static, {stats.skeletal_instances} skeletal, "
+              f"{stats.lights} lights")
+        return True
 
     @staticmethod
     def _import_package(context, resolver, it, col, props) -> bool:

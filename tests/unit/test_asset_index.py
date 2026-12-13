@@ -350,3 +350,58 @@ def test_outfits_put_a_body_and_its_head_together(tmp_path):
     assert index.entry(head).package in files
     again = ai.AssetIndex.from_json(index.to_json())
     assert again.outfits == index.outfits and [e.path for e in again.outfit_for(head)] == [body, hair, head]
+
+
+# ---------------------------------------------------------------------------
+# Prefabs
+# ---------------------------------------------------------------------------
+
+
+def _prefab_package(extra: int = 0) -> bytes:
+    """Cooked copies of three prefabs: a crate (an actor with a mesh component), a light, and an
+    effect (an Emitter only: nothing to build)."""
+    b = PccBuilder()
+    c_pkg = b.add_import("Core", "Class", "Package")
+    c = {n: b.add_import("Engine", "Class", n) for n in (
+        "Prefab", "StaticMeshActor", "StaticMeshComponent", "PointLight", "PointLightComponent", "Emitter",
+        "ParticleSystemComponent", "PrefabSequence")}
+    crates = b.add_export(c_pkg, "Crates", outer=b.add_export(c_pkg, "BioDpl_Sta", export_flags=FORCED))
+    crate = b.add_export(c["Prefab"], "Crate01_S_Prefab", b"\0" * 4, outer=crates)
+    arc = b.add_export(c["StaticMeshActor"], "Crate01_S_Prefab_Arc0", b"\0" * 4, outer=crate)
+    b.add_export(c["StaticMeshComponent"], "StaticMeshComponent0", b"\0" * 4, outer=arc)
+    b.add_export(c["PrefabSequence"], "PrefabSequence_0", b"\0" * 4, outer=crate)
+    lights = b.add_export(c_pkg, "Player", outer=b.add_export(c_pkg, "BioPrefab_DesignUtility", export_flags=FORCED))
+    light = b.add_export(c["Prefab"], "Flashlight_Pointlight", b"\0" * 4, outer=lights)
+    arc = b.add_export(c["PointLight"], "Flashlight_Pointlight_Arc0", b"\0" * 4, outer=light)
+    b.add_export(c["PointLightComponent"], "PointLightComponent0", b"\0" * 4, outer=arc)
+    fx = b.add_export(c["Prefab"], "Grenade_Exp_Prefab", b"\0" * 4,
+                      outer=b.add_export(c_pkg, "Prefabs", outer=b.add_export(c_pkg, "BioVFX_C_Grenades", export_flags=FORCED)))
+    arc = b.add_export(c["Emitter"], "Grenade_Exp_Prefab_Arc0", b"\0" * 4, outer=fx)
+    b.add_export(c["ParticleSystemComponent"], "ParticleSystemComponent0", b"\0" * 4, outer=arc)
+    for i in range(extra):
+        b.add_export(c_pkg, f"Filler{i}", b"\0" * 4)
+    return b.build()
+
+
+def test_prefabs_with_something_to_build_are_listed(tmp_path):
+    res = _Resolver(str(tmp_path), {"BioA_Big_100": _prefab_package(extra=300), "BioD_Small_100": _prefab_package()})
+    index = ai.build_index(res, workers=1)
+    prefabs = {e.name: e for e in index.entries if e.category == "PREFAB"}
+    assert set(prefabs) == {"Crate01_S_Prefab", "Flashlight_Pointlight"}  # not the effect
+    crate = prefabs["Crate01_S_Prefab"]
+    assert (crate.kind, crate.path, crate.group, crate.package, crate.copies) == (
+        ai.KIND_PREFAB, "BioDpl_Sta.Crates.Crate01_S_Prefab", "Crates", "BioD_Small_100", 2)
+    assert prefabs["Flashlight_Pointlight"].group == "Player"
+    assert index.counts()["PREFAB"] == 2 and ai.CATEGORY_IDS[-1] == "PREFAB"
+
+
+def test_prefab_groups():
+    assert ai.prefab_group("BioDpl_Int", "BioDpl_Int.TREASURE.TR_MedKit_Prefab") == "Treasure"
+    assert ai.prefab_group("biodpl_sta_trash", "biodpl_sta_trash.Industrial.Tank03_Prefab") == "Industrial"
+    assert ai.prefab_group("BioPrefab_ExpMov", "BioPrefab_ExpMov.PREFAB_Ladders_3M") == "ExpMov"
+    assert ai.prefab_group("BIOG_ActionStations_Q", "BIOG_ActionStations_Q.Prefabs.PF_AS_WI_Cockpit") == "ActionStations"
+    assert ai.prefab_group("BIOG_V_P_Explosion_Z", "BIOG_V_P_Explosion_Z.Prefab.01_Generic.Explosion_Prefab") == "Effects"
+    assert ai.prefab_group("BioApl_Lvl_RachniWeb", "BioApl_Lvl_RachniWeb.Door_RachniWeb") == "Props"
+    assert ai.prefab_group("BioApl_Veh_AlliDropShip", "BioApl_Veh_AlliDropShip.Prefabs.AlliDropShip_Full") == "Vehicles"
+    assert ai.prefab_group("GUI_SF_WeaponBench", "GUI_SF_WeaponBench.Prefab.WeaponBench") == "SF WeaponBench"
+    assert ai.prefab_group("bioa_sci10_s", "bioa_sci10_s.Prefab.SCI10_EXT_PREFAB", LE1.map_name) == "SCI"

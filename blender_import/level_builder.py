@@ -18,13 +18,14 @@ from ..me3_io.level import (
     SkeletalMeshInstance,
     mul_ue3_row_matrices,
     parse_level,
+    prefab_actors,
     hub_streaming_levels,
     parse_streaming_levels,
     select_streaming_levels,
     stage_component_uids,
 )
 from ..me3_io.morph_face import ParameterOverrides
-from ..me3_io.package import ME3Package
+from ..me3_io.package import ExportEntry, ME3Package
 
 from .ambient_builder import AmbientPoser, ensure_poses
 from .coords import UE3_TO_BLENDER_SCALE, ue3_matrix_to_blender
@@ -578,6 +579,53 @@ class LightLinks:
         for child in col.collection_objects:
             child.light_linking.link_state = "EXCLUDE"
         return col
+
+
+def build_prefab(
+    pkg: ME3Package,
+    prefab: ExportEntry,
+    resolver: AssetResolver,
+    mesh_builder: MeshBuilder,
+    mat_builder: Optional[MaterialBuilder],
+    parent_collection: bpy.types.Collection,
+    hide_volumetrics: bool = True,
+) -> Tuple[Optional[bpy.types.Object], LevelImportStats]:
+    """Build a Prefab's template actors (prefab_actors) as the level import builds actors, in a
+    collection of their own under `parent_collection`, parented to an empty at the prefab's origin
+    (the point a level's PrefabInstance places it at). Characters are built; actors the prefab
+    hides (Kismet shows them) go into an excluded <prefab>_Hidden collection. Effects, triggers,
+    path nodes and other actors with nothing to see are not built. Returns (the empty, or None
+    when nothing was built, and the counts)."""
+    stats = LevelImportStats()
+    name = pkg.resolve_object_name(prefab.uindex)
+    actors = prefab_actors(pkg, prefab)
+    lvl = parse_level(pkg, resolver, include_hidden=True, ignore_characters=False, actors=actors)
+    col = _get_or_create_collection(name, parent_collection)
+    lvl.package_name = col.name  # names its _Hidden and _Lights collections: one set per import
+    options = LevelImportOptions(
+        import_terrain=False, import_foliage=False, import_decals=False, ambient_poses=False,
+        cinematic_stages="IMPORT", import_materials=mat_builder is not None,
+    )
+    before = set(bpy.data.objects)
+    _import_single_level_data(lvl, col, mesh_builder, mat_builder, options, stats, set())
+    new = [o for o in bpy.data.objects if o not in before]
+    if not new:
+        bpy.data.collections.remove(col)
+        return None, stats
+    root = bpy.data.objects.new(name, None)
+    root.empty_display_type = "PLAIN_AXES"
+    root.empty_display_size = 0.5
+    root["me3_package"] = pkg.name
+    root["me3_prefab"] = pkg.get_full_object_path(prefab.uindex)
+    col.objects.link(root)
+    for o in new:
+        o["me3_package"] = pkg.name  # not the collection's name, which _import_single_level_data gave
+        o["me3_prefab"] = root["me3_prefab"]
+        if o.parent is None:
+            o.parent = root
+    if hide_volumetrics and mat_builder is not None:
+        stats.volumetrics_hidden = hide_volumetric_objects(new)
+    return root, stats
 
 
 def level_hint_packages(root_pkg: ME3Package, resolver: AssetResolver, streaming_names: List[str]) -> List[str]:

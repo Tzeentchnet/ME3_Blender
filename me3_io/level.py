@@ -381,6 +381,28 @@ def in_level(pkg: ME3Package, exp: ExportEntry) -> bool:
     return False
 
 
+def prefab_actors(pkg: ME3Package, prefab: ExportEntry) -> List[ExportEntry]:
+    """A Prefab's template actors: its PrefabArchetypes in this package (an archetype the prefab
+    takes from another package is left out), else the actors saved inside it. They are placed in
+    the prefab's own frame: a level's copy is the template moved by its PrefabInstance."""
+    try:
+        props, _ = parse_export_properties(pkg, prefab)
+    except Exception:
+        props = None
+    out: List[ExportEntry] = []
+    seen: Set[int] = set()
+    for item in props.get_all("PrefabArchetypes") if props is not None else ():
+        for uid in item.value if isinstance(item.value, list) else [item.value]:
+            exp = pkg.get_export(uid) if isinstance(uid, int) and uid > 0 and uid not in seen else None
+            if exp is not None:
+                seen.add(uid)
+                out.append(exp)
+    if not out and (props is None or "PrefabArchetypes" not in props):
+        sequences = ("Sequence", "PrefabSequence")
+        out = [e for e in pkg.exports if e.outer_index == prefab.uindex and e.class_name not in sequences]
+    return out
+
+
 def archetype_actor_props(
     pkg: ME3Package,
     exp: ExportEntry,
@@ -959,24 +981,28 @@ def parse_level(
     include_hidden: bool = False,
     ignore_characters: bool = False,
     character_cache: Optional[Dict[str, bool]] = None,
+    actors: Optional[Sequence[ExportEntry]] = None,
 ) -> LevelData:
     """Parse World streaming levels, StaticMesh/Light CollectionActors, Actors, and Lights from a PCC.
 
     ignore_characters leaves out every mesh of character actors (pawns, and stunt/skeletal
     actors with a character rig), including attached heads, hair and held props.
     character_cache (canonical mesh key -> is character) can be shared across calls.
+    actors: parse these actors instead of the level's (a prefab's templates, prefab_actors); no
+    streaming levels are read then.
     """
     level_data = LevelData(package_name=pkg.name)
     if character_cache is None:
         character_cache = {}
 
     # 1. StreamingLevels from BioWorldInfo / WorldInfo
-    level_data.streaming_levels = parse_streaming_levels(pkg)
+    if actors is None:
+        level_data.streaming_levels = parse_streaming_levels(pkg)
 
     # 2. Collect actor exports (prefer Level.Actors binary list if present, plus any CollectionActors)
-    actor_exps: List[ExportEntry] = []
-    seen_uids: set[int] = set()
-    for lvl_exp in pkg.find_exports_by_class("Level"):
+    actor_exps: List[ExportEntry] = list(actors) if actors is not None else []
+    seen_uids: set[int] = {e.uindex for e in actor_exps}
+    for lvl_exp in (pkg.find_exports_by_class("Level") if actors is None else ()):
         try:
             _lprops, lr = parse_export_properties(pkg, lvl_exp)
             if lr.remaining() >= 8:
@@ -996,7 +1022,7 @@ def parse_level(
 
     # Also ensure any CollectionActors or Mesh/Light actors in exports are included if Level list
     # missed them; only those placed in a level, not a Prefab's or a package's templates (in_level)
-    for cls_name in (
+    for cls_name in () if actors is not None else (
         "StaticMeshCollectionActor",
         "StaticLightCollectionActor",
         "StaticMeshActor",
