@@ -188,6 +188,7 @@ The roadmap planned projected geometry or shrink-wrapped planes. The cook alread
 - `me3_io/decal.py` parses the receivers and the projector frame. `decal_geometry` puts a receiver's triangles in world space, clips them to the shader's region (Sutherland-Hodgman on five planes, carrying normals, light-map coordinates and vertex light-map coefficients) and lifts them 0.1 unit along their normals in place of the game's depth bias. `parse_level` reads `DecalActor`s into `LevelData.decals` and pairs each receiver with the `StaticMeshInstance` whose component it names (`StaticMeshInstance.component_uid`, new).
 - `blender_import/decal_builder.py` makes one object per receiver in `<level>_Decals`, with the decal's material, no shadow, and the receiver's lighting channels. Its mesh is reused on a later import into the same file (`me3_key`). With *Light-Maps*, a piece takes the decal's own vertex light-map, else the receiver's texture light-map at the decal's light-map coordinates, as LegendaryExplorer's `MeshStaticLighting.CreateDecal` does (`LightMapBuilder.apply` takes the clipped coefficients). The *Decals* option (on) is in the sidebar and the File > Import operator.
 - **Materials.** Decal materials are `DecalMaterial`s or instances of them, and LegendaryExplorer's graph archives hold the root of every decal material in the sample, placed decals and run-time templates alike (35, 7, 14 and 39 distinct roots in the 2012 game and Legendary 1, 2, 3; none missing), so the translator builds them all. Their blend modes (translucent, modulate, masked, opaque) were already handled.
+- **Hand-built third-game decal masters.** With the authored graphs off (`ME3_GRAPH_MATERIALS=off`, as the hand-built Blender suite runs), the generic graph took the blast decals' only texture, `Scortchmark_Stack`, as their colour. That texture holds three masks, so `DECAL_Ash` and the blast marks beside it showed pink, yellow and green. `Decal_Unlit_MM` showed its texture's brown, where the game multiplies it by `Diffuse Tint`, which has no default (black). `_DECAL_MASTERS` (by root path, third game only) builds them from their authored graphs: the ash, the blast marks, the burn (a scorch with embers where the panning `fx_Fractal_04C` is bright) and the unlit decal. Copies whose graphs match are listed; the second game's blast decals and the other games' differing copies keep the generic graph, and `auto` still translates the graphs. The Bridge's 9 such decals, rendered alone, match the translated graphs to 2/255 (`MATERIAL_GRAPH_VERSION` 23).
 
 **Checked.** Over 150 sampled level packages per game (`E:\tests\ME3_Blender_20261211_decals\`: `survey.py`, `outliers.py`, `tiles.py`, `geomcheck.py`):
 
@@ -422,7 +423,9 @@ No class is called `BioScene`; the conversation and cutscene rigs are `BioStage`
 - Time: posing adds about 50 ms a character (the Citadel dock's 40 in 2.3 s, the Hollows' 37 in 1.9 s). Characters with the same rig and idle share one build, copied with its keys moved.
 - Tests: 7 unit tests (`tests/unit/test_ambient.py`: the pose choice, race codes, a synthetic performance with its start pose, own default pose and race copy, a synthetic animation node, the held pose), 209 in all; the Legendary Blender suite checks the facility's 12 characters, their loops, and the switch. The Legendary suite and the 2012 game's import and cutscene suites pass.
 
-**Limits.** One idle per character, without the game's gestures and pose changes. The first two games' vignettes (action stations, looping Matinee) and the crowd actors' heads are open (roadmap L15 to L17).
+**Only on rigs the pose fits** (1.1.1, 2026-12-12). The generic conversation archetypes give every stunt actor the human standing idle (`HMM_DL_StandingDefault` `DL_Idle`) as its default pose, including the Atlases, Reapers, gunships, shuttles and weapons placed as stunt actors. Played on those rigs, the few bones with a human name (an Atlas's pelvis, hips and shoulders: 9 of its 50) took human rotations and twisted the body (`BioD_CerJcb_490EvacCine`). A pose now plays only when at least `RIG_FIT_MIN` (half) of its sequence's tracks name the armature's bones (`me3_io.ambient.rig_fit` / `fits_rig`). The threshold comes from a survey of the third game's levels (`E:\tests\ME3_Blender_20261211_atlas\fit_wide.py`, `fit_wide.txt`): non-humans fit 0 to 0.41 of the idle's tracks, humanoids 0.59 (geth) to 1.0, and the HoverCam's own two-track idle 0.5. A misfit plays its mesh's own animation node if it has one (`mesh_animation_pose`), else stays in its reference pose; misfits are listed in `AmbientPoser.misfits` / `LevelImportStats.ambient_misfits` and printed after the import. Before and after renders: `renders_BioD_CerJcb_490EvacCine\sheet_before_after.png` (`atlas_render.py`). Unit test `test_rig_fit`.
+
+**Limits.** One idle per character, without the game's gestures and pose changes. Actors the idle doesn't fit, with no animation node of their own, stay in their reference pose. The first two games' vignettes (action stations, looping Matinee) and the crowd actors' heads are open (roadmap L15 to L17).
 
 ### Mass Effect 2's background characters: lite pawns and looping vignettes (L16)
 
@@ -613,6 +616,10 @@ What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3)
 - **Asset categories.** After a scan the sidebar browses the game's models by category (Characters, Weapons, Vehicles, Props, Architecture, Effects, Animations, Other), in groups, with options of their own (`me3_io/asset_index.py`, `ui/assets.py`). Packages are read tables only (7 ms each instead of 80 ms); building the index takes 12 s (first game) to 31 s (Legendary third game: 10,968 assets) and is cached per install. Weapons named in the game carry their name (`WPN_ASLi_MDL (Argus)`); squad mates', enemies' and player packages import whole.
 - **Cutscenes and conversations** start from the picked map: the panels list the map's packages that hold cutscenes or start conversations (from the index), say whether the map is in the scene and offer to import it, and number their steps. The import dialogs group their options (*Timeline & Cameras*, *Cast*, *Shepard*, *Lighting & Materials*, *Textures*).
 
+- **Scans carry over.** A scan was kept only in the scene and in memory, so a new scene, a new file or a restart asked for **Scan Game Installation** again. Each scan is now noted in `scans.json` beside the index cache (`remember_scan`: eight at most, latest first). A scene without lists gets its scan back when the sidebar is first drawn for it (`restore_scan`): the install the scene's settings name, else with *Game* on *Auto* the folder's latest scan, else the latest scan, whose folder and game it fills in. It only loads what is stored (`start_index(cache_only=True)`), never reads packages. A saved `.blend` keeps its lists and ticks and gets its index back. Checked by `check_scan_restore` in the Legendary Blender suite.
+- **Shipped indexes.** The Legendary Edition's three games ship their indexes (`asset_indexes/LE<n>.assets.xz`, LZMA JSON; `tools/build_asset_indexes.py`). `load_shipped` matches one by the indexed packages' names and sizes, without the folder or file times, so an unmodded install anywhere fits and a modded one is read as before. Other languages' packages (`Startup_DEU`, `Garrus_SS_RA`) are left out of the index, so the installed languages don't matter; they hold no assets. Unit tests for the language rule, the signature, the round trip and the shipped files being current.
+- **Large categories no longer lock up Blender.** Picking Architecture (7,367 assets in the Legendary third game) froze Blender for seconds on every redraw, though filling the list took 0.02 s. The list's filter and its *N shown* count read the group choice once per item, and that choice is a dynamic enum whose items callback Blender runs on every read: it counted groups over all 10,968 index entries, about 23 s a redraw. The group list is now kept until the index or the category changes, and one per-item test (`asset_filter`) serves the filter, the count and the select buttons. A redraw of Architecture takes about 2 ms (16 ms with a text filter); Props and Characters went from about 2 s to under 1 ms.
+
 ### A character's animations
 
 - **Loose sets.** The third game cooks most character animation without its AnimSet: a pawn's package holds the AnimSequences it plays, named `<set>_<sequence>`, each pointing at its set's `BioAnimSetData` (the bone names). `SFXPawn_Brute` has no AnimSet export at all, so the Animations panel listed nothing for it. `list_anim_sets` now lists these as sets of their own (`RPR_BRT_CB_Brute`: 30 sequences on 63 bones), and they import like AnimSets. The Legendary third game has 526 of them across the install, against 217 AnimSet exports.
@@ -664,16 +671,21 @@ What is still open for the first two games is on the [roadmap](ROADMAP.md) (§3)
 25. Terrain placement checked against the game's collision data, the engine's rotator floor, and foliage: terrain layer foliage and the third game's foliage volumes (L1).
 26. Ambient poses: the third game's characters loop the idle of their ambient performance or default pose; meshes with an animation node play it, in all three games.
 27. The second game's background characters (L16): lite pawns loop their anim tree's idle, and the looping Matinee vignettes of all three games pose and place the characters they drive (Kismet external variables followed).
-28. Cinematics: conversations, slice 1: stage cameras and performer marks on level import, in all three games.
-29. Cinematics: conversations, slice 2: conversation import, one line or the default path, with stage cameras, performers on their marks and starting poses, in all three games.
-30. Cinematics: conversations, slice 3 (squad mates, gestures, camera adjustments), and gesture tracks in cutscenes outside conversations.
-31. Decals (1.2), in all four games.
-32. Cinematics: prefab copies and other Kismet copies read through their archetypes; prefab templates no longer listed as cutscenes.
-33. Cinematics: the first game's squad mates, built from their pawn types' appearances.
-34. Cinematics: the first game's conversation characters, named by their gesture tracks, on the stage's marks.
-35. Cinematics: the second game's players from its shared sequences (and the first and third games' sequence outputs and named variables).
-36. Hub levels followed on level import; the sidebar's asset categories; the cinematic panels start from the map.
-37. A character's animations: the third game's loose sets, the index's bone lists, the sets made for an imported character listed at once.
-38. Previewing animations on click, the Actions list, character outfits from the game's components.
-39. Splitting a model into parts.
-40. Prefabs: the survey of the four games, and the Prefabs category.
+28. Authored material graphs from LegendaryExplorer's archives, translated into Blender nodes, in all three games (L5 d).
+29. Cinematics: conversations, slice 1: stage cameras and performer marks on level import, in all three games.
+30. Cinematics: conversations, slice 2: conversation import, one line or the default path, with stage cameras, performers on their marks and starting poses, in all three games.
+31. Cinematics: conversations, slice 3 (squad mates, gestures, camera adjustments), and gesture tracks in cutscenes outside conversations.
+32. Decals (1.2), in all four games.
+33. Cinematics: prefab copies and other Kismet copies read through their archetypes; prefab templates no longer listed as cutscenes.
+34. Cinematics: the first game's squad mates, built from their pawn types' appearances.
+35. Cinematics: the first game's conversation characters, named by their gesture tracks, on the stage's marks.
+36. Cinematics: the second game's players from its shared sequences (and the first and third games' sequence outputs and named variables).
+37. The third game's blast, ash, burn and unlit decal masters, built by hand for when the authored graphs are off (1.2).
+38. Hub levels followed on level import; the sidebar's asset categories; the cinematic panels start from the map.
+39. Scans carried over to new scenes, files and sessions; the Legendary Edition's asset indexes shipped with the add-on.
+40. Ambient poses only on rigs they fit: the Atlases no longer twisted by the human idle.
+41. The asset list's redraws on large categories (Architecture: about 23 s to 2 ms).
+42. A character's animations: the third game's loose sets, the index's bone lists, the sets made for an imported character listed at once.
+43. Previewing animations on click, the Actions list, character outfits from the game's components.
+44. Splitting a model into parts.
+45. Prefabs: the survey of the four games, and the Prefabs category.
