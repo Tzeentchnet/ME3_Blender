@@ -1,6 +1,6 @@
 # Mass Explorer
 
-**Mass Explorer** is a Blender 5.x extension that imports **Mass Effect 3 (PC, 2012)** and **Mass Effect Legendary Edition** (Mass Effect 1, 2 and 3) straight from an installed copy of the game. It parses the game's packages in pure Python and NumPy, so you don't need any external tools, converters or Legendary Explorer exports. It only imports: nothing is ever written back to game files.
+**Mass Explorer** is a Blender 5.x extension that imports **Mass Effect Legendary Edition** (Mass Effect 1, 2 and 3) straight from an installed copy of the game. It parses the game's packages in pure Python and NumPy, so you don't need any external tools, converters or Legendary Explorer exports. It only imports: nothing is ever written back to game files.
 
 ## What it imports
 
@@ -14,9 +14,9 @@
 | **Cutscenes** | Matinee cameras with focal length, depth of field and director's cuts, plus animated characters and props, gestures, light rigs, moved actors, emitters, and keyed materials and lights |
 | **Conversations** | Stage conversation lines, one at a time or played through, with the stage cameras and the characters on their marks. A cutscene's Shepard can wear the face from one of your saves |
 
-The original 2007 and 2010 PC releases of Mass Effect 1 and 2 are not supported. To see what isn't imported yet, read [Limitations](USAGE.md#limitations).
+The original 2007 and 2010 PC releases of Mass Effect 1 and 2 are not supported. Mass Effect 3 (PC, 2012) is supported. To see what isn't imported yet, read [Limitations](USAGE.md#limitations).
 
-> The add-on was once called *Mass Effect 3 Importer*. Its extension id (`io_scene_me3`), operators (`import_scene.me3_*`), node groups (`ME3 …`) and custom properties (`me3_*`) keep those names, so existing scripts and `.blend` files keep working. It is not related to the ME3Explorer or Legendary Explorer modding tools.
+> Note: The add-on was once called *Mass Effect 3 Importer* and developed from there. Its extension id (`io_scene_me3`), operators (`import_scene.me3_*`), node groups (`ME3 …`) and custom properties (`me3_*`) keep those names, so existing scripts and `.blend` files keep working. It is not related to the ME3Explorer or Legendary Explorer modding tools.
 
 ## Requirements
 
