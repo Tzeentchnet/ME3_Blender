@@ -44,6 +44,11 @@ from ..me3_io.texture import CUBE_FACE_PROPS, cube_to_equirect, is_normal_map_fo
 from .material_graph_builder import GraphTranslator
 from .reuse import DatablockIndex
 
+# A terrain mesh's UV map for its tangent frame: grid x, and grid y negated (Blender's V runs
+# against the game's), so the tangent is UE3's +X and the bitangent Blender's (the negated UE3
+# binormal) as on other meshes; the graphs' tangent frame and the normal maps use it
+TERRAIN_TANGENT_UV = "UVMap"
+
 
 # Skin transmission (subsurface) colours on character head masters
 _TRANSMISSION_VEC_NAMES = ("TMIS_COLOR", "HED_TClr_Vector", "Tmission_Color")
@@ -133,7 +138,7 @@ _ALPHA_FORMATS = ("PF_DXT5", "PF_DXT3", "PF_A8R8G8B8")
 _ADDRESS_EXTENSION = {"TA_Wrap": "REPEAT", "TA_Clamp": "EXTEND", "TA_Mirror": "MIRROR"}
 # Bump when material graphs change: it is part of the reuse key of materials and meshes, so
 # a new import into an older .blend builds the new graphs instead of reusing the old ones.
-MATERIAL_GRAPH_VERSION = 23
+MATERIAL_GRAPH_VERSION = 24
 
 
 def graph_mode() -> str:
@@ -4081,24 +4086,42 @@ class MaterialBuilder:
                 terms.append((w, node.outputs["Color"]))
             return _weighted_vector_sum(nodes, links, terms, (x + 300, y))
 
-        colours, normals = [], []
+        def mapping_uv(tm, y):
+            """The layer's TexCoord: grid position through LocalToMapping (the game's UV)."""
+            u = _vmath(nodes, links, "DOT_PRODUCT", grid_xy1, tm.u_row, (-1600, y)).outputs["Value"]
+            v = _vmath(nodes, links, "DOT_PRODUCT", grid_xy1, tm.v_row, (-1600, y - 140)).outputs["Value"]
+            return u, v
+
+        # Per weighted material: (weight, MaterialData or None, graph or None)
+        layers = []
         for k, tm in enumerate(td.materials):
             ch = channels[k // 4] if k // 4 < len(channels) else None
-            if ch is None or tm.material is None:
+            if ch is None:
                 continue
-            weight = ch[WEIGHT_CHANNELS[k % 4]]
-            try:
-                mdata = parse_material(tm.material[0], tm.material[1], resolver=self.resolver)
-            except Exception as ex:
-                note_issue(self.resolver, "terrain material", f"{td.name}.{tm.name}", ex)
+            mdata = graph = None
+            if tm.material is not None:
+                try:
+                    mdata = parse_material(tm.material[0], tm.material[1], resolver=self.resolver)
+                except Exception as ex:
+                    note_issue(self.resolver, "terrain material", f"{td.name}.{tm.name}", ex)
+                    continue
+                graph = self._graph_for(tm.material[0], mdata)
+            layers.append((k, tm, ch[WEIGHT_CHANNELS[k % 4]], mdata, graph))
+
+        if any(graph is not None for *_rest, graph in layers):
+            self._blend_terrain_graphs(mat, td, layers, nodes, links, bsdf, out_node, mapping_uv, sample)
+            return mat
+
+        colours, normals = [], []
+        for k, tm, weight, mdata, _graph in layers:
+            if mdata is None:
                 continue
             y = -200 - 1800 * k
             tri = triplanar_params(mdata.scalars)
             if tri is not None:
                 uvs = triplanar(tri[0], tri[1], y)
             else:
-                u = _vmath(nodes, links, "DOT_PRODUCT", grid_xy1, tm.u_row, (-1600, y)).outputs["Value"]
-                v = _vmath(nodes, links, "DOT_PRODUCT", grid_xy1, tm.v_row, (-1600, y - 140)).outputs["Value"]
+                u, v = mapping_uv(tm, y)
                 uvs = [(_combine_xyz(nodes, links, (u, _math(nodes, links, "MULTIPLY", v, -1.0, (-1420, y - 140)), 0.0), (-1240, y)), None)]
             d = sample(layer_colour_texture(mdata, fallback_colour_texture), f"{tm.name} diffuse", uvs, -1000, y, False)
             n = sample(mdata.normal_tex, f"{tm.name} normal", uvs, -1000, y - 900, True)
@@ -4108,9 +4131,109 @@ class MaterialBuilder:
             links.new(_weighted_vector_sum(nodes, links, colours, (-500, 400)), bsdf.inputs["Base Color"])
             nmap = nodes.new("ShaderNodeNormalMap")
             nmap.location = (0, -300)
+            nmap.uv_map = TERRAIN_TANGENT_UV
             links.new(_weighted_vector_sum(nodes, links, normals, (-500, -600)), nmap.inputs["Color"])
             links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
         return mat
+
+    def _blend_terrain_graphs(self, mat, td: "TerrainData", layers, nodes, links, bsdf, out_node, mapping_uv, sample) -> None:
+        """The terrain's material as the game compiles it from its layers (FTerrainMaterialResource,
+        as LegendaryExplorer's MaterialShaderCompiler.Terrain rebuilds it): each layer's authored
+        graph, its TextureCoordinates taken through the layer's mapping, and the layers' Normal,
+        Diffuse, Specular, SpecularPower and Emissive summed, each times its weight. Specular is
+        zero unless the terrain sets bEnableSpecular; NormalMapLayer, when set, gives the normal
+        alone. A layer without a graph contributes its diffuse and normal texture (the hand-built
+        reading), and one without a material a neutral grey (the engine's default material)."""
+        from .material_graph_builder import V, _layout
+
+        names = GraphTranslator.TERRAIN_LAYER_INPUTS
+        helper = None
+        translators = []
+        per_layer = []  # (k, weight V, {input: V or None})
+        for k, tm, weight, mdata, graph in layers:
+            y = -200 - 1800 * k
+            w = V(1, weight)
+            if graph is not None:
+                tr = GraphTranslator(self, mat, mdata, graph, nodes, links, bsdf, out_node, tm.material[0].game.key)
+                u, v = mapping_uv(tm, y)
+                tr.uv_override = (lambda _index, uv=tr.join([u, v]): uv)
+                tr.white_vertex_color = True
+                translators.append(tr)
+                helper = helper or tr
+                per_layer.append((k, w, tr, None))
+                continue
+            vals = {"DiffuseColor": V.of((0.5, 0.5, 0.5))}
+            if mdata is not None:
+                u, v = mapping_uv(tm, y)
+                uvs = [(_combine_xyz(nodes, links, (u, _math(nodes, links, "MULTIPLY", v, -1.0, (-1420, y - 140)), 0.0), (-1240, y)), None)]
+                d = sample(layer_colour_texture(mdata, fallback_colour_texture), f"{tm.name} diffuse", uvs, -1000, y, False)
+                n = sample(mdata.normal_tex, f"{tm.name} normal", uvs, -1000, y - 900, True)
+                if d is not None:
+                    vals["DiffuseColor"] = V(3, d)
+                if n is not None:
+                    # the imported (OpenGL) normal texel as a UE3 tangent-space normal
+                    vals["Normal"] = V(3, _vmath(nodes, links, "MULTIPLY_ADD", n, (2.0, -2.0, 2.0), (-1.0, 1.0, -1.0), (-700, y - 900)).outputs["Vector"])
+            per_layer.append((k, w, None, vals))
+
+        def blend(name: str, n: int, default):
+            out = None
+            for k, w, tr, vals in per_layer:
+                v = tr.material_input(name) if tr is not None else vals.get(name)
+                if v is None:
+                    if default is None:
+                        continue
+                    v = V.of(default)
+                term = helper.arith("MULTIPLY", helper.resize(v, n), w)
+                out = term if out is None else helper.arith("ADD", out, term)
+            return out
+
+        # The normal first: each layer's ReflectionVector reflects about the terrain's normal
+        nml = td.normal_map_layer
+        normal = None
+        if 0 <= nml < len(td.materials):
+            hit = next(((tr, vals) for k, _w, tr, vals in per_layer if k == nml), None)
+            if hit is not None:
+                normal = hit[0].material_input("Normal") if hit[0] is not None else hit[1].get("Normal")
+                normal = helper.resize(normal, 3) if normal is not None else None
+        else:
+            normal = blend("Normal", 3, (0.0, 0.0, 1.0))
+        shading_normal = helper.normalize(normal) if normal is not None and not normal.const else None
+        for tr in translators:
+            tr.set_shading_normal(shading_normal if shading_normal is not None else V.of((0.0, 0.0, 1.0)))
+
+        helper._set(bsdf.inputs["Base Color"], blend("DiffuseColor", 3, (0.0, 0.0, 0.0)), (0.0, 0.0, 0.0))
+        if td.enable_specular:
+            helper._set(bsdf.inputs["Specular Tint"], blend("SpecularColor", 3, (0.0, 0.0, 0.0)), (0.0, 0.0, 0.0))
+            power = blend("SpecularPower", 1, (15.0,))
+            if power is not None and not power.const:
+                links.new(_power_to_roughness(nodes, links, power.xyz, (0, 0)), bsdf.inputs["Roughness"])
+            elif power is not None:
+                bsdf.inputs["Roughness"].default_value = max(0.08, min(0.92, math.sqrt(2.0 / (max(float(power.xyz), 1.0) + 2.0))))
+        else:
+            # bEnableSpecular off: the compiled material's specular is 0
+            bsdf.inputs["Specular Tint"].default_value = (0.0, 0.0, 0.0, 1.0)
+            bsdf.inputs["Roughness"].default_value = 1.0
+        if shading_normal is not None:
+            col = helper._vmath("MULTIPLY_ADD", shading_normal.xyz, (0.5, -0.5, 0.5), (0.5, 0.5, 0.5))
+            nmap = nodes.new("ShaderNodeNormalMap")
+            nmap.uv_map = TERRAIN_TANGENT_UV
+            links.new(col, nmap.inputs["Color"])
+            links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+
+        emissive = blend("EmissiveColor", 3, None)
+        for k, w, _tr, _vals in per_layer:
+            hl = td.materials[k].highlight
+            if hl and max(hl) > 0.0:
+                term = helper.arith("MULTIPLY", V.of(hl), w)
+                emissive = term if emissive is None else helper.arith("ADD", emissive, term)
+        if emissive is not None and not (emissive.const and max(emissive.comps_const()) <= 0.0):
+            helper._set(bsdf.inputs["Emission Color"], emissive, (0.0, 0.0, 0.0))
+            bsdf.inputs["Emission Strength"].default_value = 1.0
+
+        for tr in translators:
+            tr.record_left_out(mat)
+        mat["me3_terrain_graphs"] = sum(1 for *_x, tr, _v in per_layer if tr is not None)
+        _layout(nodes, out_node)
 
     def get_or_create_material(self, pkg: ME3Package, exp: ExportEntry, overrides=None) -> bpy.types.Material:
         """`overrides`: a morph head's parameter values (me3_io.morph_face.ParameterOverrides); the

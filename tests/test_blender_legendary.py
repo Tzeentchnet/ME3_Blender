@@ -269,6 +269,35 @@ def check_terrain() -> None:
             assert hit and abs((obj.matrix_world @ loc).z - p[2]) < 1e-3, (o.name, tuple(p))
     print(f"[PASS] ME1 terrain foliage: {len(fol)} meshes, {sum(o['me3_foliage_count'] for o in fol)} instances on the ground")
 
+    # Authored layer graphs and the sections' light-maps: the six layers' materials translated
+    # and blended by their weights; a material slot per light-map atlas (43 on Therum), each a
+    # light-mapped variant read through the TerrainLightMap UVs and the faces' decode attributes.
+    saved = os.environ.get("ME3_GRAPH_MATERIALS")
+    os.environ["ME3_GRAPH_MATERIALS"] = "auto"
+    props.baked_lighting = True
+    try:
+        terrains = _import(True, foliage=False)
+    finally:
+        props.baked_lighting = False
+        if saved is None:
+            os.environ.pop("ME3_GRAPH_MATERIALS", None)
+        else:
+            os.environ["ME3_GRAPH_MATERIALS"] = saved
+    assert len(terrains) == 1, terrains
+    obj = terrains[0]
+    me = obj.data
+    assert len(me.polygons) == 2 * 256 * 389  # every section of Therum's terrain has a light-map
+    base = me.materials[0]
+    assert base.get("me3_terrain_graphs") == 6 and not base.get("me3_graph_unsupported"), dict(base.items())
+    slots = [s.material for s in obj.material_slots]
+    assert len(slots) == 43 and all(m is not None and m.get("me3_lightmap_base") == base.name for m in slots), len(slots)
+    assert len({img.name for m in slots for n in _image_nodes(m) for img in [n.image] if "Light-map" in n.label}) == 2 * 43
+    uv = np.empty(2 * len(me.loops), dtype=np.float32)
+    me.uv_layers["TerrainLightMap"].data.foreach_get("uv", uv)
+    assert 0.0 <= uv.min() and uv.max() <= 1.0, (uv.min(), uv.max())
+    assert {"me3_lm_scale0", "me3_lm_scale1", "me3_lm_bias0", "me3_lm_bias1"} <= set(me.attributes.keys())
+    print(f"[PASS] ME1 terrain graphs and light-maps: {base['me3_terrain_graphs']} layer graphs, {len(slots)} light-map atlases")
+
 
 def check_ambient_poses() -> None:
     """ME3's ambient characters: a Cerberus facility's ambient package imported with its characters

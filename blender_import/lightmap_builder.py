@@ -56,6 +56,7 @@ VERTEX_ATTR = "me3_lightmap"  # vertex light-map colour
 VERTEX_DIR_ATTR = "me3_lightmap_dir"  # type 1: HL2 max components; type 3: tangent-space direction
 # Bumped when the variants' shading changes, so a file's older variants are not reused
 _VARIANT_VERSION = "lm2"
+_IMAGE_NODE = "ME3 Light-Map Image "  # + index: the atlas texture nodes, whose images a copied variant swaps
 GROUP_NAME = "ME3 Baked Light"
 GROUP_KEY = "me3_baked_light_group_v1"
 
@@ -99,6 +100,10 @@ class LightMapBuilder:
         self.mat_builder = mat_builder
         self._variants: Dict[str, bpy.types.Material] = {}
         self._existing_variants = DatablockIndex("materials")
+        # (base, mode, uv, image count) -> a variant built this session: another variant of the
+        # same base differs only in its images, so it is a copy with them swapped (a terrain's
+        # material has a slot per atlas, each rebuilding hundreds of nodes otherwise).
+        self._templates: Dict[tuple, bpy.types.Material] = {}
         self._group: Optional[bpy.types.ShaderNodeTree] = None
         self.baked_light_guids: Set[bytes] = set()
         self.lit_objects: List[bpy.types.Object] = []
@@ -161,10 +166,15 @@ class LightMapBuilder:
 
     def _atlas_images(self, inst: StaticMeshInstance) -> Optional[Tuple[bpy.types.Image, ...]]:
         lm, pkg = inst.light_map, inst.light_map_pkg
-        if self.mat_builder is None or pkg is None:
+        if pkg is None:
+            return None
+        return self._images(pkg, lm.used_textures())
+
+    def _images(self, pkg, uids: Sequence[int]) -> Optional[Tuple[bpy.types.Image, ...]]:
+        if self.mat_builder is None:
             return None
         images = []
-        for uid in lm.used_textures():
+        for uid in uids:
             if uid == 0:
                 return None
             res = self.resolver.resolve_object(pkg, uid) if self.resolver else ((pkg, pkg.get_export(uid)) if uid > 0 else None)
@@ -176,6 +186,48 @@ class LightMapBuilder:
             images.append(img)
         return tuple(images)
 
+    def apply_terrain(self, obj: bpy.types.Object, sections) -> bool:
+        """Light a terrain with its sections' light-maps (terrain_builder lays them out: a material
+        slot per atlas, named by the mesh's TERRAIN_LM_SLOTS, atlas UVs in TerrainLightMap and each
+        face's decode scale and bias as face attributes). `sections`: the terrain's TerrainSections
+        (their light-maps' light GUIDs and packages), or empty for a reused mesh, whose packages
+        are then found by name."""
+        from .terrain_builder import TERRAIN_LIGHTMAP_UV, TERRAIN_LM_SLOTS
+
+        mesh = obj.data
+        slots = list(mesh.get(TERRAIN_LM_SLOTS, []) or [])
+        if not slots or mesh.uv_layers.get(TERRAIN_LIGHTMAP_UV) is None:
+            return False
+        pkgs = {s.pkg.name: s.pkg for s in sections if s.pkg is not None}
+        done = False
+        for i, key in enumerate(slots):
+            if not key or i >= len(obj.material_slots):
+                continue
+            kind_s, pkg_name, uids_s = str(key).split("|")
+            pkg = pkgs.get(pkg_name)
+            if pkg is None and self.resolver is not None:
+                try:
+                    pkg = self.resolver.get_package(pkg_name)
+                except Exception:
+                    pkg = None
+            if pkg is None:
+                continue
+            images = self._images(pkg, [int(u) for u in uids_s.split(",") if u])
+            base = obj.material_slots[i].material
+            if images is None or base is None or base.get("me3_unlit"):
+                continue
+            variant = self._variant(base, int(kind_s), images, TERRAIN_LIGHTMAP_UV, per_face=True)
+            obj.material_slots[i].link = "OBJECT"
+            obj.material_slots[i].material = variant
+            done = True
+        if not done:
+            return False
+        for s in sections:
+            if s.light_map is not None:
+                self.baked_light_guids.update(s.light_map.light_guids)
+        self.lit_objects.append(obj)
+        return True
+
     # ---- materials ----
 
     def _variant(
@@ -184,9 +236,12 @@ class LightMapBuilder:
         kind: int,
         images: Sequence[bpy.types.Image],
         uv_name: Optional[str],
+        per_face: bool = False,
     ) -> bpy.types.Material:
+        """`per_face`: the UVs are already in the atlas and the decode scale and bias are face
+        attributes (a terrain's sections), not the object's properties."""
         base_key = base.get(ME3_KEY) if isinstance(base.get(ME3_KEY), str) else f"name:{base.name}"
-        mode = f"vertex{kind}" if not images else f"tex{kind}"
+        mode = f"vertex{kind}" if not images else (f"facetex{kind}" if per_face else f"tex{kind}")
         img_keys = ",".join(str(img.get(ME3_KEY, img.name)) for img in images)
         key = f"{base_key}|{_VARIANT_VERSION}:{mode}|{uv_name or ''}|{img_keys}"
         hit = self._variants.get(key) or self._existing_variants.get(key)
@@ -194,14 +249,30 @@ class LightMapBuilder:
             self._variants[key] = hit
             return hit
 
+        t_key = (base.as_pointer(), mode, uv_name, len(images))
+        template = self._templates.get(t_key)
+        if template is not None and images:
+            mat = template.copy()
+            mat.name = f"{base.name}_LM"
+            self._existing_variants.add(key, mat)
+            for i, img in enumerate(images[:2]):
+                node = mat.node_tree.nodes.get(f"{_IMAGE_NODE}{i}")
+                if node is not None:
+                    node.image = img
+            self._variants[key] = mat
+            return mat
+
         mat = base.copy()
         mat.name = f"{base.name}_LM"
         self._existing_variants.add(key, mat)
         mat["me3_lightmap_base"] = base.name
         try:
-            self._add_baked_light(mat, kind, images, uv_name)
+            self._add_baked_light(mat, kind, images, uv_name, per_face)
         except Exception as ex:
             note_issue(self.resolver, "light-map material", mat.name, ex)
+        else:
+            if images and all(mat.node_tree.nodes.get(f"{_IMAGE_NODE}{i}") is not None for i in range(min(2, len(images)))):
+                self._templates[t_key] = mat
         self._variants[key] = mat
         return mat
 
@@ -211,6 +282,7 @@ class LightMapBuilder:
         kind: int,
         images: Sequence[bpy.types.Image],
         uv_name: Optional[str],
+        per_face: bool = False,
     ) -> None:
         nt = mat.node_tree
         if nt is None:
@@ -223,7 +295,7 @@ class LightMapBuilder:
         if images and uv_name is None:
             return
 
-        irradiance = _Irradiance(nt, bsdf, x0 - 1400, y0).build(kind, images, uv_name)
+        irradiance = _Irradiance(nt, bsdf, x0 - 1400, y0, per_face).build(kind, images, uv_name)
 
         group = nodes.new("ShaderNodeGroup")
         group.node_tree = self._baked_light_group()
@@ -309,8 +381,9 @@ class LightMapBuilder:
 class _Irradiance:
     """Builds a light-map variant's irradiance, a vector socket, in a material's node tree."""
 
-    def __init__(self, nt: bpy.types.ShaderNodeTree, bsdf: bpy.types.Node, x: float, y: float) -> None:
+    def __init__(self, nt: bpy.types.ShaderNodeTree, bsdf: bpy.types.Node, x: float, y: float, per_face: bool = False) -> None:
         self.nt, self.bsdf = nt, bsdf
+        self.per_face = per_face
         self.nodes, self.links = nt.nodes, nt.links
         self.x, self.y = x, y
         self._tangent_normal: Optional[bpy.types.NodeSocket] = None
@@ -435,14 +508,19 @@ class _Irradiance:
         """Decoded atlas coefficients: (colour, second or None)."""
         uv = self._node("ShaderNodeUVMap", 0, 0)
         uv.uv_map = uv_name
-        coord = self.vmath(
-            "MULTIPLY_ADD", 1, 0, uv.outputs["UV"],
-            self.attr("OBJECT", _P_UV_SCALE, 0, 1), self.attr("OBJECT", _P_UV_BIAS, 0, 2),
-        ).outputs["Vector"]
+        if self.per_face:
+            coord = uv.outputs["UV"]  # already in the atlas
+        else:
+            coord = self.vmath(
+                "MULTIPLY_ADD", 1, 0, uv.outputs["UV"],
+                self.attr("OBJECT", _P_UV_SCALE, 0, 1), self.attr("OBJECT", _P_UV_BIAS, 0, 2),
+            ).outputs["Vector"]
+        decode = "GEOMETRY" if self.per_face else "OBJECT"  # the face's section's, or the object's
         second_label = "Light-map direction" if kind == LMT_VECTOR_TEXTURE else "Light-map max components"
         out = []
         for i, img in enumerate(images[:2]):
             t = self._node("ShaderNodeTexImage", 2, 2 * i)
+            t.name = f"{_IMAGE_NODE}{i}"
             t.image = img
             t.extension = "EXTEND"
             t.interpolation = "Linear"
@@ -450,7 +528,7 @@ class _Irradiance:
             self.links.new(coord, t.inputs["Vector"])
             out.append(self.vmath(
                 "MULTIPLY_ADD", 4, 2 * i, t.outputs["Color"],
-                self.attr("OBJECT", _P_SCALE[i], 3, 2 * i + 1), self.attr("OBJECT", _P_BIAS[i], 3, 2 * i + 2),
+                self.attr(decode, _P_SCALE[i], 3, 2 * i + 1), self.attr(decode, _P_BIAS[i], 3, 2 * i + 2),
             ).outputs["Vector"])
         return out[0], (out[1] if len(out) > 1 else None)
 

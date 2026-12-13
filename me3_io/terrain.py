@@ -15,6 +15,7 @@ import numpy as np
 from .asset_resolver import AssetResolver
 from .diagnostics import note_issue
 from .foliage import TerrainFoliageMesh, terrain_foliage_meshes, weights_from_rgba
+from .lightmap import LMT_NONE, LightMap, parse_light_map
 from .package import ExportEntry, ME3Package
 from .properties import PropertyCollection, parse_export_properties
 
@@ -30,6 +31,9 @@ HEIGHT_SCALE = 1.0 / 128.0
 # B, G, R, A. As RGBA channel indices:
 WEIGHT_CHANNELS = (2, 1, 0, 3)
 
+# Engine.Default__Terrain's StaticLightingResolution, the same in the three games
+DEFAULT_LIGHTING_RESOLUTION = 4
+
 
 @dataclass(slots=True)
 class TerrainMaterialRef:
@@ -43,6 +47,21 @@ class TerrainMaterialRef:
     v_row: Tuple[float, float, float] = (0.0, 1.0, 0.0)
     # Meshes the engine scatters where this material lies (TerrainMaterial.FoliageMeshes)
     foliage: List["TerrainFoliageMesh"] = field(default_factory=list)
+    # The layer's Highlighted flag and HighlightColor (linear): the compiled terrain material adds
+    # the colour to the layer's emissive (an editor marker, black where the games set it)
+    highlight: Optional[Tuple[float, float, float]] = None
+
+
+@dataclass(slots=True)
+class TerrainSection:
+    """A TerrainComponent: a rectangle of the grid's quads, drawn and light-mapped on its own."""
+
+    base_x: int  # SectionBaseX / Y: its first quad
+    base_y: int
+    size_x: int  # TrueSectionSizeX / Y: its quads
+    size_y: int
+    light_map: Optional[LightMap] = None  # None: no light-map (or one that didn't parse)
+    pkg: Optional[ME3Package] = None  # the package the light-map's textures are referenced from
 
 
 @dataclass(slots=True)
@@ -55,6 +74,14 @@ class TerrainData:
     # Weight maps in order; material k is channel WEIGHT_CHANNELS[k % 4] of map k // 4
     weight_maps: List[Tuple[ME3Package, ExportEntry]] = field(default_factory=list)
     materials: List[TerrainMaterialRef] = field(default_factory=list)
+    # Light-map texels per quad (StaticLightingResolution; Default__Terrain's 4 in every game)
+    lighting_resolution: int = DEFAULT_LIGHTING_RESOLUTION
+    # bEnableSpecular: without it the compiled terrain material has no specular (it compiles the
+    # layers' specular inputs and returns 0)
+    enable_specular: bool = False
+    # NormalMapLayer: a weighted material index whose normal replaces the blend of all of them, or -1
+    normal_map_layer: int = -1
+    sections: List[TerrainSection] = field(default_factory=list)  # parse_terrain(..., sections=True)
 
 
 def _matrix_rows(m) -> Optional[Tuple[Tuple[float, float, float], Tuple[float, float, float]]]:
@@ -75,17 +102,31 @@ def _resolve(pkg: ME3Package, uid, resolver: Optional[AssetResolver]):
     return (pkg, exp) if exp is not None else None
 
 
+def _highlight_colour(layer: PropertyCollection) -> Tuple[float, float, float]:
+    c = layer.get("HighlightColor")
+    if isinstance(c, PropertyCollection):
+        c = tuple(c.get(k, 0) for k in "RGB")
+    if not isinstance(c, tuple) or len(c) < 3:
+        return (0.0, 0.0, 0.0)
+    return tuple((float(v) / 255.0) ** 2.2 for v in c[:3])  # type: ignore[return-value]
+
+
 def weighted_materials(pkg: ME3Package, props: PropertyCollection, resolver: Optional[AssetResolver]) -> List[TerrainMaterialRef]:
-    """The terrain's weighted materials in weight-map order: the layers from the last to the first,
-    each layer's filtered materials (TerrainLayerSetup.Materials) in order. A layer without a setup
-    adds nothing."""
+    """The terrain's weighted materials in weight-map order, as UE3's ATerrain::CacheWeightMaps
+    numbers them: the layers from the last to the first, hidden layers skipped, each layer's
+    filtered materials (TerrainLayerSetup.Materials) in order, a TerrainMaterial already listed
+    with the same Highlighted flag merged into the first entry (Eden Prime's MOSS and MAINGRASS
+    layers share one grass material: two weighted materials, not three). A layer without a setup,
+    and a filtered material without a TerrainMaterial, add nothing."""
     out: List[TerrainMaterialRef] = []
+    seen = set()
     for layer in reversed(list(props.get("Layers", []) or [])):
-        if not isinstance(layer, PropertyCollection):
+        if not isinstance(layer, PropertyCollection) or layer.get("Hidden"):
             continue
         setup = _resolve(pkg, layer.get("Setup", 0), resolver)
         if setup is None or setup[1] is None:
             continue
+        highlighted = bool(layer.get("Highlighted"))
         s_pkg, s_exp = setup
         s_props, _ = parse_export_properties(s_pkg, s_exp)
         for fm in s_props.get("Materials", []) or []:
@@ -93,22 +134,61 @@ def weighted_materials(pkg: ME3Package, props: PropertyCollection, resolver: Opt
                 continue
             tm = _resolve(s_pkg, fm.get("Material", 0), resolver)
             if tm is None or tm[1] is None:
-                out.append(TerrainMaterialRef(name="", material=None))
                 continue
             t_pkg, t_exp = tm
+            key = (t_pkg.canonical_object_key(t_exp.uindex), highlighted)
+            if key in seen:
+                continue
+            seen.add(key)
             t_props, _ = parse_export_properties(t_pkg, t_exp)
             ref = TerrainMaterialRef(name=t_exp.object_name, material=_resolve(t_pkg, t_props.get("Material", 0), resolver))
             rows = _matrix_rows(t_props.get("LocalToMapping"))
             if rows is not None:
                 ref.u_row, ref.v_row = rows
             ref.foliage = terrain_foliage_meshes(t_pkg, t_props, resolver)
+            if highlighted:
+                ref.highlight = _highlight_colour(layer)
             out.append(ref)
     return out
 
 
-def parse_terrain(pkg: ME3Package, exp: ExportEntry, resolver: Optional[AssetResolver] = None) -> Optional[TerrainData]:
+def _skip_bv_tree(r) -> None:
+    # FTerrainBVNode: a box (two FVectors and a byte), bIsLeaf (a 32-bit bool), four uint16 node
+    # indices (or a leaf's position and size), and a float
+    r.skip(r.read_i32() * (25 + 4 + 8 + 4))
+
+
+def terrain_sections(pkg: ME3Package, props: PropertyCollection, resolver: Optional[AssetResolver] = None) -> List[TerrainSection]:
+    """The terrain's TerrainComponents with their light-maps. A component's binary: its collision
+    vertices, its bounding-volume tree, its patch bounds (three floats each), then an FLightMap as
+    a static mesh LOD stores it (docs/file-formats.md 3.10)."""
+    out: List[TerrainSection] = []
+    for uid in props.get("TerrainComponents", []) or []:
+        res = _resolve(pkg, uid, resolver)
+        if res is None or res[1] is None:
+            continue
+        c_pkg, c_exp = res
+        c_props, r = parse_export_properties(c_pkg, c_exp)
+        sec = TerrainSection(base_x=int(c_props.get("SectionBaseX", 0) or 0), base_y=int(c_props.get("SectionBaseY", 0) or 0),
+                             size_x=int(c_props.get("TrueSectionSizeX", 0) or 0), size_y=int(c_props.get("TrueSectionSizeY", 0) or 0),
+                             pkg=c_pkg)
+        try:
+            r.skip(r.read_i32() * 12)  # collision vertices
+            _skip_bv_tree(r)
+            r.skip(r.read_i32() * 12)  # patch bounds
+            lm = parse_light_map(r)
+            sec.light_map = lm if lm.kind != LMT_NONE else None
+        except Exception as ex:
+            note_issue(resolver, "terrain light-map", f"{c_pkg.name}.{c_exp.object_name}", ex)
+        out.append(sec)
+    return out
+
+
+def parse_terrain(pkg: ME3Package, exp: ExportEntry, resolver: Optional[AssetResolver] = None,
+                  sections: bool = False) -> Optional[TerrainData]:
     """A Terrain actor's heights, hole / orientation flags, weight maps and weighted materials, or
-    None for a terrain with no height data (templates)."""
+    None for a terrain with no height data (templates). `sections`: also read its components
+    (terrain_sections), for their light-maps."""
     props, r = parse_export_properties(pkg, exp)
     nx = int(props.get("NumVerticesX", 0) or 0)
     ny = int(props.get("NumVerticesY", 0) or 0)
@@ -132,10 +212,19 @@ def parse_terrain(pkg: ME3Package, exp: ExportEntry, resolver: Optional[AssetRes
             weight_maps.append(res)
     td = TerrainData(name=pkg.resolve_object_name(exp.uindex), num_x=nx, num_y=ny, heights=heights, info=info,
                      weight_maps=weight_maps)
+    td.lighting_resolution = max(1, int(props.get("StaticLightingResolution", DEFAULT_LIGHTING_RESOLUTION) or DEFAULT_LIGHTING_RESOLUTION))
+    td.enable_specular = bool(props.get("bEnableSpecular", False))
+    nml = props.get("NormalMapLayer", -1)
+    td.normal_map_layer = int(nml) if isinstance(nml, int) else -1
     try:
         td.materials = weighted_materials(pkg, props, resolver)
     except Exception as ex:
         note_issue(resolver, "terrain layers", f"{pkg.name}.{exp.object_name}", ex)
+    if sections:
+        try:
+            td.sections = terrain_sections(pkg, props, resolver)
+        except Exception as ex:
+            note_issue(resolver, "terrain components", f"{pkg.name}.{exp.object_name}", ex)
     return td
 
 
@@ -222,6 +311,63 @@ def terrain_geometry(td: TerrainData, step: int = 1) -> TerrainGeometry:
     # The decoded weight maps' rows run the other way from the height rows
     wuv[:, 1] = 1.0 - (grid[:, 1] + 0.5) / td.num_y
     return TerrainGeometry(positions=pos, triangles=tris, grid=grid, weight_uv=wuv)
+
+
+def light_map_expand(resolution: int) -> int:
+    """Quads of padding around a section's light-map: TERRAIN_PATCH_EXPAND_SCALAR (1) times a
+    DXT block's 4 texels, in quads at `resolution` texels per quad."""
+    return max(1, 4 // max(1, resolution))
+
+
+def section_light_map_scale_bias(sec: TerrainSection, resolution: int) -> Tuple[float, float, float, float]:
+    """FTerrainVertexFactory's TerrainLightmapCoordinateScaleBias as (scale x, scale y, bias x,
+    bias y): section-local grid position (quads) -> UV in the section's padded light-map, which
+    is (size + 2 expand) * resolution + 1 texels across. Every light-map of the three games'
+    terrains has that slot size (CoordinateScale x atlas size)."""
+    e = light_map_expand(resolution)
+    sx = resolution / ((sec.size_x + 2 * e) * resolution + 1)
+    sy = resolution / ((sec.size_y + 2 * e) * resolution + 1)
+    return sx, sy, e * sx, e * sy
+
+
+def section_of_quads(td: TerrainData) -> np.ndarray:
+    """(num_y - 1, num_x - 1) int32: the index in td.sections of the section drawing each quad, -1
+    for none."""
+    out = np.full((max(td.num_y - 1, 1), max(td.num_x - 1, 1)), -1, dtype=np.int32)
+    for i, s in enumerate(td.sections):
+        out[max(s.base_y, 0):s.base_y + s.size_y, max(s.base_x, 0):s.base_x + s.size_x] = i
+    return out
+
+
+def light_map_layout(td: TerrainData, geo: TerrainGeometry) -> Tuple[np.ndarray, np.ndarray]:
+    """Where each triangle of `geo` reads the game's light-maps: (T,) int32 section index (-1: none)
+    and (3T, 2) float32 atlas UVs of its corners (UE3's, v down).
+
+    The terrain's vertex shader takes a vertex's grid position relative to its section, scales it
+    into the section's padded light-map (section_light_map_scale_bias) and then into the atlas
+    (the light-map's CoordinateScale / CoordinateBias). A triangle belongs to the section of its
+    quad (its lowest grid corner), and its corners are taken relative to that section, so a
+    decimated triangle that spans two sections reads past its section's edge."""
+    tris = geo.triangles
+    grid = geo.grid
+    corner = grid[tris]  # (T, 3, 2)
+    qx = np.clip(corner[:, :, 0].min(1).astype(np.int64), 0, td.num_x - 2)
+    qy = np.clip(corner[:, :, 1].min(1).astype(np.int64), 0, td.num_y - 2)
+    face_sec = section_of_quads(td)[qy, qx] if len(tris) else np.zeros(0, dtype=np.int32)
+    uv = np.zeros((len(tris), 3, 2), dtype=np.float64)
+    for i, s in enumerate(td.sections):
+        lm = s.light_map
+        if lm is None or not lm.is_texture:
+            continue
+        sel = face_sec == i
+        if not np.any(sel):
+            continue
+        sx, sy, bx, by = section_light_map_scale_bias(s, td.lighting_resolution)
+        c = corner[sel].astype(np.float64)
+        u = ((c[..., 0] - s.base_x) * sx + bx) * lm.coordinate_scale[0] + lm.coordinate_bias[0]
+        v = ((c[..., 1] - s.base_y) * sy + by) * lm.coordinate_scale[1] + lm.coordinate_bias[1]
+        uv[sel] = np.stack([u, v], -1)
+    return face_sec.astype(np.int32), uv.reshape(-1, 2).astype(np.float32)
 
 
 # A layer material that projects itself in world space (ME1's triplanar terrain materials:

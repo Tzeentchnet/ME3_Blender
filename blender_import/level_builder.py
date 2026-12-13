@@ -94,6 +94,7 @@ class LevelImportStats:
     skeletal_instances: int = 0
     lights: int = 0
     terrains: int = 0
+    terrains_lightmapped: int = 0  # terrains shown with their light-maps
     foliage_objects: int = 0
     foliage_instances: int = 0
     # Terrains whose scattered foliage was thinned to the budget: (name, density kept)
@@ -377,20 +378,30 @@ def _import_single_level_data(
     if options.import_terrain:
         for t in lvl.terrains:
             try:
-                mesh = build_terrain_mesh(t, mesh_builder.resolver, mat_builder, full_detail=options.terrain_full_detail,
-                                          existing=mesh_builder._existing_meshes)
+                built = build_terrain_mesh(t, mesh_builder.resolver, mat_builder, full_detail=options.terrain_full_detail,
+                                           existing=mesh_builder._existing_meshes, light_maps=lm_builder is not None)
             except Exception as ex:
                 note_issue(mesh_builder.resolver, "terrain", f"{lvl.package_name}.{t.name}", ex)
                 continue
+            mesh = built.mesh
             if mesh is None:
                 continue
-            obj = bpy.data.objects.new(name=t.name, object_data=mesh)
-            obj["me3_actor"] = t.name
-            obj["me3_package"] = lvl.package_name
-            obj.matrix_world = ue3_matrix_to_blender(_offset_ue3_matrix(t.local_to_world, offset))
-            (hidden_col.get() if t.hidden else target_col).objects.link(obj)
-            if links is not None:
-                links.add_receiver(obj, t.lighting_channels)
+            for part in (mesh, built.no_light_map):
+                if part is None:
+                    continue
+                obj = bpy.data.objects.new(name=part.name if part is not mesh else t.name, object_data=part)
+                obj["me3_actor"] = t.name
+                obj["me3_package"] = lvl.package_name
+                obj.matrix_world = ue3_matrix_to_blender(_offset_ue3_matrix(t.local_to_world, offset))
+                (hidden_col.get() if t.hidden else target_col).objects.link(obj)
+                if links is not None:
+                    links.add_receiver(obj, t.lighting_channels)
+                if lm_builder is not None and part is mesh:
+                    try:
+                        if lm_builder.apply_terrain(obj, built.sections):
+                            stats.terrains_lightmapped += 1
+                    except Exception as ex:
+                        note_issue(mesh_builder.resolver, "terrain light-map", t.name, ex)
             stats.terrains += 1
             if foliage is not None:
                 try:
@@ -743,7 +754,7 @@ def import_level_package(
     print(
         f"[ME3] Imported {root_pkg.name}: {stats.sublevels_loaded} level(s), {stats.static_instances} static "
         f"({stats.unique_static_meshes} unique, {stats.lightmapped_instances} light-mapped), "
-        f"{stats.skeletal_instances} skeletal, {stats.decals} decals ({stats.decal_objects} pieces, {stats.decals_lightmapped} light-mapped), {stats.terrains} terrain(s), {stats.foliage_instances} foliage instances in {stats.foliage_objects} object(s), {stats.lights} lights ({stats.lights_hidden} hidden, {stats.lights_linked} light-linked), "
+        f"{stats.skeletal_instances} skeletal, {stats.decals} decals ({stats.decal_objects} pieces, {stats.decals_lightmapped} light-mapped), {stats.terrains} terrain(s) ({stats.terrains_lightmapped} light-mapped), {stats.foliage_instances} foliage instances in {stats.foliage_objects} object(s), {stats.lights} lights ({stats.lights_hidden} hidden, {stats.lights_linked} light-linked), "
         f"{stats.volumetrics_hidden} volumetric hidden, "
         f"{stats.stages_hidden} stages hidden, {stats.stages_skipped} stages skipped ({stats.stage_cameras} stage cameras, {stats.stage_marks} marks), {stats.ambient_posed} ambient poses, "
         f"{stats.skipped_characters} characters skipped in {time.perf_counter() - t0:.1f}s"

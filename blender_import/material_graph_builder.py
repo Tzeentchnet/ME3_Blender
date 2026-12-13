@@ -201,6 +201,10 @@ class GraphTranslator:
         self._tex_params = {k.lower(): v for k, v in mdata.texture_params.items()}
         self._tex_params2d = {k.lower(): v for k, v in mdata.all_textures.items()}
         self.uses_vertex_color = False
+        # A terrain layer (see layer_inputs): every TextureCoordinate is the layer's mapping, as
+        # FTerrainMaterialCompiler compiles it, and vertex colour is white (no colour stream)
+        self.uv_override: Optional[Callable[[int], V]] = None
+        self.white_vertex_color = False
 
     # ---- node helpers -------------------------------------------------------------------------
 
@@ -501,6 +505,9 @@ class GraphTranslator:
 
     def uv(self, index: int) -> V:
         """Texture coordinate `index` in the game's UV space (u, 1 - v)."""
+        if self.uv_override is not None:
+            return self.uv_override(index)
+
         def make():
             node = self._node("ShaderNodeUVMap")
             node.uv_map = "UVMap" if index == 0 else f"UVMap_{index}"
@@ -1023,6 +1030,9 @@ class GraphTranslator:
         return self.join([self._math("MULTIPLY", ndc[0], depth), self._math("MULTIPLY", ndc[1], depth), depth, depth])
 
     def _vertex_color(self) -> V:
+        if self.white_vertex_color:
+            return V.of((1.0, 1.0, 1.0, 1.0))
+
         def make():
             self.uses_vertex_color = True
             node = self._node("ShaderNodeVertexColor")
@@ -1053,6 +1063,33 @@ class GraphTranslator:
 
     def material_input(self, name: str) -> Optional[V]:
         return self.inp(self.graph.props, name)
+
+    # The inputs a compiled terrain material takes from its layers, blended by weight
+    # (FTerrainMaterialResource; LegendaryExplorer's MaterialShaderCompiler TerrainLayerInputs).
+    # DiffusePower is left out: no layer of the three games sets it.
+    TERRAIN_LAYER_INPUTS = ("Normal", "DiffuseColor", "SpecularColor", "SpecularPower", "EmissiveColor")
+
+    def layer_inputs(self, names: Sequence[str]) -> Dict[str, Optional[V]]:
+        """This graph's material inputs as values, without wiring the BSDF (a terrain layer: the
+        terrain material blends them). Normal is the raw input, not normalised."""
+        return {name: self.material_input(name) for name in names}
+
+    def set_shading_normal(self, normal: Optional[V]) -> None:
+        """The normal ReflectionVector reflects about (UE3 tangent space, normalised): a terrain
+        layer's is the terrain's blended normal, as the game computes the material's normal
+        before its other inputs."""
+        self._normal = normal
+
+    def record_left_out(self, mat: Optional[bpy.types.Material] = None) -> None:
+        """Write what this graph left out onto `mat` (default this translator's), adding to
+        what is there already: for materials built from several graphs."""
+        mat = mat if mat is not None else self.mat
+        for prop, counts in (("me3_graph_unsupported", self.unsupported), ("me3_graph_light_terms", self.light_terms)):
+            if not counts:
+                continue
+            old = str(mat.get(prop, ""))
+            new = ", ".join(f"{k} x{v}" for k, v in sorted(counts.items()))
+            mat[prop] = f"{old}; {new}" if old else new
 
     def build(self) -> None:
         props = self.graph.props
@@ -1156,28 +1193,32 @@ class GraphTranslator:
 
 def _layout(nodes, out_node) -> None:
     """Columns by distance from the output, so the graph reads left to right."""
+    # Upstream nodes read once from the tree's links: a socket's `links` walks every link of
+    # the tree, which made big graphs (a terrain's blended layers) quadratic.
+    upstream: Dict[int, list] = {}
+    for link in nodes.id_data.links:
+        upstream.setdefault(link.to_node.as_pointer(), []).append(link.from_node)
     depth: Dict[int, int] = {out_node.as_pointer(): 0}
     order = [out_node]
     i = 0
     while i < len(order):
         n = order[i]
         d = depth[n.as_pointer()]
-        for sock in n.inputs:
-            for link in sock.links:
-                src = link.from_node
-                key = src.as_pointer()
-                if depth.get(key, -1) < d + 1:
-                    depth[key] = d + 1
-                    order.append(src)
+        for src in upstream.get(n.as_pointer(), ()):
+            key = src.as_pointer()
+            if depth.get(key, -1) < d + 1:
+                depth[key] = d + 1
+                order.append(src)
         i += 1
         if i > 20000:
             break
     columns: Dict[int, int] = {}
     x0, y0 = out_node.location.x, out_node.location.y
+    loose = max(depth.values(), default=0) + 1
     for n in nodes:
         d = depth.get(n.as_pointer())
         if d is None:
-            d = max(depth.values(), default=0) + 1
+            d = loose
         row = columns.get(d, 0)
         columns[d] = row + 1
         if n is not out_node:
