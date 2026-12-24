@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from typing import Dict, Iterable, Iterator, List, Optional, Tuple
 
 from . import oodle
-from .diagnostics import IssueLog
+from .diagnostics import IssueLog, note_issue
 from .game import ME3, GameInstall, GameProfile, pick_install, profile as game_profile
 from .package import ExportEntry, ME3Package
 from .sfar import SfarArchive
@@ -50,6 +50,7 @@ class AssetResolver:
         # Packages searched for "virtual" imports (e.g. BioT_* texture packages that only
         # exist as exports cooked into level packages). Set via hint_scope().
         self._scope_hints: Tuple[str, ...] = ()
+        self._scope_tables_only = False
         # Lazy cross-package index over hint packages. A full object path names the same
         # cooked asset in every package, so the first package indexed owns it. Bare
         # (name, class) matches are weaker and only count within the current hint set.
@@ -171,13 +172,21 @@ class AssetResolver:
             self.issues = prev
 
     @contextmanager
-    def hint_scope(self, package_names: Iterable[str]) -> Iterator[None]:
+    def hint_scope(self, package_names: Iterable[str], tables_only: bool = False) -> Iterator[None]:
         """Search these packages (in order) when resolving imports inside the block.
 
         Use it around a level import with the persistent BioP_* package and its streaming
         sub-levels, which hold the cooked copies of BioT_*/BioG_* textures and materials.
+
+        A level import opens all of them anyway. For an import that doesn't (one mesh of a map),
+        `tables_only` looks through their name and export tables and opens only the package that
+        holds the object: a map searched to its end for something no package has takes a second or
+        two, not the half minute that reading 100 packages whole does. The game's shared packages
+        are then asked for the object's path first, so a map is only searched for what they lack.
         """
         prev = self._scope_hints
+        prev_tables = self._scope_tables_only
+        self._scope_tables_only = tables_only
         merged: List[str] = list(prev)
         seen = {h.lower() for h in merged}
         for name in package_names:
@@ -190,6 +199,7 @@ class AssetResolver:
             yield
         finally:
             self._scope_hints = prev
+            self._scope_tables_only = prev_tables
 
     def extend_hints(self, package_names: Iterable[str]) -> None:
         """Add packages to the current hint_scope, until it ends: the levels a hub level streams,
@@ -201,6 +211,22 @@ class AssetResolver:
                 seen.add(name.lower())
                 merged.append(name)
         self._scope_hints = tuple(merged)
+
+    def _read_tables(self, key: str) -> Optional[ME3Package]:
+        """The package read for its tables only, outside the cache; None if missing or unreadable."""
+        loc = self.pcc_index.get(key)
+        if loc is None:
+            return None
+        kind, payload = loc
+        try:
+            if kind == "disk":
+                return ME3Package(str(payload), tables_only=True)
+            sfar, internal_path = payload  # type: ignore[misc]
+            raw = sfar.read_file(internal_path)
+            return ME3Package(internal_path, raw_bytes=raw, tables_only=True) if raw is not None else None
+        except Exception as ex:
+            note_issue(self, "package tables", self.display_name(key), ex)
+            return None
 
     def _index_package(self, key: str, pkg: ME3Package) -> None:
         if key in self._indexed_pkgs:
@@ -262,7 +288,10 @@ class AssetResolver:
         for h, key in zip(hints, hint_keys):
             if key in self._indexed_pkgs or key == exclude:
                 continue
-            cand = self.get_package(h)
+            if self._scope_tables_only and key not in self._pkg_cache:
+                cand = self._read_tables(key)
+            else:
+                cand = self.get_package(h)
             if cand is None:
                 self._indexed_pkgs.add(key)
                 continue
@@ -335,10 +364,7 @@ class AssetResolver:
             exp = pkg.get_export(uindex)
             return (pkg, exp) if exp is not None else None
 
-        hints: List[str] = list(hint_packages or ())
-        for h in self._scope_hints:
-            if h not in hints:
-                hints.append(h)
+        hints: List[str] = list(dict.fromkeys((*(hint_packages or ()), *self._scope_hints)))
         cache_key = (pkg.name.lower(), uindex, tuple(h.lower() for h in hints))
         if cache_key in self._resolve_cache:
             return self._resolve_cache[cache_key]
@@ -361,7 +387,10 @@ class AssetResolver:
         result = self._search_packages([root_pkg_name] if root_pkg_name else [], exclude, *search)
         # 2. Hint packages (the level's BioP_* and sub-levels), via the lazy path index.
         if result is None and hints:
-            result = self._find_in_hints(hints, exclude, *search)
+            if self._scope_tables_only:
+                result = self._search_packages(self.game.shared_packages, exclude, *search, by_name=False)
+            if result is None:
+                result = self._find_in_hints(hints, exclude, *search)
         # 3. The game's shared packages.
         if result is None:
             result = self._search_packages(self.game.shared_packages, exclude, *search)
@@ -392,7 +421,10 @@ class AssetResolver:
             return self._resolve_cache[cache_key]
         result = self._search_packages([parts[0]], exclude, *search)
         if result is None and self._scope_hints:
-            result = self._find_in_hints(list(self._scope_hints), exclude, *search)
+            if self._scope_tables_only:
+                result = self._search_packages(self.game.shared_packages, exclude, *search, by_name=False)
+            if result is None:
+                result = self._find_in_hints(list(self._scope_hints), exclude, *search)
         if result is None:
             result = self._search_packages(self.game.shared_packages, exclude, *search)
         self._resolve_cache[cache_key] = result
@@ -406,6 +438,7 @@ class AssetResolver:
         sub_path: str,
         obj_name: str,
         target_cls: str,
+        by_name: bool = True,
     ) -> Optional[Tuple[ME3Package, ExportEntry]]:
         obj_low = obj_name.lower()
         for cand_name in names:
@@ -418,7 +451,7 @@ class AssetResolver:
             exp = cand_pkg.find_export_by_path(full_path)
             if exp is None and sub_path:
                 exp = cand_pkg.find_export_by_path(sub_path)
-            if exp is None:
+            if exp is None and by_name:
                 for e in cand_pkg.find_exports_by_class(target_cls):
                     ename = e.object_name if e.object_number == 0 else f"{e.object_name}_{e.object_number - 1}"
                     if ename.lower() == obj_low:
@@ -459,7 +492,8 @@ class AssetResolver:
     def persistent_parent(self, package_name: str) -> str:
         """The persistent level a sub-level belongs to, as its file is spelled, or ''.
 
-        BioA_Nor_200 -> BioP_Nor. The first game: BIOA_NOR10_01_DSG -> BIOA_NOR00, and
+        BioA_Nor_200 -> BioP_Nor, and with the map's name run into the rest,
+        BioA_OmgHub100_Landing -> BioP_OmgHub (the longest that starts it). The first game: BIOA_NOR10_01_DSG -> BIOA_NOR00, and
         BIOA_UNC10_00_ART -> BIOA_UNC10 (the persistent level whose name starts the
         sub-level's, else the map's first)."""
         game = self.game
@@ -469,6 +503,9 @@ class AssetResolver:
             return ""
         if not game.bioa_levels:
             cand = f"biop_{game_map}"
+            if cand not in self.pcc_index and game.is_sub_level(low):
+                named = (s for s in self.pcc_index if game.is_persistent_level(s) and low[5:].startswith(s[5:]))
+                cand = max(named, key=len, default="")
             return self.display_name(cand) if cand in self.pcc_index else ""
         cands = sorted(s for s in self.pcc_index if game.is_persistent_level(s) and game.map_name(s) == game_map)
         if not cands:

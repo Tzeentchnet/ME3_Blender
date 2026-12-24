@@ -138,7 +138,7 @@ _ALPHA_FORMATS = ("PF_DXT5", "PF_DXT3", "PF_A8R8G8B8")
 _ADDRESS_EXTENSION = {"TA_Wrap": "REPEAT", "TA_Clamp": "EXTEND", "TA_Mirror": "MIRROR"}
 # Bump when material graphs change: it is part of the reuse key of materials and meshes, so
 # a new import into an older .blend builds the new graphs instead of reusing the old ones.
-MATERIAL_GRAPH_VERSION = 24
+MATERIAL_GRAPH_VERSION = 25
 
 
 def graph_mode() -> str:
@@ -541,7 +541,7 @@ class MaterialBuilder:
         if mode == "auto" and self._shader_verified(pkg, mdata):
             return None
         try:
-            graph = find_graph(pkg.game.key, mdata.root_path)
+            graph = find_graph(pkg.game.key, mdata.root_path, mdata.root_pkg.name if mdata.root_pkg is not None else "")
         except Exception as ex:
             note_issue(self.resolver, "material graph archive", mdata.root_path, ex)
             return None

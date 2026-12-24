@@ -124,7 +124,9 @@ LE1 = GameProfile(
 LE2 = GameProfile(
     key="LE2", title="Mass Effect 2 (Legendary Edition)", number=2, legendary=True, version=684, licensee=168,
     package_type_id=False,
-    shared_packages=("Startup_INT", "SFXGame", "Engine", "BioP_Global"),
+    # Startup_METR_Patch01_INT (a DLC's, always loaded) alone holds HMM_EYE_MASTER_OVRD_MAT, the
+    # master of eyes in 94 packages; the other DLC startup packages hold nothing of the kind.
+    shared_packages=("Startup_INT", "SFXGame", "Engine", "BioP_Global", "Startup_METR_Patch01_INT"),
     le_folder="ME2",
 )
 LE3 = GameProfile(

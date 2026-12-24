@@ -28,7 +28,7 @@ import bpy
 from bpy.props import EnumProperty
 from mathutils import Vector
 
-from ..blender_import.level_builder import build_prefab
+from ..blender_import.level_builder import build_prefab, map_hint_packages
 from ..blender_import.material_builder import MaterialBuilder
 from ..blender_import.mesh_builder import EmptyMeshError, MeshBuilder
 from ..me3_io import asset_index as ai
@@ -994,8 +994,8 @@ class ME3_OT_import_assets(bpy.types.Operator):
                     arm_obj = made
         return built
 
-    @staticmethod
-    def _import_mesh(resolver, mesh_builder, package, path, kind, name, col, props, target_armature=None):
+    @classmethod
+    def _import_mesh(cls, resolver, mesh_builder, package, path, kind, name, col, props, target_armature=None):
         """Build one mesh. Returns its armature (a skeletal mesh), True (a static mesh) or None
         (a skeletal mesh without vertices)."""
         pkg = resolver.get_package(package)
@@ -1004,6 +1004,12 @@ class ME3_OT_import_assets(bpy.types.Operator):
         exp = _find_export(pkg, path)
         if exp is None:
             raise LookupError(f"{path} not found in {pkg.name}")
+        # Its materials' masters may be cooked only into other packages of the map
+        with resolver.hint_scope(map_hint_packages(pkg, resolver), tables_only=True):
+            return cls._build_mesh(resolver, mesh_builder, pkg, exp, path, kind, name, col, props, target_armature)
+
+    @staticmethod
+    def _build_mesh(resolver, mesh_builder, pkg, exp, path, kind, name, col, props, target_armature):
         if kind == ai.KIND_STATIC:
             mesh = mesh_builder.get_or_create_static_mesh(pkg, exp)
             obj = bpy.data.objects.new(name, mesh)
@@ -1039,7 +1045,8 @@ class ME3_OT_import_assets(bpy.types.Operator):
         exp = _find_export(pkg, it.path)
         if exp is None:
             raise LookupError(f"{it.path} not found in {pkg.name}")
-        root, stats = build_prefab(pkg, exp, resolver, mesh_builder, mat_builder, col)
+        with resolver.hint_scope(map_hint_packages(pkg, resolver), tables_only=True):
+            root, stats = build_prefab(pkg, exp, resolver, mesh_builder, mat_builder, col)
         if root is None:
             raise LookupError(f"{it.path}: no mesh or light to build")
         if centered:

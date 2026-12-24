@@ -1,12 +1,40 @@
 # Roadmap: `io_scene_me3`
 
-**Updated:** 2026-12-12 (add-on version 1.3.0) · **Finished work:** [workdone.md](workdone.md)
+**Updated:** 2026-12-24 (add-on version 1.4.0) · **Finished work:** [workdone.md](workdone.md)
 
-This roadmap lists the work that is still open. Finished work, with its evidence, is in [workdone.md](workdone.md); item names are the same in both (3.x for the findings of the 1.0.0 audit, N1 to N7 for the findings of the 2026-12-09 review, the planned groups 1.1 to 1.4 of §2, and L1 to L18 of §3). Every audit finding is closed, and so are N1 to N5. Effort: **S** = under a day, **M** = a few days, **L** = a week or more.
+This roadmap lists the work that is still open. Finished work, with its evidence, is in [workdone.md](workdone.md); item names are the same in both (3.x for the findings of the 1.0.0 audit, N1 to N7 for the findings of the 2026-12-09 review, A1 to A7 and S1 to S6 for the audit of 1.4.0, the planned groups 1.1 to 1.4 of §2, and L1 to L18 of §3). Every finding of the 1.0.0 audit is closed, and so are N1 to N5; of the 1.4.0 audit's, A1, A3, A4, S1 and S2 are fixed and the rest are open. Effort: **S** = under a day, **M** = a few days, **L** = a week or more.
 
 ---
 
 ## 1. Open findings
+
+### The audit of 1.4.0 (2026-12-24)
+
+The add-on was read through, then one asset of each category (no animation set in the first game: none fits its character), one large map (with characters and Light-Maps), one cutscene and one conversation line were imported and profiled in each Legendary Edition game. The 2012 game's data was not at hand, so nothing here was checked on it. The scripts, logs, renders and imported `.blend` files are in `E:\tests\ME3_Blender_20261224_audit`. A1, A3, A4, S1 and S2 are fixed since ([workdone](workdone.md#fixes-from-the-audit-of-140)). A fix named below as tried is a prototype in the audit's `proto` folder, not in the add-on.
+
+**Missing or wrong results**
+
+| # | Finding | Games | Effort | Evidence and fix |
+| --- | --- | --- | --- | --- |
+| A2 | 37 of the first game's 125 listed prefabs build nothing | 1 | S | Their `BioInert` / `BioUseable` templates name no mesh (probably set through `m_oAppearanceType`). Until that is read, `_prefab_rows` should leave them out. The other two games' empty and incomplete prefabs were A1's doing and are fixed |
+| A5 | Too many light-linking groups for Blender in the largest levels | 2, 3 | M | Blender supports 64 light-linking collections and 64 distinct sets of them per scene. In EEVEE, lights past the 64th light everything. `BioP_OmgHub` makes 126 collections and 193 sets; by a model of the limits, about 21,300 of the 106,600 light and mesh pairs in reach are lit wrongly. `BioP_Kro001`: 69 and 74, 243 of 190,000 pairs. `BIOA_LAV00`: 20 and 21, none. Fix tried offline: merge groups that agree on the meshes within the lights' reach, down to 48 collections and 56 sets: 0.8% wrong in `BioP_OmgHub`, none in `BioP_Kro001` |
+| A6 | Two packages of the same file name are taken for one | all | S | `AssetResolver.get_package` keys its cache by the file name, so a mod's loose `BioH_Liara_00.pcc` returns the install's copy when that is cached, and the reverse. Reproduced. Fix: key picked files by their full path |
+| A7 | The first game's whole characters are only heads | 1 | M | `BIOG_Turian_Hench_C` holds a head, breather and visors, and no animation set fits it; `BIOG_Quarian_Hench_C` holds no mesh, so Tali isn't listed. `me3_io/appearance.py` already builds these characters for cutscenes: use it for the asset list too |
+
+Smaller ones: the third game's cube map `ICE50_cubemap02` fails to load (a face isn't found); the preview and the *Actions* list know an armature by its name, so renaming it loses them; the game folder is looked for in the default Steam, Origin and EA App folders only, not in other Steam libraries; a few assets are in the wrong category (`Normandy2_World` in *Other*); nine unused imports and one unused variable.
+
+**Speed and memory**
+
+With S1 and S2 fixed and the files already in Windows' cache, on a computer busy with other work: `BIOA_LAV00` 29 s and 4.4 GB, `BioP_OmgHub` 80 s and 6.7 GB, `BioP_Kro001` 27 s and 4.0 GB. The figures below are the audit's, from an idle computer. Timed once each, without controlling the cache: single assets 0.1 to 4 s, a scan 2.5 to 3.3 s, a cutscene or a conversation line 2 to 4 s.
+
+| # | Finding | Effort | Evidence and fix |
+| --- | --- | --- | --- |
+| S3 | Action building in plain Python | M | A NumPy version is faster only for long sequences (`BioP_OmgHub`'s dances: level 55.6 s instead of the 61 to 68 with S1 and S2 alone) and up to twice as slow below about 100 frames. Worth it only as a second path for long sequences |
+| S4 | Textures are read from disk one at a time | M | The first import from an external hard disk waits for it: `BIOA_LAV00` 94.6 s, 53 of them reading textures. Reading the same textures uncached with 8 threads instead of one took 12.8 s instead of 39.5 (first game), 15.3 instead of 25.0 (second) and 11.4 instead of 32.1 (third). Fix: collect a level's texture reads and fetch them ahead on a thread pool |
+| S5 | Smaller costs per level | S | Laying out the translated graphs' nodes (`_layout`): 1.6 to 3.8 s. `_armature_edit_mode`: 7 s for the 620 armatures of `BioP_OmgHub` |
+| S6 | Evicted packages stay in memory | S | `_resolve_cache` holds the packages its answers came from. After `BioP_OmgHub`, a cutscene and a conversation line, 1,315 MB of packages were alive against 493 MB in the cache, and 12 packages had been read twice. Fix: store package names in it, not packages |
+
+Looked at and dropped: building the hint list, and the resolver's file checks, cost almost nothing.
 
 ### N6 c [Low] Game tangents are discarded
 
@@ -46,7 +74,7 @@ The first version and the shading pass are done (the *Light-Maps* option, shaded
 | A character's animations (§5) | The sets offered beyond the character's own package are those whose tracks fit its bones (`set_fit`), not those the game plays on it, so the list is long (Garrus: 23 own sets, then 451 more). Additive sequences (`ADD_*`) are imported as ordinary poses (see §2, 1.1) |
 | Outfits (§5) | Read from the packages holding two character parts or more: 223 of the Legendary third game's 813 character parts have one, against 218 pairs in an install-wide survey of every package with two skeletal components. A part brings its most worn outfit only; other combinations the game puts together are not offered |
 | Split into Parts (§5) | Faces go to their most weighting bone, so skinned characters split along jagged lines into many small parts (a human female body: about 50). Vertices on a cut are doubled, and stay doubled after a Join |
-| Prefabs (§5) | Only prefabs with a mesh or a light are listed; their particle effects, triggers and path nodes are not built. Templates the prefab's Kismet shows during play are in an excluded `_Hidden` collection, and its Kismet isn't run |
+| Prefabs (§5) | Only prefabs with a mesh or a light are listed (some of those still build nothing: A2); their particle effects, triggers and path nodes are not built. Templates the prefab's Kismet shows during play are in an excluded `_Hidden` collection, and its Kismet isn't run |
 | Gestures and squad mates (§4.1) | Gestures are this reading of the data, not the game's native blending. Wander gestures carry root motion (the `Root` bone walks up to 5 m), so the character steps while the gesture plays and steps back when it fades out; the game's pawn may stay where it walked. Poses, the starting pose and new ones, are held at a frame where the game loops their idles, and a character with gestures but no starting pose gestures over its reference pose between them. `ActiveCondition` isn't evaluated: the first of an actor's alternative gesture tracks plays. Squad mates wear their `_00` package's outfit (the mission's `_01` …, `_Explore` and `_NC` variants are not chosen); one a cutscene places in its reference frame without a Move track stands where its henchman package puts it. The first game's squad mates are built from their pawn types' appearances ([workdone.md](workdone.md) §4): they wear the type's default outfit (Ashley's heavy armour, Liara's clothes), not what the player has given them, and no headgear (the game shows it in hostile atmospheres); the `hench_away*` slots (5 groups), the player's current squad, stay unresolved |
 
 
@@ -54,7 +82,7 @@ The first version and the shading pass are done (the *Light-Maps* option, shaded
 
 ## 2. Planned groups
 
-The numbers 1.1 to 1.4 are the groups the work was planned under after the 1.0.0 audit. They are labels, not version numbers: the add-on's releases (1.1.0, 1.1.1, 1.3.0) shipped work from several groups and from §3 and §4. Only open items are listed; a group whose items are all done (1.0.1) is in [workdone.md](workdone.md).
+The numbers 1.1 to 1.4 are the groups the work was planned under after the 1.0.0 audit. They are labels, not version numbers: the add-on's releases (1.1.0, 1.1.1, 1.3.0, 1.4.0) shipped work from several groups and from §3 and §4. Only open items are listed; a group whose items are all done (1.0.1) is in [workdone.md](workdone.md).
 
 ### 1.1: Animation and characters
 
@@ -71,6 +99,7 @@ The character workflow (model, then animations) is the most common use. Picking 
 | Item | Effort | Notes |
 | --- | --- | --- |
 | Baked lighting, the rest | M-L | The open items under N7 |
+| What level imports leave out | S-L | Counted in the 1.4.0 audit's three maps (`BIOA_LAV00` / `BioP_OmgHub` / `BioP_Kro001`): emitters 374 / 249 / 380, lens flares 0 / 79 / 76, height fog 2 / 5 / 1, and the first game's sun sprites (`BioSunActor`) 83. Cutscenes already bring emitters and lens flares in as empties, which would be a first step for levels too. Sky lights are L2 |
 
 ### 1.3: Geometry completeness (≈ 1-2 weeks)
 
@@ -78,7 +107,7 @@ The character workflow (model, then animations) is the most common use. Picking 
 | --- | --- | --- |
 | Optional LOD1+ import | M | Separate collection, or as an alternative mesh on the object |
 | Simple collision | M | `BodySetup` convex elements, or the kDOP tree triangles already skipped in `parse_static_mesh`, as hidden wireframe objects |
-| BSP / `Model` geometry | L | Only if a survey shows cooked ME3 levels still carry meaningful BSP. Check before committing |
+| BSP / `Model` geometry | L | Not worth it on the maps looked at: `BIOA_LAV00`, `BioP_OmgHub` and `BioP_Kro001` hold 6, 8 and 0 `ModelComponent`s, about 2 KB in all. A survey of every map would settle it |
 | Use game tangents (N6 c) | M | Only if the visual check shows seams |
 
 ### 1.4: Infrastructure
@@ -131,7 +160,7 @@ Conversations (§4.1) are as common here as in the third game: 762 `BioSeqAct_St
 
 | # | Item | Games | Effort | Notes |
 | --- | --- | --- | --- | --- |
-| L10 | Legendary Edition test tier | 1, 2, 3 | S | One whole map per game has been imported in Blender (`BIOA_NOR00`, `BioP_ProCer`), and parts of a few others. Import every persistent level headless (43 maps in Mass Effect 1, 77 `BioP_*` in Mass Effect 2), record failures and timings, and keep the list as a regression run |
+| L10 | Legendary Edition test tier | 1, 2, 3 | S | A few whole maps per game have been imported in Blender (`BIOA_NOR00`, `BIOA_LAV00`, `BioP_ProCer`, `BioP_OmgHub`, `BioP_CerJcb`, `BioP_Kro001`), and parts of others. Import every persistent level headless (43 maps in Mass Effect 1, 77 `BioP_*` in Mass Effect 2), record failures and timings, and keep the list as a regression run |
 | L11 | Blender 5.0 and 5.1 | 1, 2, 3 | S | BC5 and BC7 textures are packed as DDS files with the DX10 header. Blender 5.2.2 and 5.3.0 read them; the manifest allows 5.0, which is untested |
 | L13 | Oodle outside Windows | 1, 2, 3 | S | The game's `oo2core_8_win64.dll` loads on Windows only. `OODLE_DLL` can name another library; no Linux or macOS build has been tried |
 | L14 | `GuidCache` packages | 3 | S | The Legendary Edition's 14 `GuidCache*.pcc` files of Mass Effect 3 fail to open (`EOFError` in the header). No import uses them; find out what they are before deciding |
@@ -157,8 +186,10 @@ Automatic translation of compiled material shaders to node graphs was checked an
 
 ## 5. Suggested order
 
-1. Baked lighting: the brightness check and the defaults under N7 (the shading itself is done).
-2. Cinematics (§4.1): the cutscene rows of §1 (runtime actors, held idles).
-3. Mass Effect 1 and 2: in-game comparisons of the translated masters and terrains (L18, L1); the second game's clothes, helmets and crates (L5) where the archives aren't installed.
-4. Characters (1.1): additive animations, now that characters list and preview their sets; then morph targets, which facial animation waits on.
-5. The rest of 1.2 and 1.3 as needed.
+1. The rest of the 1.4.0 audit's small fixes: A6 (packages of the same name), S6 (packages kept in memory) and A2 (the first game's empty prefabs).
+2. A5 (light linking in the largest levels) and S4 (reading textures ahead).
+3. Baked lighting: the brightness check and the defaults under N7 (the shading itself is done).
+4. Cinematics (§4.1): the cutscene rows of §1 (runtime actors, held idles).
+5. Mass Effect 1 and 2: in-game comparisons of the translated masters and terrains (L18, L1); the second game's clothes, helmets and crates (L5) where the archives aren't installed.
+6. Characters (1.1): A7 for the first game, additive animations, now that characters list and preview their sets; then morph targets, which facial animation waits on.
+7. The rest of 1.2 and 1.3 as needed.

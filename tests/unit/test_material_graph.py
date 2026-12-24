@@ -116,6 +116,21 @@ def test_archive_lookup(tmp_path, monkeypatch):
     assert mg.find_graph("LE3", "") is None
 
 
+def test_find_graph_in_the_masters_own_package(monkeypatch):
+    """A master read from the package it was made in has a path without that package's name."""
+    class Archive:
+        graphs = {"biog_a.hvya.mat": "a", "biog_b.mat": "b"}
+
+        def find(self, path):
+            return self.graphs.get(path.lower())
+
+    monkeypatch.setattr(mg, "get_archive", lambda key: Archive() if key == "LE1" else None)
+    assert mg.find_graph("LE1", "HVYa.MAT") is None
+    assert mg.find_graph("LE1", "HVYa.MAT", "BIOG_A") == "a"
+    assert mg.find_graph("LE1", "BIOG_A.HVYa.MAT", "BioA_Nor_100") == "a"  # a cooked copy: its own path first
+    assert mg.find_graph("LE1", "", "BIOG_A") is None and mg.find_graph("LE2", "HVYa.MAT", "BIOG_A") is None
+
+
 # ---- real archives ------------------------------------------------------------------------------
 
 def _real(game):

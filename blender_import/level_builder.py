@@ -672,6 +672,24 @@ def level_hint_packages(root_pkg: ME3Package, resolver: AssetResolver, streaming
     return out
 
 
+def map_hint_packages(pkg: ME3Package, resolver: AssetResolver) -> List[str]:
+    """Packages to search for "virtual" imports (see level_hint_packages) when something of `pkg`
+    is imported on its own: a mesh, a prefab, a package's models, a cutscene or a conversation line.
+
+    They are what a level import of `pkg` searches, then the rest of its map, since a level import
+    also adds what the map's hub levels stream as it reads them. Empty for a package of no map
+    (BioH_Tali_00). Use with AssetResolver.hint_scope(..., tables_only=True): only the package
+    that holds an object is opened.
+    """
+    streamed: List[str] = []
+    if resolver.game.is_persistent_level(pkg.name):
+        try:
+            streamed = [s.package_name for s in parse_streaming_levels(pkg)]
+        except Exception as ex:  # hints are best effort
+            print(f"[ME3] Could not read streaming levels of {pkg.name}: {ex}")
+    return level_hint_packages(pkg, resolver, streamed + resolver.map_packages(pkg.name))
+
+
 def _import_one_level(
     lvl: LevelData,
     col: bpy.types.Collection,

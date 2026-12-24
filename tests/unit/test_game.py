@@ -165,7 +165,7 @@ def test_resolver_picks_game_and_levels(tmp_path):
         root,
         le1=("BIOA_NOR00", "BIOA_NOR10_01_ART", "BIOA_NOR10_01_DSG", "BIOA_NOR10_01_SND", "BIOA_NOR10_01_DSG_LOC_INT",
              "BIOA_UNC10", "BIOA_UNC11", "BIOA_UNC10_00_ART", "BIOA_UNC11_00_LAY", "BIOG_Asari_Hench_C"),
-        le2=("BioP_Nor", "BioA_Nor_100", "BioD_Nor_100Cabin", "BioSnd_Nor"),
+        le2=("BioP_Nor", "BioP_NorExt", "BioA_Nor_100", "BioD_Nor_100Cabin", "BioSnd_Nor"),
     )
     res = AssetResolver(str(root), game="ME1")
     assert res.game is LE1
@@ -180,8 +180,12 @@ def test_resolver_picks_game_and_levels(tmp_path):
 
     res2 = AssetResolver(str(root), game="ME2")
     assert res2.game is LE2
-    assert res2.list_level_packages() == (["biop_nor"], ["bioa_nor_100", "biod_nor_100cabin"])
+    assert res2.list_level_packages() == (["biop_nor", "biop_norext"], ["bioa_nor_100", "biod_nor_100cabin"])
     assert res2.persistent_parent("BioD_Nor_100Cabin") == "BioP_Nor"
+    # The map's name run into the rest: the longest persistent name that starts it, for levels only
+    assert res2.persistent_parent("BioA_Nor100_Deck") == "BioP_Nor"
+    assert res2.persistent_parent("BioA_NorExt200_Hull") == "BioP_NorExt"
+    assert res2.persistent_parent("BioS_Normandy_Int") == "" and res2.persistent_parent("BioA_Omg_100") == ""
 
     assert AssetResolver(str(root)).game is LE3
     assert AssetResolver("").game is ME3 and AssetResolver("", game="LE2").game is LE2

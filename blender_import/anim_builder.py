@@ -20,6 +20,9 @@ from .coords import ue3_quat_to_blender, ue3_vec_to_blender
 SOURCE_FPS = 30.0
 
 _LINEAR = 1  # FCurve keyframe interpolation enum value for 'LINEAR'
+# A curve whose values stay within this range (metres, or quaternion components) gets one key.
+# Most bones don't move in most sequences: their curves were 2/3 of a crowded level's keys.
+_CONSTANT_RANGE = 1e-6
 
 
 def _bracket(times: List[float], t: float) -> Tuple[int, int, float]:
@@ -112,6 +115,8 @@ def build_action_on_armature(
     RateScale unless `apply_rate_scale` is off. The Action gets a fake user so it survives
     saving after another Action is assigned, and its own frame range. With `set_scene_range`
     the scene's frame range is set to the Action's; the scene frame rate is never changed.
+    A curve that never changes has a single key: read the length off the Action's frame range,
+    not off a curve.
     """
     scene = bpy.context.scene
     if fps is None:
@@ -243,13 +248,15 @@ def build_action_on_armature(
         for prop, samples, width in (("location", loc_samples, 3), ("rotation_quaternion", rot_samples, 4)):
             for axis in range(width):
                 fc = bag.fcurves.new(data_path=f"{base_path}.{prop}", index=axis)
-                fc.keyframe_points.add(num_keys)
-                co_flat: List[float] = []
-                for f_val, val in zip(key_frames, samples):
-                    co_flat.append(float(f_val))
-                    co_flat.append(val[axis])
+                vals = [s[axis] for s in samples]
+                if max(vals) - min(vals) < _CONSTANT_RANGE:
+                    vals = vals[:1]
+                co_flat = [0.0] * (2 * len(vals))
+                co_flat[0::2] = key_frames[:len(vals)]
+                co_flat[1::2] = vals
+                fc.keyframe_points.add(len(vals))
                 fc.keyframe_points.foreach_set("co", co_flat)
-                fc.keyframe_points.foreach_set("interpolation", [_LINEAR] * num_keys)
+                fc.keyframe_points.foreach_set("interpolation", [_LINEAR] * len(vals))
                 fc.update()
 
     if arm_obj.animation_data is None:

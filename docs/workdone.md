@@ -1,6 +1,6 @@
 # Work done: `io_scene_me3`
 
-**Updated:** 2026-12-11 · **Open work:** [ROADMAP.md](ROADMAP.md)
+**Updated:** 2026-12-24 · **Open work:** [ROADMAP.md](ROADMAP.md)
 
 This page is the record of finished work. It was split out of the [roadmap](ROADMAP.md), which now lists only what is open. Sections 1 to 4 come from the review of commit `6a65f01` (branch `audit-fixes`, 2026-12-09) and keep its item names: 3.x for the findings of the 1.0.0 audit (its report, `docs/AUDIT.md`, was removed once every finding was closed; it is in the history at commit `056130b`), N1 to N7 for the findings of that review, and the release numbers. Section 5 is the Legendary Edition work. Effort: **S** = under a day, **M** = a few days, **L** = a week or more.
 
@@ -654,6 +654,31 @@ LegendaryExplorer's graph archives cover everything here, so no pull request to 
 - **Survey.** Every Prefab in the four games (`E:\tests\ME3_Blender_20261212_prefab_discovery\prefab_survey.py`, `prefab_report.py`): 74 distinct prefabs in the 2012 game, 102 in the Legendary third, 598 in the second and 523 in the first, cooked into 415 to 5,931 package copies, all copies of one prefab the same. 17, 26, 226 and 437 are placed in no level. The second game's are mostly set dressing (`BioDpl_Sta` crates, containers, furniture, placed up to 270 times) and effects; the first game's mostly effects, action stations, Uncharted Worlds pickups and whole level pieces (`TER20_EXT_PREFAB`, 81 actors); the third game's fewer and larger (the shuttle `AlliDropShip_Full`, 171 actors; the weapon bench, 70; the CombatSim skybox, 108). Every placed `PrefabInstance`'s `ArchetypeToInstanceMap` (`instance_map_check.py`) maps each template to a level actor or to 0, so level imports already have every placed prefab.
 - **The Prefabs category.** The sidebar lists the prefabs with a mesh or a light to build (94, 346 and 125 in the Legendary games, 68 in the 2012 game), grouped by their folder or package (`asset_index._prefab_rows`, `prefab_group`; `INDEX_VERSION` 6, shipped indexes rebuilt), and imports one as the level import builds its actors (`level.prefab_actors`, `parse_level(actors=...)`, `level_builder.build_prefab`): in a collection of its own, under an empty at the prefab's origin, hidden templates in an excluded `_Hidden` collection. Templates are in the prefab's frame: moved by the level's `PrefabInstance`, the weapon bench's 58 meshes land on the level import's copies to within 5 µm, in the Legendary and the 2012 game (`prefab_import_check.py`). Imported through the sidebar in all four games: the weapon bench (58 meshes, 6 lights), the shuttle (73 meshes, 3 armatures, 66 lights), the CIC hologram, terminals, flashlights, crates, bunk beds, Grunt's tube (body and head), lite-pawn asaris, cover walls (a hidden template in `_Hidden`), the Thresher Maw, a Keeper, the bunker exterior `TER20_EXT_PREFAB` (20 meshes, 59 lights), fires and a galaxy-map fly-by set; renders in `blender\`. The headless sidebar smoke test draws the category. Unit tests: listing from the tables (an effect-only prefab left out), groups, `prefab_actors` with and without `PrefabArchetypes`, and the template parsed in its frame while the level's parse still leaves it out.
 
+### Fixes from the audit of 1.4.0
+
+Five findings of the audit, named as on the [roadmap](ROADMAP.md) (A1 to A7 are missing or wrong results, S1 to S6 speed and memory). Checked in the three Legendary Edition games; the 2012 game's data was not at hand. Scripts and logs are in `E:\tests\ME3_Blender_20261224_fixes`.
+
+- **Materials of assets, prefabs, cutscenes and conversations imported on their own (A1).** Mass Effect 2 and 3 cook many shared masters only into other packages of the map, and only level imports searched those. The other imports now search the map too (`level_builder.map_hint_packages`, `hint_scope(..., tables_only=True)`). They read those packages for their tables only and open just the one that holds the object. The shared packages are asked first, by exact path. Without these two steps, looking for an object no package has took 26 to 45 s.
+  - Of 250 random listed meshes per game (`survey_materials.py`), 102 in Mass Effect 2 and 26 in Mass Effect 3 had a material without its master. Now one does, an unused mesh whose material names no master (`HMF_ARM_TRM_MDL_old`). Mass Effect 1 had none.
+  - `persistent_parent` also finds the map of sub-levels whose number is joined to the map's name (`BioA_OmgHub100_Landing`: `BioP_OmgHub`), by the longest `BioP_` name that starts theirs. That is 18 packages in Mass Effect 2 and 3 in Mass Effect 3, and it agrees with the streaming lists for the 15 of them that some level streams (`orphans.py`). Such a sub-level imported on its own is whole now: `BioA_OmgHub100_Landing` gets its 693 static meshes, not 234, and 1 of its 70 materials has no master, not 24 of 37 (`sublevel.py`).
+  - Mass Effect 2's 30 empty prefabs all build, and its 9 incomplete ones and Mass Effect 3's 3 are complete (`survey_prefabs.py`).
+  - Animation sets are found this way too: in one conversation line in Mass Effect 2, three performers get an idle or gestures they lacked. A Mass Effect 3 cutscene (`ANIMCUTSCENE_Kro001_ExoIntro_pt1`) gains 7 moving meshes.
+  - One asset at a time takes 0.3 to 1.7 s, package reads included (`one.py`).
+- **Authored graphs of masters in their own package (A3).** Their path lacks the package's name, which the archive's paths have. `find_graph` tries it with the name in front second. That finds the graphs of 31, 210 and 402 more masters in the three games. The breather of Mass Effect 1's Garrus is no longer magenta.
+- **Mass Effect 2's eyes (A4).** `Startup_METR_Patch01_INT`, which alone holds the eye master 94 packages use, is one of the game's shared packages now.
+- **One key for a curve that never changes (S1)**, and **poses made in a throwaway scene (S2)**, so that Blender doesn't evaluate the whole level for them. Keys go down to 49%, 35% and 34% in the three games' test scenes (`state.py`, `cmp_state.py`: a sub-level with its characters, a cutscene and a conversation line). Every object stays exactly where it was, poses agree to 1.5e-6, and Action ranges, loops and NLA strips are the same.
+- **Whole levels**, with characters and Light-Maps on. The computer was busy with other work, and times of the same import differed by up to a factor of two and a half. The table has the fastest run of each: of 4 with 1.4.0 and 6 with the fixes in `BIOA_LAV00`, of 3 and 6 in `BioP_Kro001`, and of only 1 and 2 in `BioP_OmgHub` (the other one with the fixes took 158 s). The memory figures don't depend on that (`rest.sh`, `levels_rest.sh`).
+
+  | Level | Time, 1.4.0 | Time, fixed | Peak memory, 1.4.0 | Peak memory, fixed | Animation keys |
+  | --- | --- | --- | --- | --- | --- |
+  | `BIOA_LAV00` | 30.9 s | 28.8 s | 4.9 GB | 4.4 GB | none in either |
+  | `BioP_OmgHub` | 100 s | 80 s | 10.9 GB | 6.7 GB | 35.3 to 11.3 million |
+  | `BioP_Kro001` | 40.9 s | 26.9 s | 5.0 GB | 4.0 GB | 5.8 to 1.8 million |
+
+  Undisturbed, 1.4.0 took 28.6, 75.6 and 41.4 s in the audit, so `BIOA_LAV00`'s gain is within the noise, and `BioP_OmgHub`'s time needs another run on an idle computer. In `BioP_OmgHub`, 87 materials had no master and 3 have none now; the 84 between are the eyes, which use their master's authored graph.
+- `MATERIAL_GRAPH_VERSION` is 25, so an import into an older `.blend` rebuilds its materials.
+- Also run: the 323 unit tests, the Legendary Edition parser test, and every part of the Legendary Edition Blender test. Its ambient-pose check took a character's loop length from the first curve's last key and now takes it from the longest curve.
+
 ## 6. Order the work was done in
 
 1. Release 1.0.1 in full.
@@ -701,4 +726,6 @@ LegendaryExplorer's graph archives cover everything here, so no pull request to 
 43. Previewing animations on click, the Actions list, character outfits from the game's components.
 44. Splitting a model into parts.
 45. Prefabs: the survey of the four games, and the Prefabs category.
-46. Mass Effect 1 and 2: the parameterless masters checked through the authored graphs (L5); terrain light-maps and layer graphs (L1).
+46. Mass Effect 1 and 2: the parameterless masters checked through the authored graphs (L5); terrain light-maps and layer graphs (L1). Release 1.4.0.
+47. The audit of 1.4.0 (2026-12-24): code review, unit tests, build and install, and profiled imports of one asset per category, a large map, a cutscene and a conversation line in each Legendary Edition game (`E:\tests\ME3_Blender_20261224_audit`). No code changed; the findings went on the [roadmap](ROADMAP.md) (A1 to A7, S1 to S6). The docs were checked against the code: the user guide's limitations, terrain, prefab and character notes, the docs index, and the architecture page's registration, options, module table and links.
+48. Five of that audit's findings: materials of single imports (A1), graphs of masters in their own package (A3), Mass Effect 2's eyes (A4), one key per constant curve (S1) and poses made in a scene of their own (S2).

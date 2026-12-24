@@ -89,8 +89,8 @@ Use an unmodded install: the script skips a game with `DLC_MOD_*` folders, but c
 | --- | --- |
 | `__init__.py` | Extension entry point: preferences, File → Import menu entries, registration |
 | `me3_io/` | Blender-independent readers: game profiles (`game.py`), `.pcc` packages, `.sfar` DLC archives, `.tfc` texture caches, UE3 properties, meshes, textures, materials, animations, levels, light-maps, and the asset index that sorts a game's models into categories (`asset_index.py`) |
-| `blender_import/` | Scene construction: coordinate conversion, mesh/armature, material, animation, level and baked-lighting builders |
-| `ui/` | Operators (`operators.py`), the Mass Explorer sidebar panels (`panels.py`), and the asset browser's index jobs and operators (`assets.py`) |
+| `blender_import/` | Scene construction: coordinate conversion, and the mesh/armature, material, animation, level, baked-lighting, terrain, foliage, decal, cutscene and conversation builders |
+| `ui/` | Operators (`operators.py`), the Mass Explorer sidebar panels (`panels.py`), the asset browser's index jobs and operators (`assets.py`), and the animation preview (`preview.py`) |
 | `tools/` | `convert_graph_archives.py`: repacks LegendaryExplorer's material graph archives; `build_asset_indexes.py`: builds the shipped asset indexes (not part of the extension zip) |
 | `material_graphs/` | LegendaryExplorer's material graph archives, repacked (`LE<n>.graphs.xz`) |
 | `asset_indexes/` | The Legendary Edition games' asset indexes (`LE<n>.assets.xz`) |

@@ -65,6 +65,16 @@ Where the second game compiles the same shaders, these masters cover it too: arm
 - Unlit materials show only their emission, so neither lamps nor light-maps brighten them.
 - The first two games use other masters than the third, so more of their materials fall back to the generic graph.
 
+### When a material comes in plain or wrong
+
+A cooked material instance holds only what it changes; the rest of its textures and defaults are in its master, often in another package of the map. When the importer can't find the master, it builds the material from the instance alone: often plain white, with few or no textures, or with the wrong one as the colour. Level imports search every package of the map for it, and so do assets, prefabs, cutscenes and conversations imported on their own.
+
+To check a material, look at its custom properties: `me3_master` names the master that was found, and `me3_graph` the authored graph, if one was used. What can still go wrong:
+
+- **The material names no master, or the add-on can't tell which map the package belongs to.** It goes by the package's name, so for `BioD_Cit002_*`, which `BioP_CitCas` streams, it searches only the packages of the same name. Tick such a sub-level under its map in the sidebar's level list. This is rare: in a sample of 250 listed meshes per Legendary Edition game, one mesh was left without a master, an unused one in Mass Effect 2 (`HMF_ARM_TRM_MDL_old`).
+- **The package is a loose file, such as a mod's, and no install of its game is set or found.** The importer then has only the files beside it to search. Set the game folder.
+- **The material came with an older version of the add-on.** Import the asset or level again: materials are rebuilt when the add-on's graphs have changed since.
+
 ## Textures and parameters
 
 - Textures are packed into the `.blend` as DDS. DXT1/3/5, BC5/3Dc and the Legendary Edition's BC7 stay block-compressed. V8U8, G8, A8R8G8B8 and FloatRGBA are decoded.

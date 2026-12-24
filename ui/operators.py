@@ -27,7 +27,12 @@ from ..blender_import.conversation_builder import (
     import_conversation_path,
 )
 from ..blender_import.gesture_builder import build_cutscene_gestures
-from ..blender_import.level_builder import LevelImportOptions, exclude_from_view_layer, import_level_package
+from ..blender_import.level_builder import (
+    LevelImportOptions,
+    exclude_from_view_layer,
+    import_level_package,
+    map_hint_packages,
+)
 from ..blender_import.material_builder import MaterialBuilder
 from ..blender_import.mesh_builder import EmptyMeshError, MeshBuilder
 from ..me3_io.animation import anim_set_keys, list_anim_sets, load_anim_set
@@ -682,7 +687,11 @@ def import_package_models(
     wm = context.window_manager
     wm.progress_begin(0, max(1, len(sm_exps) + len(sk_exps)))
     try:
-        with resolver.collect_issues() as issues:
+        with (
+            resolver.collect_issues() as issues,
+            resolver.hint_scope(map_hint_packages(pkg, resolver), tables_only=True),
+            resolver.large_cache(),
+        ):
             sm_cnt, static_hidden = _import_package_static(
                 context, pkg, col, sm_exps, bool(sk_exps) and hide_effect_meshes, mesh_builder, wm
             )
@@ -1288,7 +1297,11 @@ class IMPORT_SCENE_OT_me3_cutscene(bpy.types.Operator, ImportHelper, _CinematicO
                 shown = ", ".join(c.name for c in cands[:5]) + (", ..." if len(cands) > 5 else "")
                 self.report({"ERROR"}, f"{len(cands)} cutscenes match; type one in Cutscene: {shown}")
             return {"CANCELLED"}
-        with resolver.collect_issues() as issues, resolver.large_cache():
+        with (
+            resolver.collect_issues() as issues,
+            resolver.hint_scope(map_hint_packages(pkg, resolver), tables_only=True),
+            resolver.large_cache(),
+        ):
             cs = parse_cutscene(pkg, pick.interp_uindex)
             stats = build_cutscene_cameras(
                 pkg, cs, resolver, scene=context.scene,
@@ -1507,7 +1520,11 @@ class IMPORT_SCENE_OT_me3_conversation(bpy.types.Operator, ImportHelper, _Cinema
                 return {"CANCELLED"}
             nodes = [node]
         opt = self._options()
-        with resolver.collect_issues() as issues, resolver.large_cache():
+        with (
+            resolver.collect_issues() as issues,
+            resolver.hint_scope(map_hint_packages(pkg, resolver), tables_only=True),
+            resolver.large_cache(),
+        ):
             mesh_builder = None
             if self.characters or self.props or self.moved_actors or self.effects:
                 mat_builder = (

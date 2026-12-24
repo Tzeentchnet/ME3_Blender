@@ -189,16 +189,18 @@ def _assign(arm_obj: bpy.types.Object, action: bpy.types.Action) -> None:
 def ensure_poses(objects: List[bpy.types.Object]) -> None:
     """Give armatures in collections excluded from the view layer (hidden actors, stages) their
     pose: Blender builds it only on evaluation, and assigning an action slot to an armature
-    without one crashes Blender 5.2. Links them to the scene for one update."""
+    without one crashes Blender 5.2. They are evaluated once in a throwaway scene of their own:
+    updating the user's scene evaluates the whole level imported so far (4 to 10 s per map)."""
     missing = [o for o in objects if o.type == "ARMATURE" and o.pose is None]
     if not missing:
         return
-    scene = bpy.context.scene
-    for o in missing:
-        scene.collection.objects.link(o)
-    bpy.context.view_layer.update()
-    for o in missing:
-        scene.collection.objects.unlink(o)
+    scene = bpy.data.scenes.new("ME3_Poses")
+    try:
+        for o in missing:
+            scene.collection.objects.link(o)
+        scene.view_layers[0].update()
+    finally:
+        bpy.data.scenes.remove(scene)
 
 
 def _fcurves(action: bpy.types.Action):

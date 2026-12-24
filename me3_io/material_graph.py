@@ -555,6 +555,17 @@ def reset_archives() -> None:
     _ARCHIVES.clear()
 
 
-def find_graph(game_key: str, root_path: str) -> Optional[MaterialGraph]:
+def find_graph(game_key: str, root_path: str, package_name: str = "") -> Optional[MaterialGraph]:
+    """The authored graph of the master at `root_path` in package `package_name`, or None.
+
+    The archives' paths start with the package a master was made in. So does a cooked copy's path
+    (BioT_LevelMaster.Materials.Opaque_MM, in any package), but in that package itself the path
+    lacks its name (HVYa.Breather.TUR_BRT_HVYa_MAT_1a in BIOG_TUR_HGR_HVY_R): `package_name` in
+    front is tried second."""
     archive = get_archive(game_key)
-    return archive.find(root_path) if archive is not None and root_path else None
+    if archive is None or not root_path:
+        return None
+    graph = archive.find(root_path)
+    if graph is None and package_name:
+        graph = archive.find(f"{package_name}.{root_path}")
+    return graph

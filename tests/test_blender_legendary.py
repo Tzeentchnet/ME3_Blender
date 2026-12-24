@@ -332,8 +332,9 @@ def check_ambient_poses() -> None:
         fcs = [fc for layer in o.animation_data.action.layers for strip in layer.strips
                for bag in strip.channelbags for fc in bag.fcurves]
         assert fcs and all(any(m.type == "CYCLES" for m in fc.modifiers) for fc in fcs), o.name
-        lo, hi = fcs[0].range()
+        lo, hi = max((fc.range() for fc in fcs), key=lambda r: r[1] - r[0])  # one key on a constant curve
         period = int(round(hi - lo))
+        assert period > 1, o.name
         scene.frame_set(7)
         first = [pb.matrix.copy() for pb in o.pose.bones]
         moved = max((pb.head - pb.bone.head_local).length for pb in o.pose.bones)

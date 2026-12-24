@@ -124,6 +124,52 @@ def test_map_packages(tmp_path):
     assert res.map_packages("BioP_Nor") == ["BioD_Nor_100"] and res.map_packages("SFXGame") == []
 
 
+def _map_with_a_shared_material(cooked):
+    """BioA_X_100 names BioT_X.Wall_MM, which only BioD_X_300 holds; BioD_X_200 is unreadable."""
+    asset = PccBuilder()
+    group = asset.add_import("Core", "Package", "BioT_X")
+    wall = asset.add_import("Engine", "Material", "Wall_MM", outer=group)
+    lost = asset.add_import("Engine", "Material", "Lost_MM", outer=group)
+    (cooked / "BioA_X_100.pcc").write_bytes(asset.build())
+    holder = PccBuilder()
+    package_cls = holder.add_import("Core", "Class", "Package")
+    material_cls = holder.add_import("Core", "Class", "Material")
+    holder.add_export(material_cls, "Wall_MM", b"\0" * 16, outer=holder.add_export(package_cls, "BioT_X"))
+    (cooked / "BioD_X_300.pcc").write_bytes(holder.build(compressed=True))
+    (cooked / "BioD_X_200.pcc").write_bytes(b"not a package")
+    for n in ("BioP_X", "BioA_X_400"):
+        (cooked / f"{n}.pcc").write_bytes(PccBuilder().build())
+    return wall, lost
+
+
+def test_tables_only_hints_open_only_the_holder(tmp_path):
+    """An import of its own finds what another package of the map holds, opening that one only."""
+    cooked = tmp_path / "BIOGame" / "CookedPCConsole"
+    cooked.mkdir(parents=True)
+    wall, lost = _map_with_a_shared_material(cooked)
+    res = AssetResolver(str(tmp_path))
+    pkg = res.get_package("BioA_X_100")
+    assert res.resolve_object(pkg, wall) is None  # its own package and the shared ones only
+    hints = ["BioP_X", *res.map_packages("BioA_X_100")]
+    with res.collect_issues() as issues, res.hint_scope(hints, tables_only=True):
+        found, exp = res.resolve_object(pkg, wall)
+        assert (found.name, exp.object_name, found.tables_only) == ("BioD_X_300", "Wall_MM", False)
+        assert len(found.get_export_bytes(exp)) == 16
+        assert res.resolve_object(pkg, lost) is None  # searched to the end of the map
+    assert set(res._pkg_cache) == {"bioa_x_100", "biod_x_300"}
+    assert [category for category, _what, _error in issues.entries] == ["package tables"]  # the unreadable one, passed over
+    assert res.resolve_object(pkg, wall) is None  # only inside the scope
+
+    # A level import's search, which opens every package, finds the same object
+    (cooked / "BioD_X_200.pcc").unlink()
+    whole = AssetResolver(str(tmp_path))
+    with whole.hint_scope([h for h in hints if h != "BioD_X_200"]):
+        found, exp = whole.resolve_object(whole.get_package("BioA_X_100"), wall)
+        assert (found.name, exp.object_name) == ("BioD_X_300", "Wall_MM")
+        assert whole.resolve_object(whole.get_package("BioA_X_100"), lost) is None
+    assert len(whole._pkg_cache) == 4
+
+
 def test_cinematic_stages():
     from types import SimpleNamespace
     from me3_io.level import is_cinematic_stage, stage_component_uids
