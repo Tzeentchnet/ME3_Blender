@@ -1,0 +1,788 @@
+{
+ "LE1": {
+  "crd00": [
+   "Credits",
+   ""
+  ],
+  "end00": [
+   "Citadel Tower",
+   "Race Against Time"
+  ],
+  "end20": [
+   "Citadel: Presidium",
+   ""
+  ],
+  "end70": [
+   "Citadel: Tower",
+   ""
+  ],
+  "end80": [
+   "Citadel Tower",
+   ""
+  ],
+  "fre31": [
+   "MSV Cornucopia",
+   ""
+  ],
+  "fre32": [
+   "MSV Ontario",
+   ""
+  ],
+  "fre33": [
+   "MSV Worthington",
+   ""
+  ],
+  "fre34": [
+   "MSV Fedele",
+   ""
+  ],
+  "fre35": [
+   "Unidentified Space Facility",
+   ""
+  ],
+  "ice00": [
+   "Noveria",
+   ""
+  ],
+  "ice20": [
+   "Noveria: Port Hanshan",
+   ""
+  ],
+  "ice25": [
+   "Noveria: Aleutsk Valley",
+   ""
+  ],
+  "ice50": [
+   "Noveria: Peak 15",
+   ""
+  ],
+  "ice60": [
+   "Noveria: Rift Station",
+   ""
+  ],
+  "jug00": [
+   "Virmire",
+   ""
+  ],
+  "jug20": [
+   "Virmire: Landing Zone",
+   ""
+  ],
+  "jug40": [
+   "Virmire: Base Approach",
+   ""
+  ],
+  "jug70": [
+   "Virmire",
+   ""
+  ],
+  "jug80": [
+   "Virmire",
+   ""
+  ],
+  "lav00": [
+   "Therum",
+   ""
+  ],
+  "lav60": [
+   "Therum",
+   ""
+  ],
+  "lav70": [
+   "Therum: Ruins",
+   ""
+  ],
+  "los00": [
+   "Ilos",
+   ""
+  ],
+  "los10": [
+   "Ilos: Upper Ruins",
+   ""
+  ],
+  "los30": [
+   "Ilos: Security Station",
+   ""
+  ],
+  "los40": [
+   "Ilos",
+   ""
+  ],
+  "los50": [
+   "Ilos",
+   ""
+  ],
+  "nor00": [
+   "Normandy",
+   ""
+  ],
+  "pro00": [
+   "Eden Prime",
+   ""
+  ],
+  "sta00": [
+   "Citadel",
+   ""
+  ],
+  "sta20": [
+   "Citadel: Presidium",
+   ""
+  ],
+  "sta30": [
+   "Citadel: Security",
+   ""
+  ],
+  "sta60": [
+   "Citadel: Upper Wards",
+   ""
+  ],
+  "sta70": [
+   "Citadel: Tower",
+   ""
+  ],
+  "unc10": [
+   "Klensal",
+   ""
+  ],
+  "unc11": [
+   "Xawin",
+   ""
+  ],
+  "unc13": [
+   "Mavigon",
+   ""
+  ],
+  "unc17": [
+   "Antibaar",
+   ""
+  ],
+  "unc20": [
+   "Trebin",
+   ""
+  ],
+  "unc21": [
+   "Rayingri",
+   ""
+  ],
+  "unc24": [
+   "Altahe",
+   ""
+  ],
+  "unc25": [
+   "Edolus",
+   ""
+  ],
+  "unc30": [
+   "Chohe",
+   ""
+  ],
+  "unc31": [
+   "Amaranthine",
+   ""
+  ],
+  "unc42": [
+   "Nonuel",
+   ""
+  ],
+  "unc51": [
+   "Luna",
+   ""
+  ],
+  "unc52": [
+   "Asteroid X57",
+   "Bring Down the Sky"
+  ],
+  "unc53": [
+   "Agebinium",
+   ""
+  ],
+  "unc54": [
+   "Presrop",
+   ""
+  ],
+  "unc55": [
+   "Solcrum",
+   ""
+  ],
+  "unc61": [
+   "Tuntau",
+   ""
+  ],
+  "unc62": [
+   "Nepheron",
+   ""
+  ],
+  "unc71": [
+   "Metgos",
+   ""
+  ],
+  "unc73": [
+   "Nepmos",
+   ""
+  ],
+  "unc80": [
+   "Nodacrux",
+   ""
+  ],
+  "unc81": [
+   "Chasca",
+   ""
+  ],
+  "unc82": [
+   "Ontarom",
+   ""
+  ],
+  "unc83": [
+   "Casbin",
+   ""
+  ],
+  "unc84": [
+   "Eletania",
+   ""
+  ],
+  "unc90": [
+   "Sharjila",
+   ""
+  ],
+  "unc92": [
+   "Binthu",
+   ""
+  ],
+  "unc93": [
+   "Maji",
+   ""
+  ],
+  "war00": [
+   "Feros",
+   ""
+  ],
+  "war20": [
+   "Feros: Zhu's Hope",
+   ""
+  ],
+  "war30": [
+   "Feros: Thorian Lair",
+   ""
+  ],
+  "war40": [
+   "Feros: Prothean Skyway",
+   ""
+  ],
+  "war50": [
+   "Feros: ExoGeni",
+   ""
+  ]
+ },
+ "LE2": {
+  "arvlvl1": [
+   "Aratoht",
+   "Arrival"
+  ],
+  "arvlvl2": [
+   "Project Base",
+   "Arrival"
+  ],
+  "arvlvl3": [
+   "Project Base",
+   "Arrival"
+  ],
+  "arvlvl4": [
+   "Project Base",
+   "Arrival"
+  ],
+  "arvlvl5": [
+   "Project Base",
+   "Arrival"
+  ],
+  "bchlml": [
+   "Aeia - Hugo Gernsback Crash Site",
+   "Jacob: The Gift of Greatness"
+  ],
+  "blbgtl": [
+   "Heretic Station",
+   "Legion: A House Divided"
+  ],
+  "citasl": [
+   "Citadel - 800 Blocks",
+   "Thane: Sins of the Father"
+  ],
+  "citgrl": [
+   "Citadel - Factory District",
+   "Garrus: Eye for an Eye"
+  ],
+  "cithub": [
+   "Citadel - Zakera Ward",
+   ""
+  ],
+  "endgm1": [
+   "Tartarus Debris Field",
+   "Stop the Collectors"
+  ],
+  "endgm2": [
+   "Collector Station",
+   "Suicide Mission"
+  ],
+  "endgm3": [
+   "Normandy - Epilogue",
+   "Suicide Mission"
+  ],
+  "exp1lvl1": [
+   "Illium - Market District",
+   "Lair of the Shadow Broker"
+  ],
+  "exp1lvl2": [
+   "Illium - Hotel Azure",
+   "Lair of the Shadow Broker"
+  ],
+  "exp1lvl3": [
+   "Hagalaz - Broker Ship Exterior",
+   "Lair of the Shadow Broker"
+  ],
+  "exp1lvl4": [
+   "Hagalaz - Shadow Broker Base",
+   "Lair of the Shadow Broker"
+  ],
+  "exp1lvl5": [
+   "Hagalaz - Shadow Broker Base",
+   "Lair of the Shadow Broker"
+  ],
+  "horcr1": [
+   "Horizon",
+   ""
+  ],
+  "jnkkga": [
+   "Korlus - Blue Suns Facility",
+   "Dossier: The Warlord"
+  ],
+  "juncvl": [
+   "Pragia - Teltin Facility",
+   "Jack: Subject Zero"
+  ],
+  "krohub": [
+   "Tuchanka - Urdnot Camp",
+   ""
+  ],
+  "krokgl": [
+   "Tuchanka - Urdnot Ruins",
+   "Grunt: Rite of Passage"
+  ],
+  "kroprl": [
+   "Tuchanka - Weyrloc Facility",
+   "Mordin: Old Blood"
+  ],
+  "n7bldinv1": [
+   "Tarith - Blood Pack Comm Relay",
+   ""
+  ],
+  "n7bldinv2": [
+   "Zada Ban - Blood Pack Base",
+   ""
+  ],
+  "n7crsh": [
+   "Zanethu - MSV Estevanico Crash Site",
+   ""
+  ],
+  "n7driveby": [
+   "Ekuna",
+   ""
+  ],
+  "n7geth1": [
+   "Lattesh",
+   ""
+  ],
+  "n7geth2": [
+   "Canalus",
+   ""
+  ],
+  "n7mine": [
+   "Helyme - Eldfell-Ashland Facility",
+   ""
+  ],
+  "n7mmnt1": [
+   "Daratar - Eclipse Cache",
+   ""
+  ],
+  "n7mmnt10": [
+   "Aequitas - Mining Facility",
+   ""
+  ],
+  "n7mmnt2": [
+   "Gei Hinnom - Quarian Crash Site",
+   ""
+  ],
+  "n7mmnt3": [
+   "Taitus",
+   ""
+  ],
+  "n7mmnt4": [
+   "MSV Broken Arrow",
+   ""
+  ],
+  "n7mmnt5": [
+   "Lorek - Eclipse Base",
+   ""
+  ],
+  "n7mmnt6": [
+   "Sinmara - Magnetic Shield Generator",
+   ""
+  ],
+  "n7mmnt7": [
+   "Franklin's Moon - Javelin Mk.II Silo",
+   ""
+  ],
+  "n7mmnt8": [
+   "Zeona",
+   ""
+  ],
+  "n7norcrash": [
+   "Alchera",
+   ""
+  ],
+  "n7ruins": [
+   "Kopis - Dig Site",
+   ""
+  ],
+  "n7shipwreck": [
+   "Karumto - Ter Alan Crash Site",
+   ""
+  ],
+  "n7spdr1": [
+   "Joab - Dig Site",
+   ""
+  ],
+  "n7spdr2": [
+   "MSV Strontium Mule",
+   ""
+  ],
+  "n7spdr3": [
+   "Sanctum - Blue Suns Base",
+   ""
+  ],
+  "n7viq1": [
+   "Neith - MSV Corsica Crash Site",
+   ""
+  ],
+  "n7viq2": [
+   "Jarrahe Station",
+   ""
+  ],
+  "n7viq3": [
+   "Capek - Hahne-Kedar Facility",
+   ""
+  ],
+  "nor": [
+   "Normandy SR-2",
+   ""
+  ],
+  "omggra": [
+   "Omega - Archangel's Base",
+   "Dossier: Archangel"
+  ],
+  "omghub": [
+   "Omega - Merchant District",
+   ""
+  ],
+  "omgpra": [
+   "Omega - Slums District",
+   "Dossier: The Professor"
+  ],
+  "procer": [
+   "Lazarus Research Station",
+   ""
+  ],
+  "profre": [
+   "Freedom's Progress",
+   ""
+  ],
+  "pronor": [
+   "Normandy SR-1",
+   ""
+  ],
+  "prscva": [
+   "Prison Ship Purgatory",
+   "Dossier: The Convict"
+  ],
+  "ptymtl": [
+   "Bekenstein",
+   "Kasumi: Stealing Memory"
+  ],
+  "quatll": [
+   "Migrant Fleet",
+   "Tali: Treason"
+  ],
+  "rprgta": [
+   "Derelict Reaper",
+   "Reaper IFF"
+  ],
+  "shpcr2": [
+   "Disabled Collector Vessel",
+   ""
+  ],
+  "suntla": [
+   "Haestrom - Quarian Landing Zone",
+   "Dossier: Tali"
+  ],
+  "twrasa": [
+   "Illium - Dantius Towers",
+   "Dossier: The Assassin"
+  ],
+  "twrhub": [
+   "Illium - Nos Astra",
+   ""
+  ],
+  "twrmwa": [
+   "Illium - Commercial Spaceport",
+   "Dossier: The Justicar"
+  ],
+  "twrvxl": [
+   "Illium - Transport Station",
+   "Miranda: The Prodigal"
+  ],
+  "unc1base1": [
+   "Aite - Hermes Station",
+   "Project Overlord"
+  ],
+  "unc1base2": [
+   "Aite - Vulcan Station",
+   "Project Overlord"
+  ],
+  "unc1base3": [
+   "Aite - Prometheus Station",
+   "Project Overlord"
+  ],
+  "unc1base4": [
+   "Aite - Atlas Station",
+   "Project Overlord"
+  ],
+  "unc1explore": [
+   "Aite",
+   "Project Overlord"
+  ],
+  "zyavtl": [
+   "Zorya",
+   "Zaeed: The Price of Revenge"
+  ]
+ },
+ "LE3": {
+  "cat001": [
+   "Eden Prime",
+   "Priority: Eden Prime"
+  ],
+  "cat002": [
+   "Thessia: Temple Approach",
+   "Priority: Thessia"
+  ],
+  "cat003": [
+   "Citadel",
+   "Priority: The Citadel"
+  ],
+  "cat004": [
+   "Cronos Station",
+   "Priority: Cerberus Headquarters"
+  ],
+  "cerjcb": [
+   "Gellix: Science Lab",
+   "Arrae: Ex-Cerberus Scientists"
+  ],
+  "cermir": [
+   "Horizon: Sanctuary",
+   "Priority: Horizon"
+  ],
+  "cit001": [
+   "Lower Wards",
+   ""
+  ],
+  "cit002": [
+   "Silver Coast Casino: Infiltration",
+   ""
+  ],
+  "cit003": [
+   "Citadel Archives",
+   ""
+  ],
+  "cit004": [
+   "Normandy Dry Dock",
+   ""
+  ],
+  "citapt": [
+   "Citadel: Party",
+   ""
+  ],
+  "citcas": [
+   "Silver Coast Casino",
+   ""
+  ],
+  "cithot": [
+   "Silversun Strip",
+   ""
+  ],
+  "cithub": [
+   "Citadel",
+   ""
+  ],
+  "citsam": [
+   "Lesuss: Monastery",
+   "Kallini: Ardat-Yakshi Monastery"
+  ],
+  "citsim": [
+   "Armax Arsenal Arena",
+   ""
+  ],
+  "end001": [
+   "Earth: London",
+   "Priority: Earth"
+  ],
+  "end002": [
+   "Citadel: The Return",
+   "Priority: Earth"
+  ],
+  "end003": [
+   "Citadel: The End",
+   "Priority: Earth"
+  ],
+  "gth001": [
+   "Geth Dreadnought",
+   "Priority: Geth Dreadnought"
+  ],
+  "gth002": [
+   "Rannoch: Geth Base",
+   "Priority: Rannoch"
+  ],
+  "gthleg": [
+   "Geth Consensus",
+   "Rannoch: Geth Fighter Squadrons"
+  ],
+  "gthn7a": [
+   "Rannoch: Crash Site",
+   "Rannoch: Admiral Koris"
+  ],
+  "kro001": [
+   "Sur'Kesh: STG Base",
+   "Priority: Sur'Kesh"
+  ],
+  "kro002": [
+   "Tuchanka: The Shroud",
+   "Priority: Tuchanka"
+  ],
+  "krogar": [
+   "Menae: Command Outpost",
+   "Priority: Palaven"
+  ],
+  "krogru": [
+   "Utukku: Scout Camp",
+   "Attican Traverse: The Rachni"
+  ],
+  "kron7a": [
+   "Tuchanka: Downed Vessel",
+   "Tuchanka: Turian Platoon"
+  ],
+  "kron7b": [
+   "Tuchanka: City Ruins",
+   "Tuchanka: Bomb"
+  ],
+  "lev001": [
+   "Citadel: Dr. Bryson's Lab",
+   ""
+  ],
+  "lev002": [
+   "Mahavid: T-GES Mineral Works",
+   ""
+  ],
+  "lev003": [
+   "Namakli: Dig Site",
+   ""
+  ],
+  "lev004": [
+   "2181 Despoina: Shipwreck",
+   ""
+  ],
+  "mpcer": [
+   "Firebase Glacier",
+   ""
+  ],
+  "mpdish": [
+   "Firebase Dagger",
+   ""
+  ],
+  "mpnov": [
+   "Firebase White",
+   ""
+  ],
+  "mprctr": [
+   "Firebase Reactor",
+   ""
+  ],
+  "mpslum": [
+   "Firebase Ghost",
+   ""
+  ],
+  "mptowr": [
+   "Firebase Giant",
+   ""
+  ],
+  "nor": [
+   "Normandy SR-2",
+   ""
+  ],
+  "omg000": [
+   "Omega",
+   ""
+  ],
+  "omg001": [
+   "The Invasion of Omega",
+   ""
+  ],
+  "omg003": [
+   "The Mines",
+   ""
+  ],
+  "omg004": [
+   "The Assault on Afterlife",
+   ""
+  ],
+  "omg02a": [
+   "Talon Territory",
+   ""
+  ],
+  "omghub": [
+   "Aria's Bunker",
+   ""
+  ],
+  "omgjck": [
+   "Grissom Academy",
+   "Grissom Academy: Emergency Evacuation"
+  ],
+  "proear": [
+   "Earth: Vancouver",
+   ""
+  ],
+  "promar": [
+   "Mars: Prothean Archives",
+   "Priority: Mars"
+  ],
+  "spcer": [
+   "Cerberus Lab",
+   "N7: Cerberus Lab"
+  ],
+  "spdish": [
+   "Communications Hub",
+   "N7: Communication Hub"
+  ],
+  "spnov": [
+   "Cerberus Fighter Base",
+   "N7: Cerberus Fighter Base"
+  ],
+  "sprctr": [
+   "Fuel Reactors",
+   "N7: Fuel Reactors"
+  ],
+  "spslum": [
+   "Cerberus Abductions",
+   "N7: Cerberus Abductions"
+  ],
+  "sptowr": [
+   "Cerberus Attack",
+   "N7: Cerberus Attack"
+  ]
+ }
+}

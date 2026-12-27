@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import bpy
-from bpy.props import PointerProperty, StringProperty
+from bpy.props import PointerProperty
 
 from .ui.assets import ASSET_CLASSES, clear_index_jobs, on_file_loaded, subscribe_selection, unsubscribe_selection
 from .ui.operators import (
@@ -25,21 +25,7 @@ from .ui.operators import (
 )
 from .ui.panels import PANEL_CLASSES, ME3SceneProperties
 from .ui.preview import PREVIEW_CLASSES
-
-
-class ME3AddonPreferences(bpy.types.AddonPreferences):
-    bl_idname = __package__
-
-    me3_root: StringProperty(
-        name="Game Installation Path",
-        description="Mass Effect 3 folder (the one containing BIOGame), or a Mass Effect Legendary Edition folder. "
-        "Used when the scene's Game Directory is empty",
-        subtype="DIR_PATH",
-        default="",
-    )
-
-    def draw(self, context):
-        self.layout.prop(self, "me3_root")
+from .ui.settings import ME3AddonPreferences
 
 
 def _menu_func_import(self, context):

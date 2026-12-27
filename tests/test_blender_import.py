@@ -383,6 +383,7 @@ def run_blender_tests() -> None:
         filepath=os.path.join(COOKED, "BioH_Garrus_00.pcc"),
         import_static=False,
         import_materials=False,
+        whole_characters=False,
     )
     assert res_gar == {"FINISHED"}
     gar_col = bpy.data.collections["BioH_Garrus_00_Models"]
@@ -505,7 +506,8 @@ def run_blender_tests() -> None:
     bpy.ops.me3.select_anim_sequences(action="ALL")
     ticked = [it.name for it in items if it.selected]
     assert len(ticked) == 2 and all(n.endswith(".CB_CoverNeutral_Nav") for n in ticked), ticked
-    props.anim_push_to_nla = True
+    settings = _sub("ui.settings").get_settings(bpy.context)
+    settings.anim_push_to_nla = True
     bpy.context.view_layer.objects.active = gar_arm
     nla_before = len(gar_arm.animation_data.nla_tracks)
     before = set(bpy.data.actions.keys())

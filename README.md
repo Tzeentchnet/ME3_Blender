@@ -6,9 +6,9 @@
 
 | | |
 | --- | --- |
-| **Levels** | Whole maps with their streaming sub-levels (including the areas hub levels stream in turn): meshes, characters, lights (with their lighting channels), terrain, foliage, decals and cinematic stages, organised into collections. Optional baked light-maps give the in-game look without re-lighting |
-| **Assets** | The game's models browsed by category: characters (whole, or one part), weapons with their in-game names, vehicles, props, architecture, effects, AnimSets and prefabs (groups of actors the levels place together), each in groups, with import options of their own |
-| **Models** | Static meshes, and skeletal meshes with their armatures, weights and sockets. Heads, hair and headgear are bound to the body, and characters get their customised faces (morph heads). Optionally split into one object per bone, to select a model's parts on their own |
+| **Levels** | Whole maps, listed by their in-game names (*Omega*, *Horizon: Sanctuary*), with their streaming sub-levels (including the areas hub levels stream in turn): meshes, characters, lights (with their lighting channels), terrain, foliage, decals and cinematic stages, organised into collections. Optional baked light-maps give the in-game look without re-lighting |
+| **Assets** | The game's models, found by one search or browsed by category: whole characters as the game puts them together (body, head, hair, helmet, armour), the single parts they are made of, weapons with their in-game names, vehicles, props, architecture, effects, AnimSets and prefabs (groups of actors the levels place together) |
+| **Models** | Static meshes, and skeletal meshes with their armatures, weights and sockets. Heads, hair and headgear are bound to the body, armour plates, shields and the Atlas's canopy follow their bones, and characters get their customised faces (morph heads). Optionally split into one object per bone, to select a model's parts on their own |
 | **Materials** | Node materials with block-compressed textures packed into the `.blend`. Hand-built graphs for many master materials, and the Legendary Edition's authored material graphs translated into Blender nodes |
 | **Animations** | AnimSequences as Blender 5 layered Actions, picked one by one or imported in bulk. An imported character lists the animation sets made for its skeleton, its own package's first; click a sequence to watch it play before importing it. Placed characters can loop their in-game idle |
 | **Cutscenes** | Matinee cameras with focal length, depth of field and director's cuts, plus animated characters and props, gestures, light rigs, moved actors, emitters, and keyed materials and lights |
@@ -37,10 +37,12 @@ DLC is read in place, from the 2012 game's `Default.sfar` archives or the Legend
 
 ## Quick start
 
-1. Open **3D Viewport → Sidebar (N) → Mass Explorer** and set **Game Directory** to your game folder.
+1. Open **3D Viewport → Sidebar (N) → Mass Explorer** and set **Folder** to your game folder.
 2. Click **Scan Game Installation**. The first scan of a game also sorts its models into categories in the background (10 to 30 seconds; at once for an unmodded Legendary Edition, whose indexes come with the add-on). New scenes and later Blender sessions get the scan back without scanning again.
-3. Under **Browse**, keep **Levels**: pick a map, choose which sub-levels to tick, and click **Import <map> (Whole Map)**. Or pick **Characters**, **Weapons**, **Vehicles**, **Props** or another category, and import single assets.
-4. With the map picked, the **Cutscenes** and **Conversations** sub-panels list the cutscenes and conversations that play in it, step by step. The **Animations** sub-panel lists the animation sets made for the selected character, previews a sequence on its armature when you click it, and imports the ones you keep. **File → Import**, or the **Import From Files** sub-panel at the bottom, takes any `.pcc` file.
+3. Keep **Levels** in the drop-down: pick a map by its in-game name and click **Import**; *Sub-Levels* and *What to Import* below it are folded and can stay as they are. Or pick **Everything** and search the game's assets by name (*Atlas*, *Garrus*, *shuttle*), or browse **Characters**, **Weapons**, **Vehicles**, **Props** and the other categories.
+4. An imported character is listed in the **Animations** sub-panel with the animation sets made for it: click a sequence to watch it play, and import the ones you keep. The **Cutscenes** and **Conversations** sub-panels list what plays in the picked map, step by step. **File → Import** takes any `.pcc` file.
+
+How things are built (texture sizes, placement, viewport hiding, animation speed) is set once in **Preferences → Add-ons → Mass Explorer**; the gear in the sidebar's header opens it.
 
 The [usage guide](USAGE.md) walks through each import in detail.
 
@@ -50,7 +52,7 @@ The [usage guide](USAGE.md) walks through each import in detail.
 
 | Setting | Where | Notes |
 | --- | --- | --- |
-| Game Directory | Sidebar, per scene | Takes priority over the preference. Leave it empty to use the preference |
+| Folder | Sidebar, per scene | Takes priority over the preference. Leave it empty to use the preference |
 | Game Installation Path | Preferences → Add-ons → Mass Explorer | If neither path is set, the add-on searches the standard Steam, Origin and EA App folders |
 | Game | Sidebar | *Auto*, *Mass Effect 1*, *2* or *3*: which game of a Legendary Edition install to list. *Auto* picks Mass Effect 3 |
 
@@ -58,24 +60,27 @@ The root can be the Mass Effect 3 folder, its `BIOGame` folder, the `Mass Effect
 
 ### Level import options
 
+The options marked *(preference)* are in the add-on preferences and apply to every import; the others are in the sidebar, per scene.
+
 | Option | Default | Effect |
 | --- | --- | --- |
 | Streaming Sub-Levels | On | Import the ticked streaming sub-levels |
 | Design Levels | On | Include design sub-levels (`BioD_*`, and Mass Effect 1's `_DSG`/`_PLC`/`_CIN`) |
 | Static / Skeletal Meshes, Lights | On | Toggle each actor type |
-| Mesh Names | On | Name objects after their mesh instead of their actor |
-| Terrain (Full Detail) | On (off) | Terrain as one mesh with blended layers. Large terrains use every second vertex unless **Full Detail** is on |
+| Name Objects After Their Mesh *(preference)* | On | Name objects after their mesh instead of their actor |
+| Terrain | On | Terrain as one mesh with blended layers |
+| Full-Detail Terrain *(preference)* | Off | Keep every vertex of large terrains, which otherwise use every second one |
 | Foliage | On | Terrain and foliage-volume plants as Geometry Nodes instances |
 | Decals | On | Placed decals on the surfaces they cover |
-| Hide Lights | Off | Hide point and spot lights in the viewport (they still render) |
-| Ignore Characters | On | Leave out characters and their parts |
-| Ambient Poses | On | Pose placed characters and props in their in-game idle |
-| Hidden Actors | Off | Also import actors hidden at level start, in an excluded collection |
-| Cinematic Stages | Hide | *Hide*, *Skip* or *Import* conversation stages and their cameras |
-| Materials & Textures | On | Build node materials and pack textures |
+| Hide Lights in the Viewport *(preference)* | Off | Hide point and spot lights in the viewport (they still render) |
+| Characters | Off | Also import the placed characters and their parts |
+| Characters Play Their Idles *(preference)* | On | Pose placed characters and props in their in-game idle |
+| Actors Hidden at Level Start *(preference)* | Off | Also import actors hidden at level start, in an excluded collection |
+| Cinematic Stages *(preference)* | Hide | *Hide*, *Skip* or *Import* conversation stages and their cameras |
+| Materials | On | Build node materials and pack textures |
 | Light-Maps | Off | Import the baked lighting |
-| Hide Volumetrics | On | Hide light shafts, glow shells and fog sheets in the viewport (they still render) |
-| Max Tex Size | 1024 | Largest mip imported: 512 to 4096 px |
+| Hide Volumetrics in the Viewport *(preference)* | On | Hide light shafts, glow shells and fog sheets in the viewport (they still render) |
+| Level Textures *(preference)* | 1024 | Largest mip imported: 512 to 4096 px |
 
 For each option's full behaviour, see [USAGE.md](USAGE.md#level-options). Assets browsed by category, cutscenes, conversations, models and animations have options of their own. They are listed in [USAGE.md](USAGE.md#asset-import-options) and [USAGE.md](USAGE.md#file--import-menu).
 

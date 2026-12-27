@@ -9,6 +9,7 @@ from typing import Callable, Collection, Dict, FrozenSet, List, Optional, Sequen
 import numpy as np
 
 from .asset_resolver import AssetResolver
+from .attachments import AttachedPiece, actor_pieces, is_damage_property
 from .binary_reader import BinaryReader
 from .decal import DecalProjection, StaticReceiver, decal_projection, parse_static_receivers
 from .package import ExportEntry, ME3Package
@@ -134,6 +135,9 @@ class SkeletalMeshInstance:
     actor_uid: int = 0
     component_local: Optional[Tuple[float, ...]] = None
     lighting_channels: FrozenSet[str] = frozenset(("Dynamic", "CompositeDynamic"))
+    # On an actor's body: the armour pieces placed on its sockets and bones (attachments.py).
+    # Pieces rigged on the body's skeleton are instances of their own, attached to the body.
+    pieces: List[AttachedPiece] = field(default_factory=list)
 
 
 def is_cinematic_stage(actor_name: str, actor_class: str) -> bool:
@@ -598,6 +602,36 @@ def _add_morph_hair(
             morph_head=head.morph_head,
         )
     )
+
+
+def _add_pieces(instances: List["SkeletalMeshInstance"], first: int, pieces: Sequence[AttachedPiece], body_uid: int) -> None:
+    """Give the actor's body (the instance of component `body_uid`, else its first that hangs on no
+    other) its armour pieces: those rigged on its skeleton as instances attached to it, the others
+    in its `pieces`."""
+    mine = instances[first:]
+    body = next((i for i in mine if i.component_uid == body_uid), None) or next(
+        (i for i in mine if not i.parent_component_uid), None
+    )
+    if body is None:
+        return
+    for piece in pieces:
+        if not piece.skinned:
+            body.pieces.append(piece)
+            continue
+        instances.append(
+            SkeletalMeshInstance(
+                name=f"{body.name}_{piece.name}",
+                mesh_pkg=piece.mesh_pkg,
+                mesh_export=piece.mesh_export,
+                local_to_world=body.local_to_world,
+                hidden=body.hidden,
+                parent_component_uid=body.component_uid,
+                actor_class=body.actor_class,
+                actor_uid=body.actor_uid,
+                component_local=body.component_local,
+                lighting_channels=body.lighting_channels,
+            )
+        )
 
 
 def _resolve_material_overrides(
@@ -1218,6 +1252,8 @@ def parse_level(
                 cand_comp_uids.append(child_exp.uindex)
 
         comp_exps = [e for e in (pkg.get_export(u) for u in cand_comp_uids) if e is not None]
+        # Components the game shows only on a damaged or shielded actor: hidden ones here
+        damage_uids = {it.value for it in aprops.items if isinstance(it.value, int) and is_damage_property(it.name)}
         resolved_comps: Dict[int, tuple] = {}
 
         def _comp_props(c_exp: ExportEntry):
@@ -1271,7 +1307,7 @@ def parse_level(
                 try:
                     _cprops, c_rem, merged = _comp_props(c_exp)
                     hidden_entry = merged.get("HiddenGame")
-                    hidden = actor_hidden or (bool(hidden_entry[1]) if hidden_entry else False)
+                    hidden = actor_hidden or (bool(hidden_entry[1]) if hidden_entry else False) or c_exp.uindex in damage_uids
                     if not include_hidden and hidden:
                         continue
                     sm_entry = merged.get("StaticMesh")
@@ -1320,7 +1356,7 @@ def parse_level(
                 try:
                     _cprops, _c_rem, merged = _comp_props(c_exp)
                     hidden_entry = merged.get("HiddenGame")
-                    hidden = actor_hidden or (bool(hidden_entry[1]) if hidden_entry else False)
+                    hidden = actor_hidden or (bool(hidden_entry[1]) if hidden_entry else False) or c_exp.uindex in damage_uids
                     if not include_hidden and hidden:
                         continue
                     m_res = _skeletal_mesh_of(merged)
@@ -1366,6 +1402,15 @@ def parse_level(
 
         if morph_hair is not None:
             _add_morph_hair(level_data.skeletal_instances, n_skel_before, morph_hair, f"{a_exp.object_name}_{a_exp.uindex}_MorphHair")
+        if len(level_data.skeletal_instances) > n_skel_before:
+            try:
+                pieces = actor_pieces(pkg, a_exp, aprops, resolver)
+            except Exception as ex:
+                note_issue(resolver, "armour pieces", f"{pkg.name}.{a_exp.object_name}", ex)
+                pieces = []
+            if pieces:
+                body_uid = next((u for u in (aprops.get("Mesh"), aprops.get("BodyMesh")) if isinstance(u, int) and u > 0), 0)
+                _add_pieces(level_data.skeletal_instances, n_skel_before, pieces, body_uid)
 
         lc_uid = aprops.get("LightComponent", 0)
         if isinstance(lc_uid, int) and lc_uid > 0:

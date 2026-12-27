@@ -467,8 +467,10 @@ def _import_single_level_data(
                 if s_inst.stage and target_arm is None and s_inst.actor_uid:
                     _add_stage_marks(arm_obj, s_inst, lvl.package_name, mesh_builder.resolver, dest_col, stats)
                 _apply_material_overrides(mesh_obj, s_inst.material_overrides, mat_builder)
+                pieces = mesh_builder.attach_pieces(arm_obj, s_inst.mesh_pkg, s_inst.mesh_export, s_inst.pieces, dest_col)
                 if links is not None:
-                    links.add_receiver(mesh_obj, s_inst.lighting_channels)
+                    for obj in (mesh_obj, *pieces):
+                        links.add_receiver(obj, s_inst.lighting_channels)
                 stats.skeletal_instances += 1
                 if staged:
                     stats.stages_hidden += s_inst.stage

@@ -26,6 +26,7 @@ from ..blender_import.conversation_builder import (
     import_conversation_line,
     import_conversation_path,
 )
+from ..blender_import.character_builder import build_character, character_parts
 from ..blender_import.gesture_builder import build_cutscene_gestures
 from ..blender_import.level_builder import (
     LevelImportOptions,
@@ -36,6 +37,7 @@ from ..blender_import.level_builder import (
 from ..blender_import.material_builder import MaterialBuilder
 from ..blender_import.mesh_builder import EmptyMeshError, MeshBuilder
 from ..me3_io.animation import anim_set_keys, list_anim_sets, load_anim_set
+from ..me3_io.characters import character_label, is_character_package, template_exports
 from ..me3_io.conversation import find_conversation, list_start_conversations, parse_conversation
 from ..me3_io.asset_resolver import AssetResolver
 from ..me3_io import oodle
@@ -49,8 +51,30 @@ from ..me3_io.game import (
     read_header_versions,
 )
 from ..me3_io.level import expand_streaming_levels, parse_streaming_levels
+from ..me3_io.level_names import level_name
 from ..me3_io.matinee import find_cutscene, list_cutscenes, parse_cutscene
 from ..me3_io.skeletal_mesh import resolve_skeletal_mesh_parents
+
+from .placing import Placer
+from .settings import (
+    AMBIENT_POSES_DESC,
+    BAKED_LIGHTING_DESC,
+    CINEMATIC_STAGES_DESC,
+    CINEMATIC_STAGES_ITEMS,
+    DECALS_DESC,
+    FOLIAGE_DESC,
+    HIDE_LIGHTS_DESC,
+    HIDE_VOLUMETRICS_DESC,
+    IGNORE_CHARACTERS_DESC,
+    INCLUDE_HIDDEN_DESC,
+    MESH_NAMES_DESC,
+    PUSH_TO_NLA_DESC,
+    SPLIT_PARTS_DESC,
+    TERRAIN_DESC,
+    TERRAIN_FULL_DESC,
+    TEX_SIZE_ITEMS,
+    get_settings,
+)
 
 
 _RESOLVER_CACHE: dict[tuple[str, str], AssetResolver] = {}
@@ -131,7 +155,7 @@ def get_me3_root(context: Optional[bpy.types.Context] = None) -> str:
 
 
 _NO_ROOT_MSG = (
-    "Game folder not set. Set 'Game Directory' in the Mass Explorer sidebar tab "
+    "Game folder not set. Set 'Folder' at the top of the Mass Explorer sidebar tab "
     "or 'Game Installation Path' in the add-on Preferences."
 )
 
@@ -197,72 +221,6 @@ def clear_resolver_cache() -> None:
     _SEQ_LISTS.clear()
 
 
-BAKED_LIGHTING_DESC = (
-    "Import the game's baked light-maps onto level meshes, for the in-game look without re-lighting. "
-    "Lights already baked into them stop lighting light-mapped meshes (light linking). Needs materials"
-)
-HIDE_VOLUMETRICS_DESC = (
-    "Hide light shafts, glow shells and fog sheets in the viewport (the outliner's eye; Alt+H "
-    "shows them again). They still render"
-)
-TERRAIN_DESC = "Build Terrain actors (the first game's uncharted worlds) as meshes, their layers blended by the game's weight maps"
-TERRAIN_FULL_DESC = (
-    "Keep every vertex of large terrains, and all of their foliage. Off, grids over about a million "
-    "vertices keep every second (or fourth) vertex: the first game's 2049 x 2049 grids become "
-    "1025 x 1025, and a terrain's foliage is thinned to a million instances"
-)
-DECALS_DESC = (
-    "Build DecalActors (signs, stains, scorch marks) from the surface pieces the game cooked for them, "
-    "clipped as the game's decal shader clips them and lifted a millimetre off the surface"
-)
-FOLIAGE_DESC = (
-    "Import foliage as Geometry Nodes instances: the meshes terrain layers scatter (grass, ferns, "
-    "rocks; placed by the game's rules, as the game makes them at run time) and the instances "
-    "FoliageFactory volumes store (the third game; exact). With Full Detail off, a terrain gets at "
-    "most a million instances"
-)
-HIDE_LIGHTS_DESC = (
-    "Hide point and spot lights in the viewport (the outliner's eye; Alt+H shows them again). "
-    "Hidden lights don't light Material Preview or Rendered shading, but still light final renders"
-)
-MESH_NAMES_DESC = (
-    "Name static mesh objects after their mesh (Water_RetinerWall02) instead of their actor "
-    "(StaticMeshActor_SMC_1399). The actor name is kept in the me3_actor custom property"
-)
-INCLUDE_HIDDEN_DESC = (
-    "Also import actors hidden at level start (mostly props Kismet shows during scenes). "
-    "They go into an excluded <level>_Hidden collection"
-)
-IGNORE_CHARACTERS_DESC = (
-    "Skip character actors (pawns and cinematic stunt actors with a character rig) together with "
-    "their heads, hair, headgear and held props. Skeletal props such as doors are still imported"
-)
-AMBIENT_POSES_DESC = (
-    "Loop the idle each placed character plays in the game instead of its reference pose: the pose "
-    "of its ambient performance (arms crossed, typing at a console, an omni-tool scan) or its default "
-    "pose in the third game, a lite pawn's anim tree idle in the second, the pose a looping Matinee "
-    "vignette gives it (crew at their stations, guards at the ready) in any. The idle must be cooked "
-    "into the map. Also closes shuttle doors and settles other skeletal props that have a default pose"
-)
-CINEMATIC_STAGES_DESC = (
-    "Cinematic BioStage rigs (the armatures conversations and cutscenes play on), anything attached to "
-    "them, and each stage's cameras and performer marks"
-)
-CINEMATIC_STAGES_ITEMS = (
-    ("IMPORT", "Import", "Import BioStage rigs, their cameras and marks with the rest of the level"),
-    ("HIDE", "Hide", "Put BioStage rigs, their cameras and marks in an excluded <level>_Stages collection: out "
-     "of the viewport and renders until you tick it in the outliner"),
-    ("SKIP", "Skip", "Leave BioStage rigs, their cameras and marks out of the import"),
-)
-
-TEX_SIZE_ITEMS = (
-    ("512", "512 px (Fast)", "Cap imported textures at 512 px"),
-    ("1024", "1024 px (Balanced)", "Cap imported textures at 1024 px"),
-    ("2048", "2048 px (High)", "Cap imported textures at 2048 px"),
-    ("4096", "4096 px (Max)", "Cap imported textures at 4096 px"),
-)
-
-
 class ME3_OT_scan_install(bpy.types.Operator):
     bl_idname = "me3.scan_install"
     bl_label = "Scan Game Installation"
@@ -303,6 +261,7 @@ class ME3_OT_scan_install(bpy.types.Operator):
         if job.state == "ready":
             fill_asset_items(props, job.index)
         props.active_level_index = 0
+        props.show_game = False  # the folder and Scan have done their part
         refresh_sublevel_list(context)
         remember_scan(norm, game)
         msg = f"{res.game.title}: {len(res.pcc_index)} packages, {n_maps} maps, {n_subs} sub-levels"
@@ -315,16 +274,27 @@ class ME3_OT_scan_install(bpy.types.Operator):
 
 
 def fill_level_items(props, res: AssetResolver) -> tuple:
-    """Put the install's levels in the scene's list: the whole maps, then the sub-levels (the
-    sub-level checklist is emptied). Returns (maps, sub-levels)."""
+    """Put the install's levels in the scene's list: the whole maps by their in-game names, those
+    without one after them, then the sub-levels by package (the sub-level checklist is emptied).
+    Returns (maps, sub-levels)."""
     biop, subs = res.list_level_packages()
     props.level_items.clear()
     props.sublevel_items.clear()
     props.sublevel_parent = ""
-    for name in biop + subs:
+    props.game_title = res.game.title
+
+    def by_title(stem: str) -> tuple:
+        title = level_name(res.game.key, stem).name
+        return not title, title.lower(), stem.lower()
+
+    for name in sorted(biop, key=by_title) + subs:
+        title = level_name(res.game.key, name)
         it = props.level_items.add()
         it.name = res.display_name(name)
         it.kind = res.game.level_kind(name)
+        it.title = title.name
+        it.mission = title.mission
+        it.search = f"{it.name}\n{title.text}".lower()
     return len(biop), len(subs)
 
 
@@ -445,7 +415,10 @@ def sublevel_listed_for(props, item) -> Optional[frozenset]:
 class ME3_OT_import_selected_level(bpy.types.Operator):
     bl_idname = "me3.import_selected_level"
     bl_label = "Import Selected Level"
-    bl_description = "Import the selected level and its streaming sub-levels, with the options above"
+    bl_description = (
+        "Import the selected level and its streaming sub-levels. What to import is picked below; the "
+        "add-on preferences say how"
+    )
     bl_options = {"REGISTER", "UNDO"}
 
     # A level to import instead of the selected one (the cinematic panels import their map)
@@ -467,6 +440,7 @@ class ME3_OT_import_selected_level(bpy.types.Operator):
             self.report({"ERROR"}, _NO_ROOT_MSG)
             return {"CANCELLED"}
         resolver = get_resolver(me3_root, get_game(context))
+        settings = get_settings(context)
         opts = LevelImportOptions(
             import_streaming_levels=props.import_streaming_levels,
             include_design_levels=props.include_design_levels,
@@ -474,20 +448,20 @@ class ME3_OT_import_selected_level(bpy.types.Operator):
             import_skeletal_meshes=props.import_skeletal_meshes,
             import_lights=props.import_lights,
             ignore_characters=props.ignore_characters,
-            ambient_poses=props.ambient_poses,
-            include_hidden=props.include_hidden,
-            cinematic_stages=props.cinematic_stages,
+            ambient_poses=settings.ambient_poses,
+            include_hidden=settings.include_hidden,
+            cinematic_stages=settings.cinematic_stages,
             import_materials=props.import_materials,
             import_textures=props.import_materials,
-            max_texture_size=int(props.max_texture_size),
+            max_texture_size=int(settings.max_texture_size),
             baked_lighting=props.baked_lighting,
-            hide_volumetrics=props.hide_volumetrics,
-            hide_lights=props.hide_lights,
+            hide_volumetrics=settings.hide_volumetrics,
+            hide_lights=settings.hide_lights,
             import_terrain=props.import_terrain,
-            terrain_full_detail=props.terrain_full_detail,
+            terrain_full_detail=settings.terrain_full_detail,
             import_foliage=props.import_foliage,
             import_decals=props.import_decals,
-            mesh_names=props.mesh_names,
+            mesh_names=settings.mesh_names,
             streaming_level_filter=sublevel_filter_for(props, item),
             streaming_level_listed=sublevel_listed_for(props, item),
         )
@@ -564,13 +538,6 @@ class IMPORT_SCENE_OT_me3_level(bpy.types.Operator, ImportHelper):
         return _run_guarded(self, f"Importing {name}", lambda: _import_level(self, self.filepath, resolver, opts))
 
 
-SPLIT_PARTS_DESC = (
-    "Split each skeletal mesh into one object per bone, from its vertex groups: each face goes to the bone "
-    "that weights it most. The parts can then be selected on their own in the Outliner and the viewport, and "
-    "still move with the armature. Static meshes have no vertex groups and stay whole"
-)
-
-
 class IMPORT_SCENE_OT_me3_models(bpy.types.Operator, ImportHelper):
     bl_idname = "import_scene.me3_models"
     bl_label = "Import Mass Effect Models (.pcc)"
@@ -580,6 +547,13 @@ class IMPORT_SCENE_OT_me3_models(bpy.types.Operator, ImportHelper):
     filename_ext = ".pcc"
     filter_glob: StringProperty(default="*.pcc", options={"HIDDEN"})
 
+    whole_characters: BoolProperty(
+        name="Whole Characters",
+        description="A character package (SFXPawn_Atlas): build each character as the game does, its body with "
+        "its head, armour plates and own materials, side by side. The package's other models (a damaged "
+        "canopy, a pilot, a pistol) go into an excluded _OtherMeshes collection",
+        default=True,
+    )
     import_static: BoolProperty(name="StaticMeshes", default=True)
     import_skeletal: BoolProperty(name="SkeletalMeshes", default=True)
     link_attachments: BoolProperty(
@@ -621,10 +595,15 @@ class IMPORT_SCENE_OT_me3_models(bpy.types.Operator, ImportHelper):
             context, resolver, pkg,
             static=self.import_static, skeletal=self.import_skeletal, link_attachments=self.link_attachments,
             sockets=self.import_sockets, hide_effect_meshes=self.hide_static_with_skeletal,
-            split_parts=self.split_parts, materials=self.import_materials, max_texture_size=int(self.max_texture_size), name_filter=self.name_filter,
+            split_parts=self.split_parts, materials=self.import_materials, max_texture_size=int(self.max_texture_size),
+            name_filter=self.name_filter, characters=self.whole_characters,
         )
         msg = f"Imported {result.static} StaticMeshes and {result.skeletal} SkeletalMeshes from {pkg.name}"
-        if result.static_hidden:
+        if result.characters:
+            msg = f"Imported {', '.join(result.characters)} from {pkg.name}"
+            if result.static or result.skeletal:
+                msg += f"; its {result.static + result.skeletal} other models are in the hidden _OtherMeshes collection"
+        elif result.static_hidden:
             msg += " (StaticMeshes are in the hidden _EffectMeshes collection)"
         _report_result(self, msg, result.issues)
         return {"FINISHED"}
@@ -633,8 +612,11 @@ class IMPORT_SCENE_OT_me3_models(bpy.types.Operator, ImportHelper):
 class ModelsResult:
     """What import_package_models built."""
 
-    def __init__(self, collection, static: int, skeletal: int, static_hidden: bool, issues: IssueLog) -> None:
+    def __init__(
+        self, collection, static: int, skeletal: int, static_hidden: bool, issues: IssueLog, characters=(),
+    ) -> None:
         self.collection = collection
+        self.characters = list(characters)  # the whole characters' names
         self.static = static
         self.skeletal = skeletal
         self.static_hidden = static_hidden
@@ -656,12 +638,15 @@ def import_package_models(
     max_texture_size: int = 2048,
     name_filter: str = "",
     parent_collection: Optional[bpy.types.Collection] = None,
+    characters: bool = False,
 ) -> ModelsResult:
     """Import a package's StaticMeshes and SkeletalMeshes into a new <package>_Models collection:
     heads, hair and headgear bound to their body's armature (link_attachments), sockets as
     empties, and with a character's StaticMeshes (mostly its powers' effect meshes) in an
     excluded _EffectMeshes collection (hide_effect_meshes). split_parts: each SkeletalMesh as one object
-    per bone (MeshBuilder.build_skeletal_mesh)."""
+    per bone (MeshBuilder.build_skeletal_mesh). `characters`: a character package's templates are built
+    whole (character_builder) and side by side, the meshes they don't use into an excluded
+    _OtherMeshes collection; a package without any is imported as above."""
     filt = name_filter.strip().lower()
     sm_exps = (
         [e for e in pkg.find_exports_by_class("StaticMesh") if not filt or filt in e.object_name.lower()]
@@ -692,17 +677,61 @@ def import_package_models(
             resolver.hint_scope(map_hint_packages(pkg, resolver), tables_only=True),
             resolver.large_cache(),
         ):
+            names: list = []
+            loose = col
+            if characters and not filt and is_character_package(pkg.name):
+                names, used = _import_package_characters(context, pkg, col, resolver, mesh_builder, sockets, split_parts)
+                if names:
+                    sm_exps = [e for e in sm_exps if e.uindex not in used]
+                    sk_exps = [e for e in sk_exps if e.uindex not in used]
+                    if sm_exps or sk_exps:
+                        loose = bpy.data.collections.new(f"{pkg.name}_OtherMeshes")
+                        col.children.link(loose)
+                        exclude_from_view_layer(loose, context)
             sm_cnt, static_hidden = _import_package_static(
-                context, pkg, col, sm_exps, bool(sk_exps) and hide_effect_meshes, mesh_builder, wm
+                context, pkg, loose, sm_exps, bool(sk_exps) and hide_effect_meshes and not names, mesh_builder, wm
             )
             sk_cnt = _import_package_skeletal(
-                pkg, col, sk_exps, resolver, mesh_builder, wm, len(sm_exps), link_attachments, sockets, split_parts
+                pkg, loose, sk_exps, resolver, mesh_builder, wm, len(sm_exps), link_attachments, sockets, split_parts
             )
     finally:
         wm.progress_end()
 
     issues.print_report(f"{pkg.name} models import")
-    return ModelsResult(col, sm_cnt, sk_cnt, static_hidden, issues)
+    return ModelsResult(col, sm_cnt, sk_cnt, static_hidden, issues, names)
+
+
+def _import_package_characters(context, pkg, col, resolver, mesh_builder, sockets: bool, split_parts: bool) -> tuple:
+    """Build the package's character templates side by side, one per outfit: Liara's combat and
+    conversation templates wear the same meshes. Returns (their names, the export indexes of the
+    meshes they use)."""
+    names: list = []
+    used: set = set()
+    outfits: set = set()
+    placer = Placer(context, at_cursor=False, row=True)
+    for template in template_exports(pkg):
+        label = character_label(pkg.get_full_object_path(template.uindex), resolver.game.key)
+        try:
+            found = character_parts(pkg, template, resolver)
+            outfit = tuple((i.mesh_pkg.name.lower(), i.mesh_export.uindex) for i in found.instances)
+            if not outfit or outfit in outfits:
+                continue
+            before = set(bpy.data.objects)
+            arm = build_character(
+                pkg, template, resolver, mesh_builder, col, label, sockets=sockets, split_parts=split_parts, found=found,
+            )
+        except EmptyMeshError:
+            continue  # drawn by its effects only
+        except Exception as ex:
+            note_issue(resolver, "character", f"{pkg.name}: {label}", ex)
+            continue
+        if arm is None:
+            continue
+        placer.place([o for o in bpy.data.objects if o not in before])
+        outfits.add(outfit)
+        used |= found.meshes_of(pkg)
+        names.append(label)
+    return names, used
 
 
 def _import_package_static(context, pkg, col, sm_exps, hide, mesh_builder, wm):
@@ -784,12 +813,6 @@ def _import_package_skeletal(
             except Exception as ex:
                 note_issue(resolver, "sockets", f"{pkg.name}.{exp.object_name}", ex)
     return count
-
-
-PUSH_TO_NLA_DESC = (
-    "Also put each imported Action on its own muted NLA track, so a batch can be browsed and blended "
-    "in the NLA editor"
-)
 
 
 def _target_armature(context) -> Optional[bpy.types.Object]:
@@ -1877,15 +1900,16 @@ class ME3_OT_import_anim_sequences(bpy.types.Operator):
         if pkg is None:
             self.report({"ERROR"}, f"Package not found: {props.anim_package_loaded}")
             return {"CANCELLED"}
+        settings = get_settings(context)
         imported, issues = _import_sequences(
             context,
             arm_obj,
             pkg,
             resolver,
             selection=selection,
-            apply_rate_scale=props.anim_apply_rate_scale,
-            fit_scene_range=props.anim_fit_scene_range,
-            push_to_nla=props.anim_push_to_nla,
+            apply_rate_scale=settings.anim_apply_rate_scale,
+            fit_scene_range=settings.anim_fit_scene_range,
+            push_to_nla=settings.anim_push_to_nla,
         )
         if imported:
             from .preview import stop_preview  # (preview imports this module)

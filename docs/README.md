@@ -68,7 +68,10 @@ flowchart LR
 | [me3_io/level.py](../me3_io/level.py) | World `StreamingLevels`, `Level` actor list, `StaticMeshCollectionActor`, `StaticLightCollectionActor`, actor/component transforms, lights, and optional character-actor filtering (`ignore_characters`). |
 | [me3_io/terrain.py](../me3_io/terrain.py), [me3_io/foliage.py](../me3_io/foliage.py), [me3_io/decal.py](../me3_io/decal.py) | `Terrain` heights, layers and light-map sections; terrain and foliage-volume plants; placed decals' geometry. |
 | [me3_io/ambient.py](../me3_io/ambient.py) | The idle each placed character or prop plays (ambient performances, animation nodes, looping vignettes). |
-| [me3_io/morph_face.py](../me3_io/morph_face.py), [me3_io/appearance.py](../me3_io/appearance.py) | Morph heads, from actors and from saves; the first game's characters built from their appearance. |
+| [me3_io/morph_face.py](../me3_io/morph_face.py), [me3_io/appearance.py](../me3_io/appearance.py) | Morph heads, from actors and from saves; the first two games' characters built from their appearance. |
+| [me3_io/characters.py](../me3_io/characters.py), [me3_io/attachments.py](../me3_io/attachments.py) | Whole characters: the templates the games spawn them from, and what to call them; the armour pieces the third game attaches to a body when its actor spawns (the Atlas's canopy, the Guardian's shield). |
+| [me3_io/asset_index.py](../me3_io/asset_index.py) | The asset index: a game's models sorted into categories, the search through them, outfits, and the animation sets that fit a skeleton. |
+| [me3_io/level_names.py](../me3_io/level_names.py) | The levels' in-game names, from `level_names.json`. |
 | [me3_io/matinee.py](../me3_io/matinee.py) | Matinee cutscenes: `SeqAct_Interp` / `InterpData` groups and tracks (AnimControl, Move, float/vector properties, director cuts), UE3 curve evaluation, actor bindings (following `SeqAct_SetObject`, Kismet sequences' inputs, outputs and named variables), actor groups, camera rigs (boom or Move-track cameras, resolved with `resolve_move_camera`), lighting tracks, and the groups that only place, show or switch an actor (Toggle / Visibility keys, actors found by tag across the map's packages). |
 | [me3_io/conversation.py](../me3_io/conversation.py), [me3_io/stage.py](../me3_io/stage.py), [me3_io/gestures.py](../me3_io/gestures.py) | Conversations and their lines; the stages' cameras and marks; keyed gestures as timed clips. |
 | [me3_io/light_rig.py](../me3_io/light_rig.py) | Cinematic light rigs: `SFXLightRig` spherical-harmonic light environments, their split into key and fill lights and an ambient rest, and `BioEvtSysTrackLighting` keys (rig, orientation, key / fill scales, rim light). |
@@ -78,6 +81,7 @@ flowchart LR
 | [blender_import/material_builder.py](../blender_import/material_builder.py) | `MaterialBuilder` for DDS-packed `bpy.types.Image`s, hand-built master graphs and the generic Principled BSDF. |
 | [blender_import/material_graph_builder.py](../blender_import/material_graph_builder.py) | `GraphTranslator`: an authored material graph as Blender nodes. |
 | [blender_import/reuse.py](../blender_import/reuse.py) | `DatablockIndex`: finds images, materials and meshes earlier imports built (`me3_key`). |
+| [blender_import/character_builder.py](../blender_import/character_builder.py) | `build_character`: a whole character from its template, on one armature. |
 | [blender_import/anim_builder.py](../blender_import/anim_builder.py) | `build_action_on_armature` creating Blender 5.2 Layered Actions from `AnimSequenceData`, and `push_action_to_nla`. |
 | [blender_import/level_builder.py](../blender_import/level_builder.py) | `import_level_package` assembling persistent and streaming sub-levels into Blender Collections, light linking, and `build_prefab`. |
 | [blender_import/lightmap_builder.py](../blender_import/lightmap_builder.py), [blender_import/vertex_data.py](../blender_import/vertex_data.py) | Light-mapped material variants; per-instance vertex colours on shared meshes. |
@@ -87,11 +91,12 @@ flowchart LR
 | [blender_import/conversation_builder.py](../blender_import/conversation_builder.py), [blender_import/stage_builder.py](../blender_import/stage_builder.py), [blender_import/gesture_builder.py](../blender_import/gesture_builder.py) | Conversation lines and play-throughs; stage cameras and marks; gestures on NLA tracks. |
 | [ui/](../ui/__init__.py) | Blender UI operators and the View3D sidebar panels. |
 | [ui/operators.py](../ui/operators.py) | Install scanner, File > Import operators and the lists' operators (`me3.scan_install`, `me3.import_selected_level`, `import_scene.me3_*`). |
-| [ui/assets.py](../ui/assets.py) | The asset browser: index jobs, scans carried over, asset imports, and the animation sets that fit an armature. |
+| [ui/assets.py](../ui/assets.py), [ui/placing.py](../ui/placing.py) | The asset browser: index jobs, scans carried over, the search, asset imports, and the animation sets that fit an armature; where imported assets go. |
+| [ui/settings.py](../ui/settings.py) | `ME3AddonPreferences`: how things are built, set once for every file; `get_settings`. |
 | [ui/preview.py](../ui/preview.py) | Playing a sequence as a preview, and the Actions list. |
-| [ui/panels.py](../ui/panels.py) | `ME3SceneProperties`, the lists, `VIEW3D_PT_me3_importer` (`Mass Explorer` N-Panel tab) and its child panels for animations, cutscenes, conversations and *Import From Files*. |
+| [ui/panels.py](../ui/panels.py) | `ME3SceneProperties`, the lists, `VIEW3D_PT_me3_importer` (`Mass Explorer` N-Panel tab) and its child panels for animations, cutscenes and conversations. |
 | [material_graphs/](../material_graphs/), [asset_indexes/](../asset_indexes/) | Data shipped with the extension: the authored material graphs and the Legendary Edition's asset indexes. |
-| [tools/](../tools/) | Scripts that build those two folders (not part of the extension zip). |
+| [tools/](../tools/) | Scripts that build those two folders and `me3_io/level_names.json` (not part of the extension zip). |
 | [tests/unit/](../tests/unit/) | Unit tests that need neither Blender nor the game. |
 | [tests/test_me3_parsers.py](../tests/test_me3_parsers.py) | Standalone parser and regression verification script against a local ME3 install. |
 | [tests/test_blender_import.py](../tests/test_blender_import.py) | Headless Blender 5.2 end-to-end integration tests. |

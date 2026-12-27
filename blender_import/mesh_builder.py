@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 from contextlib import contextmanager
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 import bpy
 import mathutils
 import numpy as np
 
 from ..me3_io.asset_resolver import AssetResolver
+from ..me3_io.attachments import AttachedPiece
 from ..me3_io.diagnostics import note_issue
 from ..me3_io.package import ExportEntry, ME3Package
 from ..me3_io.level import compose_ue3_matrix
@@ -39,6 +40,8 @@ from .vertex_data import ensure_default_vertex_colors
 # On each object of a skeletal mesh split into parts: the bone the part follows, and the mesh.
 PART_BONE_PROP = "me3_part_bone"
 PART_OF_PROP = "me3_part_of"
+# On each armour piece placed on a bone: its name (me3_io.attachments)
+PIECE_PROP = "me3_piece"
 
 
 def _compute_bone_tail_and_roll(
@@ -83,6 +86,26 @@ def _ref_bone_world_mats(raw_bones: list) -> List[mathutils.Matrix]:
 
 
 SOCKET_PROP = "me3_socket"
+
+
+def _ref_bone_mats_by_name(arm_obj: bpy.types.Object) -> Dict[str, mathutils.Matrix]:
+    """Lower-case bone name -> its reference-pose frame in armature space, with the game's axes (a
+    Blender bone's own frame is turned to point along the limb)."""
+    raw = json.loads(arm_obj["me3_ref_bones_json"])
+    return {entry[0].lower(): m for entry, m in zip(raw, _ref_bone_world_mats(raw))}
+
+
+def _parent_to_bone(
+    obj: bpy.types.Object, arm_obj: bpy.types.Object, bone: bpy.types.Bone, armature_space: mathutils.Matrix
+) -> None:
+    """Parent `obj` to a bone, at `armature_space` while the bone is in its rest pose."""
+    obj.parent = arm_obj
+    obj.parent_type = "BONE"
+    obj.parent_bone = bone.name
+    # A bone child sits at the bone's tail, so cancel the rest pose (head frame plus the tail
+    # offset); the object then follows the bone's motion from its rest pose.
+    obj.matrix_parent_inverse = (bone.matrix_local @ mathutils.Matrix.Translation((0.0, bone.length, 0.0))).inverted()
+    obj.matrix_basis = armature_space
 
 
 @contextmanager
@@ -579,8 +602,7 @@ class MeshBuilder:
         sockets = parse_skeletal_mesh_sockets(pkg, exp)
         if not sockets or "me3_ref_bones_json" not in arm_obj:
             return 0
-        raw = json.loads(arm_obj["me3_ref_bones_json"])
-        ue_world = {entry[0].lower(): m for entry, m in zip(raw, _ref_bone_world_mats(raw))}
+        ue_world = _ref_bone_mats_by_name(arm_obj)
         bones = {b.name.lower(): b for b in arm_obj.data.bones}
         have = {c.get(SOCKET_PROP, "").lower() for c in arm_obj.children}
         base = arm_obj.name.removesuffix("_Armature")
@@ -594,19 +616,55 @@ class MeshBuilder:
             empty = bpy.data.objects.new(f"{base}_{sock.name}", None)
             empty.empty_display_type = "ARROWS"
             empty.empty_display_size = 0.05
-            empty.parent = arm_obj
-            empty.parent_type = "BONE"
-            empty.parent_bone = bone.name
-            # A bone child sits at the bone's tail, so cancel the rest pose (head frame plus
-            # the tail offset); the empty then follows the bone's motion from its rest pose.
-            empty.matrix_parent_inverse = (bone.matrix_local @ mathutils.Matrix.Translation((0.0, bone.length, 0.0))).inverted()
-            empty.matrix_basis = ue_world[low_bone] @ rel
+            _parent_to_bone(empty, arm_obj, bone, ue_world[low_bone] @ rel)
             empty[SOCKET_PROP] = sock.name
             empty["me3_bone"] = bone.name
             collection.objects.link(empty)
             have.add(sock.name.lower())
             added += 1
         return added
+
+    def attach_pieces(
+        self,
+        arm_obj: bpy.types.Object,
+        pkg: ME3Package,
+        exp: ExportEntry,
+        pieces: Sequence[AttachedPiece],
+        collection: bpy.types.Collection,
+    ) -> List[bpy.types.Object]:
+        """Put an actor's armour pieces (static meshes: me3_io.attachments) on the armature of its
+        body, built from mesh `exp`: each on the socket or bone it names, following that bone.
+        Returns the objects made; a piece whose socket or bone the body lacks is reported."""
+        if not pieces or "me3_ref_bones_json" not in arm_obj:
+            return []
+        sockets = {s.name.lower(): s for s in parse_skeletal_mesh_sockets(pkg, exp)}
+        ue_world = _ref_bone_mats_by_name(arm_obj)
+        bones = {b.name.lower(): b for b in arm_obj.data.bones}
+        base = arm_obj.name.removesuffix("_Armature")
+        made: List[bpy.types.Object] = []
+        for piece in pieces:
+            sock = sockets.get(piece.socket.lower()) if piece.socket else None
+            if sock is not None:
+                bone_name, local = sock.bone_name, compose_ue3_matrix(sock.location, sock.rotation, 1.0, sock.scale)
+            else:
+                bone_name, local = piece.bone, compose_ue3_matrix(piece.location, piece.rotation, 1.0, piece.scale)
+            bone = bones.get(bone_name.lower())
+            what = f"{piece.name} on {base}"
+            if bone is None or bone_name.lower() not in ue_world:
+                note_issue(self.resolver, "armour piece", what, LookupError(f"no socket or bone {piece.socket or piece.bone!r}"))
+                continue
+            try:
+                mesh = self.get_or_create_static_mesh(piece.mesh_pkg, piece.mesh_export)
+            except Exception as ex:
+                note_issue(self.resolver, "armour piece", what, ex)
+                continue
+            obj = bpy.data.objects.new(f"{base}_{piece.name}", mesh)
+            _parent_to_bone(obj, arm_obj, bone, ue_world[bone_name.lower()] @ ue3_matrix_to_blender(local))
+            obj[PIECE_PROP] = piece.name
+            obj["me3_bone"] = bone.name
+            collection.objects.link(obj)
+            made.append(obj)
+        return made
 
     @staticmethod
     def _instance_skeletal_mesh(

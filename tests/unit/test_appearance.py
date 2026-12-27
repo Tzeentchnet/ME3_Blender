@@ -56,7 +56,7 @@ class _Resolver:
         return self.pkg if name.lower() == "biog_asari_hench_c" else None
 
 
-def _squad_package():
+def _squad_package(armor_type="ARMOR_TYPE_CLOTHING", variant=1):
     """hench_asari: clothing model 1 (CTHb), material config 2, one material per config; a head
     appearance whose model is the morph's base head, with its own material config; a hair
     appearance with materials only (the mesh is the morph's)."""
@@ -104,7 +104,7 @@ def _squad_package():
     appr = export("Bio_Appr_Character", "PTY_Asari_Character_Appr", Props(b).object("Body", body)
                   .array("Head", 1, struct.pack("<i", head_appr)).end())
     body_set = export("Bio_Appr_Character_Body_Settings", "Body_Settings", Props(b)
-                      .enum("m_eArmorType", "EBioArmorType", "ARMOR_TYPE_CLOTHING").int("m_nModelVariant", 1)
+                      .enum("m_eArmorType", "EBioArmorType", armor_type).int("m_nModelVariant", variant)
                       .int("m_nMaterialConfig", 2).end())
     settings = export("Bio_Appr_Character_Settings", "Settings", Props(b).object("m_oBodySettings", body_set).end())
     face = export("BioMorphFace", "hench_asari_face", Props(b).object("m_oBaseHead", head).object("m_oHairMesh", hair).end())
@@ -150,3 +150,35 @@ def test_missing_body_is_reported():
     res.resolve_path = lambda path, cls: None  # no armour package installed
     app = pawn_appearance(res, pkg, pkg.get_export(ids["type"]))
     assert app.parts == [] and app.missing[0].endswith("HMF_ARM_CTHb_MDL")
+
+
+def test_body_mesh_from_the_index():
+    """A mesh no package in reach has is asked for from the asset index."""
+    pkg, ids = _squad_package()
+    res = _Resolver(pkg)
+    res.resolve_path = lambda path, cls: None
+    asked = []
+
+    def find_mesh(path):
+        asked.append(path)
+        return pkg, pkg.get_export(ids["CTHb"])
+
+    app = pawn_appearance(res, pkg, pkg.get_export(ids["type"]), find_mesh=find_mesh)
+    assert asked == ["biog_hmf_arm_cth_r.CTHb.HMF_ARM_CTHb_MDL"]
+    assert app.parts[0].mesh[1].uindex == ids["CTHb"]
+
+
+def test_body_the_game_lacks_is_replaced_by_another_of_the_appearance():
+    """Saren on Virmire is set to an armour type his appearance has no mesh for."""
+    pkg, ids = _squad_package(armor_type="ARMOR_TYPE_NONE")
+    app = pawn_appearance(_Resolver(pkg), pkg, pkg.get_export(ids["type"]))
+    assert app.armor == "CTHa" and app.material_config == 0
+    assert app.parts[0].mesh[1].uindex == ids["CTHa"]
+    assert app.missing == ["None.NKDb.HMF_ARM_NKDb_MDL (HMF_ARM_CTHa_MDL is worn instead)"]
+
+
+def test_model_variant_past_the_last_takes_the_first():
+    pkg, ids = _squad_package(variant=6)  # the type has models a and b
+    app = pawn_appearance(_Resolver(pkg), pkg, pkg.get_export(ids["type"]))
+    assert app.armor == "CTHa" and app.parts[0].mesh[1].uindex == ids["CTHa"]
+    assert app.missing == ["biog_hmf_arm_cth_r.CTHg.HMF_ARM_CTHg_MDL (HMF_ARM_CTHa_MDL is worn instead)"]

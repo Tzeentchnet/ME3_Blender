@@ -12,8 +12,13 @@ mesh's category comes from its path (see categorize):
     BioVFX_B_Warp.Meshes.GoodSphereStretch     an effect: BioVFX_*, VFX_*, BIOG_V_*
 
 The games cook a copy of a shared asset into every package that uses it, so each asset is listed
-once, with the smallest package that holds it to load it from. Character packages (a squad mate's
-BioH_*, an enemy's SFXPawn_*) are listed whole as well: they put a body, head and hair together.
+once, with the smallest package that holds it to load it from.
+
+Whole characters are the templates the games spawn them from (me3_io.characters: the Atlas, a Geth
+Trooper, a squad mate's outfit), by faction or place, under names for people; their meshes are the
+"Character Parts". A character package with no template in it (a few of a BioH_*, an SFXPawn_*) is
+listed whole instead. A part or armour piece only a few characters wear is labelled with their name:
+CRB_ATA_NKDa_MDL is the Atlas's.
 
 Reading a package's tables decodes only the blocks that hold them (ME3Package tables_only), so an
 install indexes in under two minutes, and the index is cached (AssetIndex.save / load_cached).
@@ -56,19 +61,28 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .ambient import RIG_FIT_MIN
 from .animation import list_anim_sets
+from .attachments import actor_pieces
+from .characters import (
+    character_group,
+    character_label,
+    is_character_package,
+    shared_label,
+    tell_apart,
+    template_exports,
+)
 from .package import ME3Package
 
 # Bump when the categories or groups change: a cache of another version is read again, and the
 # shipped indexes must be built again (tools/build_asset_indexes.py)
-INDEX_VERSION = 6
+INDEX_VERSION = 7
 
 # The indexes shipped with the add-on: <game key>.assets.xz
 SHIPPED_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "asset_indexes")
 
 # (id, label, description, Blender icon)
 CATEGORIES: Tuple[Tuple[str, str, str, str], ...] = (
-    ("CHARACTER", "Characters", "Squad mates, enemies and NPCs whole, and character parts: bodies, heads, hair, "
-     "headgear", "ARMATURE_DATA"),
+    ("CHARACTER", "Characters", "Squad mates, enemies and NPCs, whole: body, head, hair, helmet and armour as the "
+     "game puts them together", "OUTLINER_OB_ARMATURE"),
     ("WEAPON", "Weapons", "Guns, heavy weapons, melee weapons and shields", "MOD_PHYSICS"),
     ("VEHICLE", "Vehicles", "Ships, shuttles, fighters, trucks, the Mako and Hammerhead", "AUTO"),
     ("PROP", "Props", "Furniture, crates, terminals, doors, debris and other placeable objects", "MESH_CUBE"),
@@ -76,9 +90,12 @@ CATEGORIES: Tuple[Tuple[str, str, str, str], ...] = (
     ("EFFECT", "Effects", "Meshes of visual effects: power shells, holograms, light shafts, debris bursts", "SHADERFX"),
     ("ANIMATION", "Animations", "AnimSets: combat, ambient and gesture animations of characters and props", "ACTION"),
     ("OTHER", "Other", "Meshes no naming rule places: cinematic stages, cutscene objects, test assets", "QUESTION"),
-    # Last: the sidebar's Browse enum numbers its items in this order, and a saved scene keeps the number
+    # New ones go last: the sidebar's Browse enum numbers its items in this order, and a saved scene keeps
+    # the number
     ("PREFAB", "Prefabs", "Groups of actors the levels place together: furniture sets, terminals with their "
      "holograms, ladders, the weapon bench, whole level pieces", "OUTLINER_COLLECTION"),
+    ("PART", "Character Parts", "The single meshes characters are made of: bodies, heads, hair, headgear, armour "
+     "pieces", "ARMATURE_DATA"),
 )
 CATEGORY_IDS = tuple(c[0] for c in CATEGORIES)
 
@@ -88,6 +105,7 @@ KIND_SKELETAL = "SKELETAL"
 KIND_ANIMSET = "ANIMSET"
 KIND_PACKAGE = "PACKAGE"  # a whole character package
 KIND_PREFAB = "PREFAB"  # a Prefab's template actors, built together
+KIND_PAWN = "PAWN"  # a character's template (characters.template_exports), built whole
 _KIND_OF_CLASS = {"StaticMesh": KIND_STATIC, "SkeletalMesh": KIND_SKELETAL, "AnimSet": KIND_ANIMSET}
 _DATA_SUFFIX = "_bioanimsetdata"  # a loose set's BioAnimSetData: <set>_BioAnimSetData, or BioAnimSetData_<n>
 
@@ -175,13 +193,27 @@ class AssetEntry:
     group: str
     package: str  # the package to load it from, as its file is spelled
     copies: int = 1  # how many packages hold a copy
-    label: str = ""  # a friendlier name where its packages give one (a weapon's: Argus)
+    label: str = ""  # a friendlier name where there is one (a weapon's: Argus; a character's: Atlas)
     sequences: int = 0  # an animation set's sequences in its package
     rig: int = -1  # an animation set's bone names: AssetIndex.rigs[rig] (-1: not read)
 
     @property
     def display(self) -> str:
+        if self.kind == KIND_PAWN:  # its own name (sta60_harkin) says less than its label
+            return self.label or self.name
         return f"{self.name} ({self.label})" if self.label else self.name
+
+    @property
+    def search_text(self) -> str:
+        """What a search looks in: its names, path and group; a whole character's package too
+        (SFXPawn_Atlas), which says who is in it, where a mesh's only says where a copy is."""
+        parts = (self.display, self.name, self.path, self.group, self.package if self.kind == KIND_PAWN else "")
+        return "\n".join(p for p in parts if p).lower()
+
+
+def search_words(text: str) -> Tuple[str, ...]:
+    """The words of a search: all must be found, in any order ("cerberus atlas")."""
+    return tuple(text.lower().split())
 
 
 @dataclass(slots=True)
@@ -225,9 +257,12 @@ class AssetIndex:
     def _lookup(self) -> dict:
         if self._lookups is None:
             by_path: Dict[str, AssetEntry] = {}
+            by_name: Dict[str, AssetEntry] = {}
             for e in self.entries:
                 if e.kind in (KIND_SKELETAL, KIND_STATIC):
                     by_path.setdefault(e.path.lower(), e)
+                    if e.kind == KIND_SKELETAL:
+                        by_name.setdefault(e.name.lower(), e)
             outfit_of: Dict[str, list] = {}
             for o in self.outfits:
                 for p in [o[0], *o[1]]:
@@ -235,12 +270,48 @@ class AssetIndex:
                     # The most worn; then the one it is the body of; then the fuller one
                     if cur is None or (o[2], o[0].lower() == p.lower(), len(o[1])) > (cur[2], cur[0].lower() == p.lower(), len(cur[1])):
                         outfit_of[p.lower()] = o
-            self._lookups = {"path": by_path, "outfit": outfit_of}
+            self._lookups = {"path": by_path, "name": by_name, "outfit": outfit_of}
         return self._lookups
 
     def entry(self, path: str) -> Optional[AssetEntry]:
         """The mesh entry with this object path, or None."""
         return self._lookup()["path"].get(path.lower())
+
+    def find_mesh(self, path: str) -> Optional[Tuple[str, str]]:
+        """Where to load a mesh from, as (package, path): the entry listed for its path, else a
+        skeletal mesh of its name (an appearance may name no source package:
+        None.HVYa.COL_ARM_HVYa_MDL); None when nothing is listed."""
+        look = self._lookup()
+        e = look["path"].get(path.lower()) or look["name"].get(path.rsplit(".", 1)[-1].lower())
+        return (e.package, e.path) if e is not None else None
+
+    def search(self, text: str) -> List[AssetEntry]:
+        """Every asset of any category with all words of `text`: those called exactly that first, then
+        those with the words in their name, then in name and group, then the rest, each in the order
+        of the categories (whole characters first)."""
+        words = search_words(text)
+        if not words:
+            return []
+        look = self._lookup()
+        last = look.get("search")
+        if last is not None and last[0] == words:
+            return last[1]
+        texts = look.get("texts")
+        if texts is None:
+            texts = look["texts"] = [e.search_text for e in self.entries]
+        order = {c: i for i, c in enumerate(CATEGORY_IDS)}
+        exact = " ".join(words)
+
+        def rank(e: AssetEntry) -> tuple:
+            name = e.display.lower()
+            named = f"{name} {e.group.lower()}"
+            called = 0 if exact in (name, e.name.lower()) else 1 if all(w in name for w in words) \
+                else 2 if all(w in named for w in words) else 3
+            return called, order.get(e.category, 99), name, -e.copies, e.path.lower()
+
+        found = sorted((e for e, s in zip(self.entries, texts) if all(w in s for w in words)), key=rank)
+        look["search"] = (words, found)
+        return found
 
     def outfit_for(self, path: str) -> List[AssetEntry]:
         """The outfit a character part is worn in most (read_outfits): its body's entry first,
@@ -358,12 +429,12 @@ def categorize(cls: str, source: str, name: str, map_name: Callable[[str], str] 
     # Characters: BIOG_<race>_*, a <race>_<part>_ mesh name, crowds
     if t[0] == "biog" and len(t) > 1 and t[1] in RACES:
         if cls == "SkeletalMesh" or _character_group(nt) is not None:
-            return "CHARACTER", RACES[t[1]]
+            return "PART", RACES[t[1]]
     g = _character_group(nt)
     if g is not None and cls == "SkeletalMesh":
-        return "CHARACTER", g
+        return "PART", g
     if t[0] == "biochar":
-        return "CHARACTER", "Crowds"
+        return "PART", "Crowds"
     # Props
     if t[0] == "bioapl":
         fam = t[1] if len(t) > 1 else ""
@@ -525,6 +596,7 @@ class _Row:
     name: str
     source: str
     weight: int = 0  # a loose set's sequences in the package: the package holding most is listed
+    cls: str = ""  # a character template's class
 
 
 @dataclass(slots=True)
@@ -565,6 +637,7 @@ def scan_package(pkg: ME3Package, size: int) -> _PackageScan:
             rows.append(_Row(kind, f"{path}|{cls}".lower(), path, name, source))
     rows.extend(_loose_set_rows(pkg))
     rows.extend(_prefab_rows(pkg))
+    rows.extend(_template_rows(pkg))
     info = PackageInfo()
     for cls, attr in _LEVEL_CLASSES.items():
         n = len(pkg.find_exports_by_class(cls))
@@ -605,6 +678,27 @@ def _loose_set_rows(pkg: ME3Package) -> List[_Row]:
             weight = sum(1 for n in beside if not any(n.startswith(p) for p in named))
         name = base or (f"{e.object_name}_{e.object_number - 1}" if e.object_number > 0 else e.object_name)
         rows.append(_Row(KIND_ANIMSET, f"{path}|bioanimsetdata".lower(), path, name, source, weight))
+    return rows
+
+
+# A squad mate's outfit, at the end of its package's and template's names (BioH_END_Mystic_01)
+_OUTFIT_NUMBER = re.compile(r"_(\d\d)$")
+
+
+def _template_rows(pkg: ME3Package) -> List[_Row]:
+    """The package's character templates (characters.template_exports), from its tables. A copy in a
+    character's own package (SFXPawn_Atlas) is listed before a level's: it holds every mesh and
+    animation set the character uses, where a level may leave some to another level; and one beside
+    meshes before one that imports them (BioH_Nyreen_00_NC). A squad mate's outfit is listed in the
+    package of its number: BioH_END_Mystic_01 has hench_mystic too, but only hench_mystic_01's meshes."""
+    weight = 2 * is_character_package(pkg.name) + 4 * bool(pkg.find_exports_by_class("SkeletalMesh"))
+    outfit = _OUTFIT_NUMBER.search(pkg.name)
+    rows = []
+    for e in template_exports(pkg):
+        source, path = _source_and_path(pkg, e.uindex)
+        own = _OUTFIT_NUMBER.search(e.object_name)
+        same = outfit is not None and int(outfit.group(1)) == (int(own.group(1)) if own is not None else 0)
+        rows.append(_Row(KIND_PAWN, f"{path}|pawn".lower(), path, e.object_name, source, weight + same, e.class_name))
     return rows
 
 
@@ -835,14 +929,20 @@ def read_rigs(
                 e.rig = rig_ids[key]
     if dropped:
         index.entries = [e for e in index.entries if id(e) not in dropped]
+    _sort_entries(index)
+
+
+def _sort_entries(index: AssetIndex) -> None:
     order = {c: i for i, c in enumerate(CATEGORY_IDS)}
-    index.entries.sort(key=lambda e: (order.get(e.category, 99), e.group.lower(), e.kind != KIND_PACKAGE, e.name.lower()))
+    index.entries.sort(
+        key=lambda e: (order.get(e.category, 99), e.group.lower(), e.kind != KIND_PACKAGE, e.display.lower(), e.path.lower())
+    )
 
 
 def outfit_packages(index: AssetIndex, results: Iterable[Tuple[str, Optional[_PackageScan], str]]) -> List[str]:
     """The packages whose tables hold two character meshes or more: where an actor may wear them
     together (a squad mate's package, a level's NPCs)."""
-    parts = {e.path.lower() for e in index.entries if e.category == "CHARACTER" and e.kind == KIND_SKELETAL}
+    parts = {e.path.lower() for e in index.entries if e.category == "PART" and e.kind == KIND_SKELETAL}
     out = []
     for stem, scan, _err in results:
         if scan is None:
@@ -898,6 +998,57 @@ def package_outfits(pkg: ME3Package) -> List[Tuple[str, Tuple[str, ...]]]:
     return out
 
 
+def template_meshes(pkg: ME3Package, game: str) -> List[Tuple[str, str, str]]:
+    """(mesh path, the character's label, the armour piece's name or "") for the body mesh and armour
+    pieces of each actor archetype in the package. The first two games' pawn types name their
+    meshes by rule instead (appearance.py) and give none."""
+    from .properties import export_properties_inherited
+
+    out: List[Tuple[str, str, str]] = []
+    for exp in template_exports(pkg):
+        try:
+            props = export_properties_inherited(pkg, exp)
+            uid = next((u for u in (props.get("Mesh"), props.get("BodyMesh")) if isinstance(u, int) and u > 0), 0)
+            comp = pkg.get_export(uid) if uid else None
+            if comp is None:
+                continue
+            label = character_label(_source_and_path(pkg, exp.uindex)[1], game)
+            mesh = export_properties_inherited(pkg, comp).get("SkeletalMesh", 0)
+            if isinstance(mesh, int) and mesh > 0:
+                out.append((_source_and_path(pkg, mesh)[1], label, ""))
+            for piece in actor_pieces(pkg, exp, props):
+                out.append((_source_and_path(pkg, piece.mesh_export.uindex)[1], label, piece.name))
+        except Exception:  # a template that doesn't parse only leaves its meshes unlabelled
+            continue
+    return out
+
+
+def _label_parts(index: AssetIndex, found: Iterable[Tuple[str, str, str]]) -> None:
+    """Label the meshes only a few characters wear with their name, and list armour pieces with
+    the character parts."""
+    worn: Dict[str, Tuple[set, set]] = {}
+    for path, label, piece in found:
+        labels, pieces = worn.setdefault(path.lower(), (set(), set()))
+        labels.add(label)
+        if piece:
+            pieces.add(piece)
+    for e in index.entries:
+        if e.kind not in (KIND_STATIC, KIND_SKELETAL) or e.path.lower() not in worn:
+            continue
+        labels, pieces = worn[e.path.lower()]
+        if e.category not in ("PART", "OTHER"):
+            continue  # a weapon carried as a piece (the Phantom's sword) stays with the weapons
+        label = shared_label(sorted(labels))
+        if pieces:
+            e.category = "PART"
+            if e.kind == KIND_STATIC or e.group == "Other":
+                e.group = "Armour Pieces"
+            if label and len(pieces) == 1:
+                label = f"{label}: {next(iter(pieces))}"
+        if label:
+            e.label = label
+
+
 def read_outfits(
     resolver,
     index: AssetIndex,
@@ -907,8 +1058,10 @@ def read_outfits(
     progress: Optional[Callable[[int, int], None]] = None,
 ) -> None:
     """Read the outfits of `stems` (package_outfits, whole: outfit_packages) into index.outfits:
-    each body with the character parts on it, counted over the actors wearing them."""
-    parts = {e.path.lower(): e.path for e in index.entries if e.category == "CHARACTER" and e.kind == KIND_SKELETAL}
+    each body with the character parts on it, counted over the actors wearing them. The character
+    templates in those packages label their meshes (_label_parts)."""
+    parts = {e.path.lower(): e.path for e in index.entries if e.category == "PART" and e.kind == KIND_SKELETAL}
+    worn_by: List[Tuple[str, str, str]] = []
     total = len(stems)
     done = [0]
     lock = threading.Lock()
@@ -921,6 +1074,9 @@ def read_outfits(
             pkg = _read_whole(resolver, stem) if stem in resolver.pcc_index else None
             if pkg is not None:
                 found = package_outfits(pkg)
+                meshes = template_meshes(pkg, resolver.game.key)
+                with lock:
+                    worn_by.extend(meshes)
         except Exception as ex:  # a package without outfits is no loss to the index
             with lock:
                 index.errors.append((resolver.display_name(stem), f"outfits: {type(ex).__name__}: {ex}"))
@@ -944,6 +1100,8 @@ def read_outfits(
                 continue
             counts[(body, worn)] = counts.get((body, worn), 0) + 1
     index.outfits = [[b, list(w), n] for (b, w), n in sorted(counts.items(), key=lambda kv: (kv[0][0].lower(), -kv[1]))]
+    _label_parts(index, worn_by)
+    _sort_entries(index)
     index._lookups = None
 
 
@@ -983,7 +1141,9 @@ def assemble_index(resolver, results: Iterable[Tuple[str, Optional[_PackageScan]
         if scan.info.cutscenes or scan.info.conversations or scan.info.streams:
             index.packages[stem.lower()] = scan.info
         group = character_package_group(stem)
-        if group is not None and scan.skeletal:
+        # A package with templates is listed by them: whole, it is every mesh in it at one spot,
+        # the Atlas's pilot, pistol and shattered canopy among them
+        if group is not None and scan.skeletal and not any(row.kind == KIND_PAWN for row in scan.rows):
             name = resolver.display_name(stem)
             index.entries.append(AssetEntry(name, name, KIND_PACKAGE, "CHARACTER", group, name))
         is_weapon_pkg = bool(_WEAPON_PACKAGE_RE.match(stem.lower()))
@@ -996,14 +1156,17 @@ def assemble_index(resolver, results: Iterable[Tuple[str, Optional[_PackageScan]
             if is_weapon_pkg and row.kind == KIND_SKELETAL:
                 holders.setdefault(row.key, []).append(resolver.display_name(stem))
     for key, (_size, stem, row) in best.items():
+        label = ""
         if row.kind == KIND_PREFAB:
             category, group = "PREFAB", prefab_group(row.source, row.path, game.map_name)
+        elif row.kind == KIND_PAWN:
+            category, group = "CHARACTER", character_group(row.path, row.cls, game.key)
+            label = character_label(row.path, game.key)
         else:
             category, group = categorize(
                 "StaticMesh" if row.kind == KIND_STATIC else "SkeletalMesh" if row.kind == KIND_SKELETAL else "AnimSet",
                 row.source, row.name, game.map_name,
             )
-        label = ""
         if category == "WEAPON":
             for holder in sorted(holders.get(key, ()), key=len):
                 kind, wname = weapon_label(holder)
@@ -1014,9 +1177,22 @@ def assemble_index(resolver, results: Iterable[Tuple[str, Optional[_PackageScan]
             AssetEntry(row.name, row.path, row.kind, category, group, resolver.display_name(stem), copies[key], label)
         )
     _merge_group_spellings(index.entries)
-    order = {c: i for i, c in enumerate(CATEGORY_IDS)}
-    index.entries.sort(key=lambda e: (order.get(e.category, 99), e.group.lower(), e.kind != KIND_PACKAGE, e.name.lower()))
+    _tell_characters_apart(index.entries, game.key)
+    _sort_entries(index)
     return index
+
+
+def _tell_characters_apart(entries: List[AssetEntry], game: str) -> None:
+    """Whole characters of one group with the same label get different ones (characters.tell_apart)."""
+    same: Dict[Tuple[str, str], List[AssetEntry]] = {}
+    for e in entries:
+        if e.kind == KIND_PAWN:
+            same.setdefault((e.group, e.display.lower()), []).append(e)
+    for found in same.values():
+        if len(found) > 1:
+            labels = tell_apart(found[0].display, [(e.path, e.copies) for e in found], game)
+            for e in found:
+                e.label = labels[e.path]
 
 
 def _merge_group_spellings(entries: List[AssetEntry]) -> None:

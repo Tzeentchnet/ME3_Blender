@@ -72,11 +72,11 @@ def test_tables_only_matches_full_read(tmp_path, compressed, big):
 @pytest.mark.parametrize(
     "cls,source,name,want",
     [
-        ("SkeletalMesh", "BIOG_HMM_ARM_HVY_R", "HMM_ARM_HVYa_MDL", ("CHARACTER", "Human Male")),
-        ("SkeletalMesh", "BIOG_ASA_HED_PROLiara_R", "ASA_HED_PROBASE_MDL", ("CHARACTER", "Asari")),
-        ("SkeletalMesh", "Review", "HMF_ARM_CTHa_MDL_Old", ("CHARACTER", "Human Female")),
-        ("SkeletalMesh", "biog_rpr_hsk_nkd_r", "RPR_HSK_NKDa_MDL", ("CHARACTER", "Reaper Forces")),
-        ("SkeletalMesh", "BioChar_Crowds_Omega", "CRD_Talking_DISP", ("CHARACTER", "Crowds")),
+        ("SkeletalMesh", "BIOG_HMM_ARM_HVY_R", "HMM_ARM_HVYa_MDL", ("PART", "Human Male")),
+        ("SkeletalMesh", "BIOG_ASA_HED_PROLiara_R", "ASA_HED_PROBASE_MDL", ("PART", "Asari")),
+        ("SkeletalMesh", "Review", "HMF_ARM_CTHa_MDL_Old", ("PART", "Human Female")),
+        ("SkeletalMesh", "biog_rpr_hsk_nkd_r", "RPR_HSK_NKDa_MDL", ("PART", "Reaper Forces")),
+        ("SkeletalMesh", "BioChar_Crowds_Omega", "CRD_Talking_DISP", ("PART", "Crowds")),
         ("SkeletalMesh", "BIOG_WPN_ASL_R", "WPN_ASLi_MDL", ("WEAPON", "Assault Rifles")),
         ("SkeletalMesh", "BIOG_WPN_BLS_R", "WPN_BLSa_MDL", ("WEAPON", "Shotguns")),
         ("StaticMesh", "BIOG_WPN_PST_R", "WPN_PST_BARa_MDL", ("WEAPON", "Weapon Mods")),
@@ -392,7 +392,9 @@ def test_prefabs_with_something_to_build_are_listed(tmp_path):
     assert (crate.kind, crate.path, crate.group, crate.package, crate.copies) == (
         ai.KIND_PREFAB, "BioDpl_Sta.Crates.Crate01_S_Prefab", "Crates", "BioD_Small_100", 2)
     assert prefabs["Flashlight_Pointlight"].group == "Player"
-    assert index.counts()["PREFAB"] == 2 and ai.CATEGORY_IDS[-1] == "PREFAB"
+    assert index.counts()["PREFAB"] == 2
+    # The sidebar numbers its Browse items in this order and a saved scene keeps the number: add at the end
+    assert ai.CATEGORY_IDS[-2:] == ("PREFAB", "PART")
 
 
 def test_prefab_groups():
@@ -405,3 +407,68 @@ def test_prefab_groups():
     assert ai.prefab_group("BioApl_Veh_AlliDropShip", "BioApl_Veh_AlliDropShip.Prefabs.AlliDropShip_Full") == "Vehicles"
     assert ai.prefab_group("GUI_SF_WeaponBench", "GUI_SF_WeaponBench.Prefab.WeaponBench") == "SF WeaponBench"
     assert ai.prefab_group("bioa_sci10_s", "bioa_sci10_s.Prefab.SCI10_EXT_PREFAB", LE1.map_name) == "SCI"
+
+
+# ---------------------------------------------------------------------------
+# Whole characters and searches
+# ---------------------------------------------------------------------------
+
+
+def _character_package(name: str, meshes: bool = True) -> bytes:
+    """The Atlas's archetype with its mesh component, a dummy beside it, and (unless the package only
+    refers to it) the body mesh."""
+    b = PccBuilder()
+    c = {n: b.add_import("Core", "Class", n) for n in ("Package", "SFXPawn_Atlas", "SkeletalMeshComponent", "SkeletalMesh")}
+    folder = b.add_export(c["Package"], "Cerberus", outer=b.add_export(
+        c["Package"], "Archetypes", outer=b.add_export(c["Package"], "Char_Enemies", export_flags=FORCED)))
+    for actor in ("Atlas", "Atlas_Dummy"):
+        exp = b.add_export(c["SFXPawn_Atlas"], actor, b"\0" * 4, outer=folder)
+        b.add_export(c["SkeletalMeshComponent"], "SkeletalMeshComponent0", b"\0" * 4, outer=exp)
+    if meshes:
+        nkd = b.add_export(c["Package"], "NKDa", outer=b.add_export(c["Package"], "BIOG_CRB_ATA_NKD_R", export_flags=FORCED))
+        b.add_export(c["SkeletalMesh"], "CRB_ATA_NKDa_MDL", b"\0" * 4, outer=nkd)
+    return b.build()
+
+
+def _character_index(tmp_path):
+    # The level's copy is in the smaller package, but only the character's own is sure to be whole
+    files = {"BioD_Lvl_100": _character_package("a"), "SFXPawn_Atlas": _character_package("b") + b"\0" * 5000,
+             "SFXGUI_W_A_Argus": _package()}
+    return ai.build_index(_Resolver(str(tmp_path), files), workers=1)
+
+
+def test_whole_characters_are_listed_by_name(tmp_path):
+    index = _character_index(tmp_path)
+    found = [e for e in index.entries if e.category == "CHARACTER"]
+    assert [(e.display, e.group, e.kind, e.package, e.copies) for e in found] == [
+        ("Atlas", "Cerberus", ai.KIND_PAWN, "SFXPawn_Atlas", 2)]  # no dummy, and no "whole package" beside it
+    assert found[0].path == "Char_Enemies.Archetypes.Cerberus.Atlas"
+
+
+def test_search_finds_every_word_in_any_order(tmp_path):
+    index = _character_index(tmp_path)
+    assert ai.search_words("  Cerberus  ATLAS ") == ("cerberus", "atlas")
+    for text in ("atlas", "cerberus atlas", "Atlas Cerberus", "sfxpawn_atlas"):
+        assert index.search(text)[0].display == "Atlas", text
+    assert index.search("argus")[0].name == "WPN_ASLi_MDL"  # by its label, before what only its package names
+    assert index.search("") == [] and index.search("atlas argus") == []
+    names = [e.name for e in index.search("a")]
+    assert names[0] == "Atlas" and len(names) > 3  # whole characters first
+
+
+def test_find_mesh_by_path_or_name(tmp_path):
+    index = _character_index(tmp_path)
+    path = "BIOG_CRB_ATA_NKD_R.NKDa.CRB_ATA_NKDa_MDL"
+    package, found = index.find_mesh(path.lower())
+    assert found == path and package in ("BioD_Lvl_100", "SFXPawn_Atlas")
+    assert index.find_mesh("None.NKDa.CRB_ATA_NKDa_MDL") == (package, path)  # an appearance without a source package
+    assert index.find_mesh("None.NKDa.CRB_ATA_NKDz_MDL") is None
+
+
+def test_worn_meshes_are_labelled(tmp_path):
+    index = _character_index(tmp_path)
+    body = "BIOG_CRB_ATA_NKD_R.NKDa.CRB_ATA_NKDa_MDL"
+    ai._label_parts(index, [(body, "Atlas", ""), (body, "Atlas Unmanned", ""),
+                            ("BIOG_WPN_ASL_R.ASLi.WPN_ASLi_MDL", "Trooper", "Gun")])
+    assert index.entry(body).display == "CRB_ATA_NKDa_MDL (Atlas)"
+    assert index.entry("BIOG_WPN_ASL_R.ASLi.WPN_ASLi_MDL").category == "WEAPON"  # stays with the weapons

@@ -78,7 +78,7 @@ from .anim_builder import _sample_positions, _sample_rotations, build_action_on_
 from .coords import UE3_TO_BLENDER_SCALE, ue3_matrix_to_blender, ue3_quat_to_blender, ue3_vec_to_blender
 from .level_builder import _apply_material_overrides, order_skeletal_instances
 from .lightmap_builder import exclude_from_light
-from .mesh_builder import EmptyMeshError, MeshBuilder
+from .mesh_builder import PART_OF_PROP, EmptyMeshError, MeshBuilder
 from .reuse import ME3_KEY
 
 _CONSTANT = 0  # FCurve keyframe interpolation enum values for 'CONSTANT' and 'LINEAR'
@@ -831,12 +831,13 @@ def _build_parts(
     name: str,
     mat_builder,
     face: Optional[MorphFace] = None,
+    split_parts: bool = False,
 ) -> Optional[bpy.types.Object]:
     """Build (mesh package, mesh export, SkeletalMeshInstance or None) parts; the first is the body and
     the rest go onto its armature. Returns the armature.
 
-    A part with an instance gets the instance's morph head (its actor's); the stand-in's parts
-    (no instance) get `face`."""
+    A part with an instance gets the instance's morph head (its actor's) and armour pieces; the
+    stand-in's parts (no instance) get `face`. `split_parts`: each mesh as one object per bone."""
     arm = None
     for i, (m_pkg, m_exp, inst) in enumerate(parts):
         if i == 0:
@@ -852,7 +853,7 @@ def _build_parts(
         try:
             a, mesh_obj, _sk = mesh_builder.build_skeletal_mesh(
                 m_pkg, m_exp, collection=collection, name_override=part_name, target_armature=arm, share_data=False,
-                **extra,
+                split_parts=split_parts, **extra,
             )
         except EmptyMeshError:
             continue
@@ -863,7 +864,10 @@ def _build_parts(
             if inst.morph_materials:
                 morph = extra.get("morph")
                 params = extra.get("material_overrides") or (morph.overrides if morph is not None else None)
-            _apply_material_overrides(mesh_obj, inst.material_overrides, mat_builder, params)
+            made = [o for o in a.children if o.get(PART_OF_PROP) == part_name] if split_parts else []
+            for obj in made or [mesh_obj]:
+                _apply_material_overrides(obj, inst.material_overrides, mat_builder, params)
+            mesh_builder.attach_pieces(a, m_pkg, m_exp, inst.pieces, collection)
     return arm
 
 

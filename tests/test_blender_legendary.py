@@ -47,6 +47,11 @@ def _sub(module: str):
     return importlib.import_module(f"{PKG_NAME}.{module}")
 
 
+def _settings():
+    """The add-on preferences' values (the tests register the package itself: their defaults)."""
+    return _sub("ui.settings").get_settings(bpy.context)
+
+
 def _cooked(game: str, package: str) -> str:
     return os.path.join(LE_ROOT, "Game", game, "BioGame", "CookedPCConsole", f"{package}.pcc")
 
@@ -93,7 +98,7 @@ def run_game(game: str, case: dict) -> None:
     ticked = [s.name for s in subs if s.selected]
     assert ticked, case["subs"]
     props.baked_lighting = True
-    props.max_texture_size = "512"
+    _settings().max_texture_size = "512"
     assert bpy.ops.me3.import_selected_level() == {"FINISHED"}
     root_col = bpy.data.collections[case["level"]]
     built = {c.name for c in root_col.children_recursive}
@@ -219,7 +224,7 @@ def check_terrain() -> None:
             s.selected = s.name.lower() == "bioa_lav60_00_lay"
         props.import_terrain = terrain
         props.import_foliage = foliage
-        props.max_texture_size = "512"
+        _settings().max_texture_size = "512"
         assert bpy.ops.me3.import_selected_level() == {"FINISHED"}
         return [o for o in scene.objects if o.type == "MESH" and "me3_terrain_size" in o.data]
 
@@ -904,9 +909,92 @@ def check_split_parts() -> None:
         print(f"[PASS] {name} split into {len(parts)} parts: same faces and materials, posed within {worst:.1e} m")
 
 
+def check_whole_characters() -> None:
+    """Whole characters through the sidebar: found by any words of their name, built from the template
+    the game spawns, with the armour pieces no mesh component carries, and their animations listed."""
+    assets = _sub("ui.assets")
+    panels = _sub("ui.panels")
+    ai = _sub("me3_io.asset_index")
+    # game, search, name, (body mesh, an object of it), pieces hung on bones, its own animation set
+    cases = (
+        ("ME3", "cerberus atlas", "Atlas", ("CRB_ATA_NKDa_MDL", "Canopy"), 7, "CRB_ATA_CB_Atlas"),
+        ("ME2", "tali", "Tali", ("QRN_TLI_LGTa_MDL", "Tali"), 0, ""),
+        ("ME1", "saren", "Saren", ("", ""), 0, ""),
+    )
+    for game, text, name, (body, part), n_pieces, own_set in cases:
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        scene = bpy.context.scene
+        props = scene.me3_props
+        props.me3_root = LE_ROOT
+        props.game = game
+        assert bpy.ops.me3.scan_install() == {"FINISHED"}
+        # A search in another category says there is more; Everything lists whole characters first
+        props.browse = "WEAPON"
+        props.asset_filter = text
+        shown = len(assets.shown_asset_items(props))
+        assert assets.found_elsewhere(props, assets.current_index(bpy.context), text, shown) > 0
+        assert bpy.ops.me3.search_everything(text=text) == {"FINISHED"} and props.browse == assets.EVERYTHING
+        listed = [(it.name, it.kind) for it in props.asset_items]
+        assert (name, ai.KIND_PAWN) in listed[:3], listed[:5]
+        props.active_asset_index = listed.index((name, ai.KIND_PAWN))
+        _settings().asset_max_texture_size = "512"
+        assert bpy.ops.me3.import_assets() == {"FINISHED"}
+        arm = assets.target_armature(bpy.context)
+        assert arm is not None and arm.name.startswith(name) and arm["me3_template"], arm
+        meshes = [o for o in scene.objects if o.type == "MESH"]
+        assert meshes and all(o.visible_get() for o in meshes)
+        hung = [o for o in meshes if o.parent is arm and o.parent_type == "BONE"]
+        assert len(hung) == n_pieces, [o.name for o in hung]
+        names = " ".join(o.name for o in meshes)
+        assert body in arm["me3_body"] and part in names, (arm["me3_body"], names)
+        assert not any("Broken" in o.name for o in meshes), names  # the shattered canopy stays out
+        assert len(props.rig_anim_items) > 0
+        if own_set:
+            i = next(i for i, it in enumerate(props.rig_anim_items) if it.name == own_set)
+            assert props.rig_anim_items[i].own
+            props.active_rig_anim_index = i
+            seqs = [it for it in props.anim_items if panels.anim_item_shown(it, props.anim_filter)]
+            assert len(seqs) > 10 and all(it.anim_set == own_set for it in seqs)
+        print(f"[PASS] {game} whole character: {name}, {len(meshes)} meshes ({len(hung)} hung on bones), "
+              f"{len(props.rig_anim_items)} animation sets")
+
+
+def check_unhurt_reapers() -> None:
+    """The Reapers' masters cut the mesh away around wounds: an imported Brute has none, so none of its
+    opaque or masked materials ends up see-through."""
+    characters = _sub("me3_io.characters")
+    resolver = _sub("me3_io.asset_resolver").AssetResolver(LE_ROOT, game="LE3")
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    before = os.environ.get("ME3_GRAPH_MATERIALS")
+    os.environ.pop("ME3_GRAPH_MATERIALS", None)
+    try:
+        materials = _sub("blender_import.material_builder").MaterialBuilder(
+            resolver=resolver, max_texture_size=256, import_textures=True)
+        builder = _sub("blender_import.mesh_builder").MeshBuilder(resolver=resolver, mat_builder=materials)
+        pkg = resolver.get_package("SFXPawn_Brute")
+        template = next(e for e in characters.template_exports(pkg) if e.object_name.lower() == "brute")
+        with resolver.hint_scope(_sub("blender_import.level_builder").map_hint_packages(pkg, resolver), tables_only=True):
+            arm = _sub("blender_import.character_builder").build_character(
+                pkg, template, resolver, builder, bpy.context.scene.collection, "Brute")
+    finally:
+        if before is not None:
+            os.environ["ME3_GRAPH_MATERIALS"] = before
+    mats = {s.material for o in arm.children_recursive if o.type == "MESH" for s in o.material_slots if s.material}
+    alphas = {}
+    for m in mats:
+        bsdf = next((n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if bsdf is not None:
+            alpha = bsdf.inputs["Alpha"]
+            alphas[m.name] = None if alpha.is_linked else alpha.default_value
+    assert alphas and all(a is None or a > 0.5 for a in alphas.values()), alphas
+    print(f"[PASS] Brute: {len(mats)} materials, none cut away: {alphas}")
+
+
 def run_blender_tests() -> None:
     ext.register()
     check_scan_restore()
+    check_whole_characters()
+    check_unhurt_reapers()
     for game, case in CASES.items():
         run_game(game, case)
     check_terrain()

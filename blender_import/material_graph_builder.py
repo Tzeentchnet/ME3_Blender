@@ -942,7 +942,9 @@ class GraphTranslator:
             return self.unary("SquareRoot", self.clamp(self.arith("SUBTRACT", V(1, 1.0), self.arith("MULTIPLY", d, d)),
                                                        V(1, 0.0), V(1, 1.0)))
         if cls == "BioMaterialExpressionWound":
-            return _zero(4)
+            # Its alpha is the distance to the nearest wound, in wound radii: the Reapers' masters cut the
+            # mesh away below 1.33 and draw gore up to 2. Nobody imported is wounded
+            return V.of((0.0, 0.0, 0.0, 2.0))
         if cls == "BioMaterialExpressionDirt":
             x = self._req(p, "Input")
             scale = self.scalar_param(str(p.get("GrimeScaleParamName", "Scalar__Grime") or "Scalar__Grime"), 0.0)

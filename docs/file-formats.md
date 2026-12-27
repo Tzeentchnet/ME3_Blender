@@ -801,7 +801,7 @@ Checked over 150 sampled level packages per game (`E:\tests\ME3_Blender_20261211
 
 and the pixel shader discards a pixel where `u (1 - u) < 0`, `v (1 - v) < 0` or `depth > FarPlane`. Translucent and modulate decal materials multiply by `fade` (modulate as a lerp towards 1); opaque and masked ones ignore it. The cooked receiver triangles already lie inside the decal's box (`|(P - HitLocation) . HitTangent| <= Width / 2`, and likewise for the binormal, with a median overshoot of 0.000), so the discard matters only for receivers moved since the cook (a few percent; up to 120 box half-widths off) and for decals whose `Tile` / `Offset` move the 0-1 square: the first game's `BIOA_WAR50_13_LAY` has 21 pothole decals with `TileX` 0.35 and `OffsetX` 0.68, whose UVs (1.005 to 1.355) lie wholly outside it, so its shader draws none of them. In the other three games 96 to 100% of decals use tile 1 and offset 0 (in the first, 13 of the 38 sampled).
 
-### 3.17 First-game appearances (`BioPawnType`, `Bio_Appr_Character*`) ([`me3_io/appearance.py`](../me3_io/appearance.py))
+### 3.17 First- and second-game appearances (`BioPawnType`, `Bio_Appr_Character*`) ([`me3_io/appearance.py`](../me3_io/appearance.py))
 
 The first game's placed pawns are cooked with their meshes and material instances on their own components (`BioPawn` `Mesh`, `m_oHeadMesh`, hair). A pawn the game spawns, its squad mates first of all, is built at runtime from a pawn type (`BioPawnType`, `BioPawnChallengeScaledType`) and its appearance. Each squad mate's type is cooked, with its appearance objects, into `BIOG_<Name>_Hench_C`: `hench_asari` (Liara), `hench_humanfemale` (Ashley), `hench_humanmale` (Kaidan), `hench_jenkins`, `hench_krogan` (Wrex), `hench_pilot` (Joker), `hench_quarian` (Tali), `hench_turian` (Garrus). The tags the cutscenes and conversations use are the type's name, sometimes with a place after it (`hench_asari_storage`, `hench_pilot_cockpit`); the three `hench_away*` tags name the player's current squad.
 
@@ -824,3 +824,24 @@ Liara: `biog_hmf_arm_cth_r.CTHh.HMF_ARM_CTHh_MDL` with `HMF_ARM_CTHh_MAT_5a` (cl
 The head: a type with a morph face takes the morph's base head (its vertices and material parameters, 3.9) and hair mesh. Otherwise the head appearance's model is the head: Ashley's own `HMF_HED_PRO_Ashley_MDL_LOD0`; Garrus's turian base head with his `TUR_HED_PROGarrus_MAT_1a`, his visor as hair (`TUR_HIR_VSRb_MDL`). The head appearance whose model is the morph's base head (else the first) gives the head's materials (Wrex's `KRO_HED_PROWrex_MAT_1a` on the base krogan head) and the hair appearance (`m_nHairAppearance`: Joker's is his cap). The morph's parameters apply over these materials and the hair's, as they do over a base head's own.
 
 Headgear (`Bio_Appr_Character_HeadGear`: `m_aArmorSpec` per armour type, with `m_nmPackage`, `m_nmPrefix` (`TUR_HGR`) and per model `m_bIsHeadHidden` / `m_bIsHairHidden`; the mesh is named as the body's) is left out. The game shows it where the level asks for it (hostile atmospheres), and a turian's or krogan's medium or heavy headgear replaces the head (`m_bIsHeadHidden`).
+
+**A model the game doesn't have.** A few types ask for a model variant or an armour type no package holds a mesh for (Matriarch Benezia, the ERCS guards, the zombie husks, the League of One, some krogan and quarians). The armour type's first model is used instead, then the first model of the appearance's other types.
+
+### 3.18 Character templates and armour pieces (`SFXModule_Armour`) ([`me3_io/characters.py`](../me3_io/characters.py), [`me3_io/attachments.py`](../me3_io/attachments.py))
+
+**Templates.** The third game spawns a character from an actor archetype saved in a package folder (`Char_Enemies.Archetypes.Cerberus.Atlas` in `SFXPawn_Atlas`, class `SFXPawn_Atlas`; `BioChar_CitHub.Archetypes.cithub_kasumi_Con`, a `SFXStuntActor`), with its mesh components, their material instances and its modules inside it. The first two games spawn one from a pawn type (3.17).
+
+**Armour pieces.** An actor's `Modules` may hold an `SFXModule_Armour` with up to eight `ActiveArmour` entries (`SFXArmourPiece`). The game attaches each piece's mesh to the body when the actor spawns, and no component of the actor names it, so an actor read from its components alone lacks them: the Atlas its canopy, the canopy's glass and five plates, the Guardian its shield, the Phantom its sword, the Engineer its turret pack, the Brute its plates.
+
+| Property | Meaning |
+| --- | --- |
+| `Mesh` | A `StaticMesh`, or a `SkeletalMesh` rigged on the body's skeleton |
+| `DestroyedMesh` | What replaces it once shot off (the shattered canopy) |
+| `AttachSocket` | The body mesh's socket it sits on, or: |
+| `BoneName`, `RelativeBoneLocation` / `Rotation` / `Scale` | The bone it follows, and where on it |
+| `bStartsDetached` | Not worn at first (armoured Husks and Cannibals) |
+| `bMeshStartsHidden` | Never seen: a shape to shoot at (the Ravager's sacks) |
+
+A placed actor's module, its pieces and each piece's properties come from the archetype chain where the copy sets none, element by element for the array. Components an actor shows only once damaged or shielded are named by its own properties: `PSC_BrokenCockpit`, `InvisShieldMesh`.
+
+**Level names.** The save-game list names a place by its map: the third game's `Coalesced.bin` and the second's `Coalesced_INT.bin` hold it as `AreaData` in `[SFXGame.SFXSFHandler_Save]` (map name and string id), the first game's `Engine.pcc` in the 2DA tables `AreaMap_AreaMap`, `GalaxyMap_Map` and `GalaxyMap_Planet`; the strings are in the `.tlk` talk tables (the first game: `BioTlkFile` exports). [`tools/build_level_names.py`](../tools/build_level_names.py) reads all of them.

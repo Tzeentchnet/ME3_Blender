@@ -81,17 +81,27 @@ The script overwrites the files in `material_graphs`. LegendaryExplorer compress
 python tools/build_asset_indexes.py "<Mass Effect Legendary Edition folder>"
 ```
 
-Use an unmodded install: the script skips a game with `DLC_MOD_*` folders, but can't see replaced packages. Each game takes 75 to 100 seconds: after the package tables it reads each animation set's bone names (`read_rigs`, a few hundred packages read whole), then the character outfits (`read_outfits`, the packages holding two character parts or more, about 800).
+Use an unmodded install: the script skips a game with `DLC_MOD_*` folders, but can't see replaced packages. Each game takes 50 to 100 seconds: after the package tables it reads each animation set's bone names (`read_rigs`, a few hundred packages read whole), then the character outfits and the meshes each character template wears (`read_outfits`, the packages holding two character parts or more, about 800).
+
+## Updating the levels' in-game names
+
+`me3_io/level_names.json` holds the place and mission names of the Legendary Edition's maps. Every name is one of the games' own English strings (the tool's docstring says which tables they come from). To read them again:
+
+```powershell
+python tools/build_level_names.py "<Mass Effect Legendary Edition folder>"
+```
+
+The names are not part of the asset indexes, so those needn't be built again.
 
 ## Project layout
 
 | Path | Purpose |
 | --- | --- |
-| `__init__.py` | Extension entry point: preferences, File → Import menu entries, registration |
-| `me3_io/` | Blender-independent readers: game profiles (`game.py`), `.pcc` packages, `.sfar` DLC archives, `.tfc` texture caches, UE3 properties, meshes, textures, materials, animations, levels, light-maps, and the asset index that sorts a game's models into categories (`asset_index.py`) |
-| `blender_import/` | Scene construction: coordinate conversion, and the mesh/armature, material, animation, level, baked-lighting, terrain, foliage, decal, cutscene and conversation builders |
-| `ui/` | Operators (`operators.py`), the Mass Explorer sidebar panels (`panels.py`), the asset browser's index jobs and operators (`assets.py`), and the animation preview (`preview.py`) |
-| `tools/` | `convert_graph_archives.py`: repacks LegendaryExplorer's material graph archives; `build_asset_indexes.py`: builds the shipped asset indexes (not part of the extension zip) |
+| `__init__.py` | Extension entry point: File → Import menu entries, registration |
+| `me3_io/` | Blender-independent readers: game profiles (`game.py`), `.pcc` packages, `.sfar` DLC archives, `.tfc` texture caches, UE3 properties, meshes, textures, materials, animations, levels, light-maps, the asset index that sorts a game's models into categories (`asset_index.py`), whole characters (`characters.py`, `appearance.py`, `attachments.py`) and the levels' in-game names (`level_names.py`) |
+| `blender_import/` | Scene construction: coordinate conversion, and the mesh/armature, character, material, animation, level, baked-lighting, terrain, foliage, decal, cutscene and conversation builders |
+| `ui/` | Operators (`operators.py`), the Mass Explorer sidebar panels (`panels.py`), the add-on preferences (`settings.py`), the asset browser's index jobs and operators (`assets.py`, `placing.py`), and the animation preview (`preview.py`) |
+| `tools/` | `convert_graph_archives.py`: repacks LegendaryExplorer's material graph archives; `build_asset_indexes.py`: builds the shipped asset indexes; `build_level_names.py`: builds the table of the levels' in-game names (not part of the extension zip) |
 | `material_graphs/` | LegendaryExplorer's material graph archives, repacked (`LE<n>.graphs.xz`) |
 | `asset_indexes/` | The Legendary Edition games' asset indexes (`LE<n>.assets.xz`) |
 | `tests/` | `unit/`: game-free pytest suite. Parser and Blender integration scripts (need a game install) |

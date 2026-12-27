@@ -18,6 +18,7 @@ import bpy
 from ..blender_import.anim_builder import build_action_on_armature
 from ..me3_io.animation import load_anim_set
 from .operators import _NO_ARMATURE_MSG, _open_package, _run_guarded, _target_armature
+from .settings import get_settings
 
 PREVIEW_KEY = "me3_preview"  # on a preview Action: the name of the armature it was made for
 ARMATURE_KEY = "me3_armature"  # on an imported Action: the armature it was imported onto
@@ -145,7 +146,7 @@ def preview_sequence(context, item, play: bool = True) -> str:
         bpy.data.actions.remove(old)
     action = build_action_on_armature(
         seq, arm_obj, use_translation_bones=aset.use_translation_bones, anim_set_name=aset.name,
-        apply_rate_scale=props.anim_apply_rate_scale,
+        apply_rate_scale=get_settings(context).anim_apply_rate_scale,
     )
     action.use_fake_user = False  # a preview is not saved once it is replaced
     action[PREVIEW_KEY] = arm_obj.name
@@ -199,7 +200,7 @@ def on_sequence_picked(context) -> None:
     """The sequence list's active row changed: preview it, when previewing on click."""
     props = context.scene.me3_props
     i = props.active_anim_index
-    if not props.anim_preview or not 0 <= i < len(props.anim_items) or _target_armature(context) is None:
+    if not get_settings(context).anim_preview or not 0 <= i < len(props.anim_items) or _target_armature(context) is None:
         return
     print(f"[ME3] {preview_sequence(context, props.anim_items[i])}")
 

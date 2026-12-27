@@ -1,8 +1,8 @@
 # Roadmap: `io_scene_me3`
 
-**Updated:** 2026-12-24 (add-on version 1.4.0) · **Finished work:** [workdone.md](workdone.md)
+**Updated:** 2026-12-27 (add-on version 1.4.0) · **Finished work:** [workdone.md](workdone.md)
 
-This roadmap lists the work that is still open. Finished work, with its evidence, is in [workdone.md](workdone.md); item names are the same in both (3.x for the findings of the 1.0.0 audit, N1 to N7 for the findings of the 2026-12-09 review, A1 to A7 and S1 to S6 for the audit of 1.4.0, the planned groups 1.1 to 1.4 of §2, and L1 to L18 of §3). Every finding of the 1.0.0 audit is closed, and so are N1 to N5; of the 1.4.0 audit's, A1, A3, A4, S1 and S2 are fixed and the rest are open. Effort: **S** = under a day, **M** = a few days, **L** = a week or more.
+This roadmap lists the work that is still open. Finished work, with its evidence, is in [workdone.md](workdone.md); item names are the same in both (3.x for the findings of the 1.0.0 audit, N1 to N7 for the findings of the 2026-12-09 review, A1 to A7 and S1 to S6 for the audit of 1.4.0, the planned groups 1.1 to 1.4 of §2, and L1 to L18 of §3). Every finding of the 1.0.0 audit is closed, and so are N1 to N5; of the 1.4.0 audit's, A1, A3, A4, A7, S1 and S2 are fixed and the rest are open. Effort: **S** = under a day, **M** = a few days, **L** = a week or more.
 
 ---
 
@@ -10,7 +10,7 @@ This roadmap lists the work that is still open. Finished work, with its evidence
 
 ### The audit of 1.4.0 (2026-12-24)
 
-The add-on was read through, then one asset of each category (no animation set in the first game: none fits its character), one large map (with characters and Light-Maps), one cutscene and one conversation line were imported and profiled in each Legendary Edition game. The 2012 game's data was not at hand, so nothing here was checked on it. The scripts, logs, renders and imported `.blend` files are in `E:\tests\ME3_Blender_20261224_audit`. A1, A3, A4, S1 and S2 are fixed since ([workdone](workdone.md#fixes-from-the-audit-of-140)). A fix named below as tried is a prototype in the audit's `proto` folder, not in the add-on.
+The add-on was read through, then one asset of each category (no animation set in the first game: none fits its character), one large map (with characters and Light-Maps), one cutscene and one conversation line were imported and profiled in each Legendary Edition game. The 2012 game's data was not at hand, so nothing here was checked on it. The scripts, logs, renders and imported `.blend` files are in `E:\tests\ME3_Blender_20261224_audit`. A1, A3, A4, A7, S1 and S2 are fixed since ([workdone](workdone.md#fixes-from-the-audit-of-140)). A fix named below as tried is a prototype in the audit's `proto` folder, not in the add-on.
 
 **Missing or wrong results**
 
@@ -19,7 +19,6 @@ The add-on was read through, then one asset of each category (no animation set i
 | A2 | 37 of the first game's 125 listed prefabs build nothing | 1 | S | Their `BioInert` / `BioUseable` templates name no mesh (probably set through `m_oAppearanceType`). Until that is read, `_prefab_rows` should leave them out. The other two games' empty and incomplete prefabs were A1's doing and are fixed |
 | A5 | Too many light-linking groups for Blender in the largest levels | 2, 3 | M | Blender supports 64 light-linking collections and 64 distinct sets of them per scene. In EEVEE, lights past the 64th light everything. `BioP_OmgHub` makes 126 collections and 193 sets; by a model of the limits, about 21,300 of the 106,600 light and mesh pairs in reach are lit wrongly. `BioP_Kro001`: 69 and 74, 243 of 190,000 pairs. `BIOA_LAV00`: 20 and 21, none. Fix tried offline: merge groups that agree on the meshes within the lights' reach, down to 48 collections and 56 sets: 0.8% wrong in `BioP_OmgHub`, none in `BioP_Kro001` |
 | A6 | Two packages of the same file name are taken for one | all | S | `AssetResolver.get_package` keys its cache by the file name, so a mod's loose `BioH_Liara_00.pcc` returns the install's copy when that is cached, and the reverse. Reproduced. Fix: key picked files by their full path |
-| A7 | The first game's whole characters are only heads | 1 | M | `BIOG_Turian_Hench_C` holds a head, breather and visors, and no animation set fits it; `BIOG_Quarian_Hench_C` holds no mesh, so Tali isn't listed. `me3_io/appearance.py` already builds these characters for cutscenes: use it for the asset list too |
 
 Smaller ones: the third game's cube map `ICE50_cubemap02` fails to load (a face isn't found); the preview and the *Actions* list know an armature by its name, so renaming it loses them; the game folder is looked for in the default Steam, Origin and EA App folders only, not in other Steam libraries; a few assets are in the wrong category (`Normandy2_World` in *Other*); nine unused imports and one unused variable.
 
@@ -91,6 +90,8 @@ The character workflow (model, then animations) is the most common use. Picking 
 | Item | Effort | Notes |
 | --- | --- | --- |
 | Morph targets as shape keys | L | `MorphTargetSet` on heads; prerequisite for facial animation |
+| What a character carries | M | A whole character has no weapon in hand and the Atlas no pilot: neither is among the template's meshes. The pilot is a character of its own (*Assault Trooper Pilot* in *Cerberus*) |
+| Characters not yet named well | S | A few keep a package's word or a place in their name (*Atlas (Enemies Citadel)*); some first- and second-game characters use a mesh's own material where the game has none of the name their settings give |
 | Additive animations | M | The sets' `ADD_*` sequences (`CRB_ATA_CB_Atlas.ADD_CB_BasePose`) are imported as ordinary poses, so on their own they bend the character oddly. Build them as offsets from their base pose, for an NLA layer in *Add* mode |
 | Character materials left over | M | Armour tint masks, EDI's visor, MP weapon masters, Garrus's head (see §1) |
 
@@ -191,5 +192,5 @@ Automatic translation of compiled material shaders to node graphs was checked an
 3. Baked lighting: the brightness check and the defaults under N7 (the shading itself is done).
 4. Cinematics (§4.1): the cutscene rows of §1 (runtime actors, held idles).
 5. Mass Effect 1 and 2: in-game comparisons of the translated masters and terrains (L18, L1); the second game's clothes, helmets and crates (L5) where the archives aren't installed.
-6. Characters (1.1): A7 for the first game, additive animations, now that characters list and preview their sets; then morph targets, which facial animation waits on.
+6. Characters (1.1): additive animations, now that characters list and preview their sets; then morph targets, which facial animation waits on.
 7. The rest of 1.2 and 1.3 as needed.

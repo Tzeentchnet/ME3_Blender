@@ -3,6 +3,8 @@
 This guide covers each import in detail. For an overview, requirements and installation, see the [README](README.md).
 
 - [Setup](#setup)
+  - [Games](#games)
+  - [Preferences](#preferences)
 - [Importing levels](#importing-levels)
   - [Level options](#level-options)
   - [What a level import builds](#what-a-level-import-builds)
@@ -28,10 +30,10 @@ This guide covers each import in detail. For an overview, requirements and insta
 
 Point the add-on at your game folder: the Mass Effect 3 folder (the one containing `BIOGame`), or the `Mass Effect Legendary Edition` folder (the one containing `Game`):
 
-- **3D Viewport → Sidebar (N) → Mass Explorer tab → Game Directory**, or
+- **3D Viewport → Sidebar (N) → Mass Explorer tab → Folder** (under the game, folded away once the game is scanned), or
 - **Edit → Preferences → Add-ons → Mass Explorer → Game Installation Path**
 
-The sidebar's per-scene **Game Directory** takes priority over the preference. Leave it empty to use the preference. If neither is set, the add-on looks in the standard Steam, Origin and EA App install folders under `C:\Program Files` and `C:\Program Files (x86)`: first for Mass Effect 3, then for the Legendary Edition.
+The sidebar's **Folder** belongs to the scene and takes priority over the preference. Leave it empty to use the preference. If neither is set, the add-on looks in the standard Steam, Origin and EA App install folders under `C:\Program Files` and `C:\Program Files (x86)`: first for Mass Effect 3, then for the Legendary Edition.
 
 `…\Mass Effect 3`, `…\Mass Effect 3\BIOGame`, `…\Mass Effect Legendary Edition`, and one game's folder inside it (`…\Game\ME1`) all work as the root.
 
@@ -41,7 +43,7 @@ The sidebar's per-scene **Game Directory** takes priority over the preference. L
 
 ### Games
 
-A Legendary Edition folder holds three games. The **Game** setting under the directory field picks the one the sidebar lists and imports from:
+A Legendary Edition folder holds three games. The drop-down at the top of the sidebar picks the one it lists and imports from:
 
 | Game | Reads |
 | --- | --- |
@@ -50,7 +52,7 @@ A Legendary Edition folder holds three games. The **Game** setting under the dir
 | Mass Effect 2 | Legendary Edition, `Game\ME2` |
 | Mass Effect 3 | The 2012 release, or Legendary Edition `Game\ME3` |
 
-Changing the game clears the level list, so click **Scan Game Installation** again. The **File → Import** entries ignore this setting: a `.pcc` picked inside an install is read with that game's files.
+Changing the game lists the other one at once when it was scanned before or its [asset index](#the-asset-index) comes with the add-on. Otherwise click **Scan Game Installation**. The **File → Import** entries ignore this setting: a `.pcc` picked inside an install is read with that game's files.
 
 The games name their levels differently, and the level list follows the game:
 
@@ -67,37 +69,53 @@ What to expect from each game:
 - The hand-built material graphs were written for Mass Effect 3's master materials. The first two games use other masters, so more of their materials fall back to the generic graph (see [Materials](docs/materials.md)).
 - What the first two games still lack is listed in the [roadmap](docs/ROADMAP.md), section 3.
 
+### Preferences
+
+The sidebar holds what changes from one import to the next. How things are built is set once, in the add-on's preferences: click the **gear** in the panel's header, or open **Edit → Preferences → Add-ons → Mass Explorer**. They apply to every file and session.
+
+| Section | Settings |
+| --- | --- |
+| Levels | Level Textures (size), Cinematic Stages, Characters Play Their Idles, Actors Hidden at Level Start, Full-Detail Terrain, Name Objects After Their Mesh, and what to hide in the viewport (volumetrics, lights). See [Level options](#level-options) |
+| Characters, Weapons and Props | Texture size, where assets are placed, sockets, splitting into parts. See [Asset import options](#asset-import-options) |
+| Animations | Preview on click, rate scale, frame range, NLA tracks. See [Animations](#animations) |
+
+Up to version 1.4.0 the sidebar held these, saved with each scene. Those saved values are ignored now. The **File → Import** dialogs still have options of their own.
+
 ## Importing levels
 
 1. Open the **Mass Explorer** tab in the 3D Viewport sidebar.
 2. Click **Scan Game Installation**. This finds every `.pcc` and `.tfc` in `CookedPCConsole` and in the DLC, and lists the game's levels. It also loads the [asset index](#the-asset-index), which sorts the game's models into categories (shipped with the add-on for the Legendary Edition, else read in the background the first time). The report names the game that was scanned. You scan once: new scenes and later sessions [get the scan back](#scans-carry-over) by themselves.
-3. Under **Browse**, keep **Levels** picked. The list shows the whole maps (`BioP_*`; Mass Effect 1's `BIOA_<map>00`). Type in the search field to narrow it. The globe button next to the field is **Maps Only**: turn it off to list every sub-level too, to import one on its own.
-4. Select a map, tick the sub-levels you want, then click **Import <map> (Whole Map)**. The options are under **Level Import Options**, closed by default.
+3. Keep **Levels** picked in the browse drop-down. The list shows the whole maps by their **in-game names**, with the developers' code dimmed behind: *Horizon: Sanctuary* is `CerMir`. The picked map's mission (*Priority: Horizon*) and package (`BioP_CerMir`) are shown under the list.
+4. Type in the search field to find a map by its place, its mission or its package, in any order: `horizon`, `cermir`, `priority thessia`. The globe button next to it is **Maps Only**: turn it off to list every sub-level too, to import one on its own.
+5. Select a map and click **Import <map>**. It comes with the sub-levels ticked under **Sub-Levels**. **What to Import** says which kinds of thing to bring in. Both are folded.
 
-Selecting a map lists its streaming sub-levels under the level list, each with a tick box. Only ticked sub-levels are imported. Hubs stream some sub-levels in and out by plot state, so several sub-levels can be alternative versions of the same space: untick the ones you don't want. Type in the filter field to narrow the list (for example `biod`), then use **All**, **None** or **Invert** on the shown entries. Sub-levels missing from the install are greyed out.
+**In-game names.** The names come from the games' own tables: the area names of the save-game list, the galaxy map's planets, and the journal's missions. They are in English, and a sub-level has its map's name. A few maps have none, because players never see them as a place (`BioP_Global`, `BioP_Char`). They are listed by their package.
+
+Selecting a map lists its streaming sub-levels under **Sub-Levels**, each with a tick box. Only ticked sub-levels are imported. Hubs stream some sub-levels in and out by plot state, so several sub-levels can be alternative versions of the same space: untick the ones you don't want. Type in the search field to narrow the list (for example `biod`), then use the two buttons next to it to tick or untick what is shown. Sub-levels missing from the install are greyed out.
 
 **Hub levels.** Many maps of the second and third games stream only a few hub levels, which stream the real areas in turn. For example, `BioP_CerJcb` (the third game's Cerberus facility) streams `BioA_CerJcb` and `BioD_CerJcb`, and those two stream 61 areas between them: the landing pads, docking bays, facility and roof. A hub's levels are listed indented under it, and import with it. `BioP_Global`, which streams the squad, is not followed.
 
 ### Level options
 
+Those marked *(preference)* are in the [preferences](#preferences). The others are in the sidebar, under **Sub-Levels** and **What to Import**. The **File → Import → Mass Effect Level** dialog has them all.
+
 | Option | Effect |
 | --- | --- |
-| Streaming Sub-Levels | On by default. Also import the persistent level's streaming sub-levels (the ticked ones, when the checklist is shown) |
+| Sub-Levels | On by default (the tick in the **Sub-Levels** header). Also import the persistent level's streaming sub-levels (the ticked ones, when the checklist is shown) |
 | Design Levels (BioD_*) | On by default. Include design/gameplay sub-levels (props, characters, set dressing): `BioD_*`, and Mass Effect 1's `_DSG`, `_PLC` and `_CIN` levels. With the checklist, this sets whether those entries start ticked |
 | Static Meshes / Skeletal Meshes / Lights | On by default. Toggle each actor type |
-| Mesh Names | On by default. Names static mesh objects after their mesh (`Water_RetinerWall02.003`) instead of their actor (`StaticMeshActor_SMC_1399`). Every static mesh object keeps its actor name in the `me3_actor` custom property, so you can find it in the game files |
-| Terrain | On by default. Imports `Terrain` actors (Mass Effect 1's uncharted worlds, Eden Prime, Therum, Noveria's mountains, and a few maps in the other two games) as one mesh each, with a material that blends the layers by their weight maps. Each layer is translated from its authored graph; without the graph archives it shows one colour and one normal texture. With **Light-Maps** on, the terrain gets its baked light-maps too. Terrains above about a million vertices (most of Mass Effect 1's 2049 x 2049 ones) are built from every second vertex. **Full Detail** keeps them all (8 million triangles for one such terrain), and all their foliage |
-| Foliage | On by default. Imports the grass, ferns and small rocks that terrain layers grow (Eden Prime, Therum, the uncharted worlds, the second game's Firewalker maps), and the plants stored in the third game's foliage volumes (London, the Normandy's crash site, Rannoch). Each foliage mesh is one object of Geometry Nodes instances. The viewport shows at most 100,000 of them (the modifier's *Viewport Display*), and renders show all. The game makes terrain foliage at run time from a seed, so the add-on draws a new pattern from the game's density, layer weights, scales and slope settings. A terrain gets at most a million instances unless **Full Detail** is on. The third game's foliage is placed exactly |
+| Name Objects After Their Mesh *(preference)* | On by default. Names static mesh objects after their mesh (`Water_RetinerWall02.003`) instead of their actor (`StaticMeshActor_SMC_1399`). Every static mesh object keeps its actor name in the `me3_actor` custom property, so you can find it in the game files |
+| Terrain | On by default. Imports `Terrain` actors (Mass Effect 1's uncharted worlds, Eden Prime, Therum, Noveria's mountains, and a few maps in the other two games) as one mesh each, with a material that blends the layers by their weight maps. Each layer is translated from its authored graph; without the graph archives it shows one colour and one normal texture. With **Light-Maps** on, the terrain gets its baked light-maps too. Terrains above about a million vertices (most of Mass Effect 1's 2049 x 2049 ones) are built from every second vertex. The **Full-Detail Terrain** preference keeps them all (8 million triangles for one such terrain), and all their foliage |
+| Foliage | On by default. Imports the grass, ferns and small rocks that terrain layers grow (Eden Prime, Therum, the uncharted worlds, the second game's Firewalker maps), and the plants stored in the third game's foliage volumes (London, the Normandy's crash site, Rannoch). Each foliage mesh is one object of Geometry Nodes instances. The viewport shows at most 100,000 of them (the modifier's *Viewport Display*), and renders show all. The game makes terrain foliage at run time from a seed, so the add-on draws a new pattern from the game's density, layer weights, scales and slope settings. A terrain gets at most a million instances unless **Full-Detail Terrain** is on. The third game's foliage is placed exactly |
 | Decals | On by default (needs Static Meshes). Imports `DecalActor`s: signs, stickers, stains, burns, bullet holes, puddles and leaves. The game stores, for each decal, the triangles of every surface it covers. Each surface's share becomes one object in a `<level>_Decals` collection, named after its actor, a millimetre above the surface. It casts no shadow and has the decal's material (translated from its authored graph when the graph archives are installed). Triangles are cut where the game's decal shader stops drawing (outside the decal's texture square, or past its far plane). With **Light-Maps** on, a decal takes its own baked vertex light-map, or the texture light-map of the surface it lies on. A decal whose material is unlit stays unlit. Impact decals the game spawns at run time (bullet marks, blood) are not imported |
-| Hide Lights | Off by default. Hides point and spot lights in the viewport: their eye is off in the Outliner, and Alt+H shows them again. Hidden lights don't light Material Preview or Rendered shading, but final renders still use them. Suns stay visible |
-| Ignore Characters | On by default. Leaves out characters (pawns, and cinematic stunt actors with a character rig) along with their heads, hair, headgear and held props. Skeletal props such as doors, bed sheets and vehicles are still imported. Turn it off to get the characters placed in their cutscene positions, with their morph heads |
-| Ambient Poses | On by default. Poses each placed skeletal actor as the game does instead of leaving it in its reference pose (a T-pose for characters). See [Ambient poses](#ambient-poses) |
-| Hidden Actors | Off by default. Also imports actors and meshes hidden when the level starts (mostly props and characters that scripted scenes show, and alternative states of a room). They go into a `<level>_Hidden` collection that is excluded from the view layer. Tick it in the Outliner to show them |
-| Cinematic Stages | *Hide* by default. `BioStage` actors are the rigs that conversations and cutscenes play on (`BioStage_104`, mesh `ST_Cat002_shuttle_ride_mesh`). Each comes with its cameras, on the rig's camera bones with the game's field of view, near plane and focus distance, and an empty on each mark where a performer stands (`Node1`, `pup1`, …). *Hide* puts them, and anything attached to them, in a `<level>_Stages` collection excluded from the view layer (tick it in the Outliner to show them and look through the cameras). *Skip* leaves them out, and *Import* imports them with the rest of the level |
-| Materials & Textures | On by default. Build node materials and pack textures |
+| Hide Lights in the Viewport *(preference)* | Off by default. Hides point and spot lights in the viewport: their eye is off in the Outliner, and Alt+H shows them again. Hidden lights don't light Material Preview or Rendered shading, but final renders still use them. Suns stay visible |
+| Characters | Off by default. Also imports the characters placed in the level (pawns, and cinematic stunt actors with a character rig), in their cutscene positions, with their morph heads, headgear, armour and held props. Skeletal props such as doors, bed sheets and vehicles are imported either way. The file dialog has the opposite switch, **Ignore Characters** (on) |
+| Characters Play Their Idles *(preference)* | On by default. Poses each placed skeletal actor as the game does instead of leaving it in its reference pose (a T-pose for characters). See [Ambient poses](#ambient-poses) |
+| Actors Hidden at Level Start *(preference)* | Off by default. Also imports actors and meshes hidden when the level starts (mostly props and characters that scripted scenes show, and alternative states of a room). They go into a `<level>_Hidden` collection that is excluded from the view layer. Tick it in the Outliner to show them |
+| Cinematic Stages *(preference)* | *Hide* by default. `BioStage` actors are the rigs that conversations and cutscenes play on (`BioStage_104`, mesh `ST_Cat002_shuttle_ride_mesh`). Each comes with its cameras, on the rig's camera bones with the game's field of view, near plane and focus distance, and an empty on each mark where a performer stands (`Node1`, `pup1`, …). *Hide* puts them, and anything attached to them, in a `<level>_Stages` collection excluded from the view layer (tick it in the Outliner to show them and look through the cameras). *Skip* leaves them out, and *Import* imports them with the rest of the level |
+| Materials | On by default. Build node materials and pack textures. The size next to it is the **Level Textures** preference: the largest mip imported, 1024 px by default (512, 1024, 2048 or 4096) |
 | Light-Maps | Off by default; needs materials. Imports the game's baked light-maps, for the in-game look without re-lighting (see [Baked lighting](#baked-lighting) and [Getting the in-game look](#getting-the-in-game-look)) |
-| Hide Volumetrics | On by default. Hides light shafts, glow shells and fog sheets (objects whose materials all come from a volumetric master) in the viewport: their eye is off in the Outliner, and Alt+H shows them again. They still render |
-| Max Tex Size | 1024 by default. Largest mip imported: 512, 1024, 2048 or 4096 px |
+| Hide Volumetrics in the Viewport *(preference)* | On by default. Hides light shafts, glow shells and fog sheets (objects whose materials all come from a volumetric master) in the viewport: their eye is off in the Outliner, and Alt+H shows them again. They still render |
 
 #### Ambient poses
 
@@ -109,7 +127,7 @@ Mass Effect 3's background characters loop the idle of their ambient performance
 
 A pose plays only on a rig that has at least half of its sequence's bones. The game's generic conversation archetypes give every stunt actor the human standing idle as its default pose, including Atlases, Reapers, shuttles and weapons. Played on those, the few bones that share a human name (an Atlas's pelvis, hips and shoulders) twisted the body. Such an actor plays its mesh's own animation node if it has one, and otherwise stands in its reference pose. The System Console lists these actors after the import.
 
-The game's random gestures and pose changes are left out. The idle is an action with a Cycles modifier, so it loops on any frame. The armature's `me3_ambient_pose` property names it, and `me3_ambient_vignette` names the vignette's Kismet sequence. Apart from skeletal props, the option only has an effect with **Ignore Characters** off.
+The game's random gestures and pose changes are left out. The idle is an action with a Cycles modifier, so it loops on any frame. The armature's `me3_ambient_pose` property names it, and `me3_ambient_vignette` names the vignette's Kismet sequence. Apart from skeletal props, the option only has an effect with **Characters** on.
 
 ### What a level import builds
 
@@ -121,9 +139,9 @@ Blender handles at most 64 light-linking collections in a scene, and at most 64 
 
 **Shared meshes.** Identical meshes share one mesh datablock across instances, and skeletal props share their armature too. Some instances have their own per-vertex data: painted vertex colours, and vertex light-maps. Those instances still use the shared mesh. Each import keeps the per-instance values in hidden point-only `<level>_VertexData_*` objects. An **ME3 Color**, **ME3 me3_lightmap** or **ME3 me3_lightmap_dir** Geometry Nodes modifier on the instance adds them to its mesh as a colour attribute. Applying the modifier gives the object its own mesh with the colours baked in. As in the game, painted colours whose vertex count doesn't match the mesh are ignored.
 
-**Reuse across imports.** Later imports into the same `.blend` reuse the textures, materials and static meshes that earlier imports built, even after you save and reopen the file. So importing more sub-levels or a second character doesn't add `.001` copies. Each one carries an `me3_key` custom property that records the asset and the texture settings it was built with. Importing with a different **Max Tex Size**, or with materials off, builds separate copies. The key also records the version of the material graphs, so after an importer update that improves materials, a new import builds new materials and meshes instead of reusing the old ones.
+**Reuse across imports.** Later imports into the same `.blend` reuse the textures, materials and static meshes that earlier imports built, even after you save and reopen the file. So importing more sub-levels or a second character doesn't add `.001` copies. Each one carries an `me3_key` custom property that records the asset and the texture settings it was built with. Importing with a different texture size, or with materials off, builds separate copies. The key also records the version of the material graphs, so after an importer update that improves materials, a new import builds new materials and meshes instead of reusing the old ones.
 
-**Time and memory.** A large map with characters and Light-Maps on takes about 30 to 80 seconds and 4 to 7 GB of memory. The first import after a restart also waits for the disk: from an external hard disk, `BIOA_LAV00` took 95 seconds the first time and 29 once Windows had the files cached. In a crowded level, a good part of the memory is the characters and their animation. If memory runs short, keep **Ignore Characters** on, turn **Ambient Poses** off, or tick fewer sub-levels.
+**Time and memory.** A large map with characters and Light-Maps on takes about 30 to 80 seconds and 4 to 7 GB of memory. The first import after a restart also waits for the disk: from an external hard disk, `BIOA_LAV00` took 95 seconds the first time and 29 once Windows had the files cached. In a crowded level, a good part of the memory is the characters and their animation. If memory runs short, leave **Characters** off, turn **Characters Play Their Idles** off, or tick fewer sub-levels.
 
 ### Baked lighting
 
@@ -145,22 +163,24 @@ The game lights a level almost entirely with its light-maps. Its lights mostly l
 2. **Remove the world light.** In **Properties > World > Surface**, set **Strength** to 0 (or the colour to black). Blender's default grey world adds ambient light to every surface, but in the game the light-maps already hold the sky light.
 3. **Use the Standard view transform.** In **Properties > Render > Color Management**, set **View Transform** to **Standard**. AgX and Filmic compress bright values, so light-maps look flat and grey with them.
 4. **Look in Rendered shading with EEVEE.** Press Z > Rendered in the viewport (**Render Engine: EEVEE**). Material Preview uses its own studio lighting, not the scene's, so it can't show the in-game look.
-5. **Show the volumetrics if you want them.** With **Hide Volumetrics** on (the default), light shafts, glow shells and fog sheets are hidden in the viewport but still render. Select them in the Outliner and press Alt+H, or import with the option off, to see them in the viewport too.
+5. **Show the volumetrics if you want them.** With **Hide Volumetrics in the Viewport** on (the default), light shafts, glow shells and fog sheets are hidden in the viewport but still render. Select them in the Outliner and press Alt+H, or import with the option off, to see them in the viewport too.
 
 Then adjust to taste:
 
 - **Overall brightness:** the *Strength* value inside the **ME3 Baked Light** node group scales every light-map in the file at once. To reach it, open any `_LM` material and press Tab on the group.
 - **Cycles** shows the same look. The light-map emission is kept out of diffuse bounces, so it doesn't light the level a second time. Keep the world at 0 there too.
 - **EEVEE warnings:** levels with hundreds of shadow-casting lights print *Shadow buffer full* in the console. This only affects the shadows of characters and other objects the lights still reach, because light-mapped surfaces carry their shadows in the light-maps.
-- **Characters** imported with the level (Ignore Characters off) are lit by the level's lights, as in the game. Characters imported on their own have no lights, so add a sun or an HDRI world.
+- **Characters** imported with the level (**Characters** on) are lit by the level's lights, as in the game. Characters imported on their own have no lights, so add a sun or an HDRI world.
 
 ## Browsing assets
 
-After a scan, the **Browse** buttons list the game's models by category as well as its levels, each with a count. Pick a category, then:
+After a scan, the browse drop-down lists the game's models by category as well as its levels. To find something by name, pick **Everything** and type: `atlas`, `garrus`, `shuttle`, `omni-tool`. It searches every category at once, whole characters first.
 
-1. Narrow the list with the **group** drop-down above it (*Assault Rifles*, *Furniture*, *Asari* …) or the search field, which matches the name, the object path and the group.
+To look through a category instead, pick it, then:
+
+1. Narrow the list with the **group** drop-down next to it (*Assault Rifles*, *Furniture*, *Cerberus* …) or the search field. The search looks for each word you type, in any order, in the name, the object path and the group: `cerberus atlas` and `atlas cerberus` find the same. When other categories or groups hold more of it, **Show N in All Assets** lists them.
 2. Click an asset to see where it comes from: its object path (`BIOG_WPN_ASL_R.ASLi.WPN_ASLi_MDL`) and the package it is read from, with how many other packages carry a copy.
-3. Click **Import <asset>**, or tick several and click **Import N Ticked Assets**. **All**, **None** and **Invert** act on the assets shown.
+3. Click **Import <asset>**, or tick several and click **Import N Ticked Assets**. The two buttons next to the search field tick or untick the assets shown. In **Everything**, ticked assets stay in the list when you search for something else, so you can collect them from several searches.
 
 Assets go into a collection named after their category (`ME3 Weapons`, `ME3 Characters`) and sit at the 3D cursor, side by side along X when there are several. Each mesh object records where it came from in its `me3_package` and `me3_path` custom properties.
 
@@ -168,7 +188,8 @@ Assets go into a collection named after their category (`ME3 Weapons`, `ME3 Char
 
 | Category | What it lists | Groups |
 | --- | --- | --- |
-| Characters | Whole characters (squad mates' and enemies' packages, `BioH_Liara_00`, `SFXPawn_Banshee`), and character parts: bodies, heads, hair and headgear | Squad & Henchmen, Shepard, Enemies & NPCs, Multiplayer, then the parts by race: Human Male, Human Female, Asari, Turian, Krogan, Reaper Forces, Crowds … |
+| Characters | Whole characters, by name: the Atlas, a Geth Trooper, Garrus in each of his outfits, the Citadel's Harkin. Body, head, hair, helmet and armour, put together as the game does | Squad, the factions (Cerberus, Reapers, Geth, Collectors, Mercenaries …), Creatures, Mechs & Drones, then the NPCs of each place (*NPCs: Citadel*) |
+| Character Parts | The single meshes characters are made of: bodies, heads, hair, headgear, armour pieces. One that only a few characters wear has their name after it: `CRB_ATA_NKDa_MDL (Atlas)` | By race: Human Male, Human Female, Asari, Turian, Krogan, Reaper Forces, Crowds …, and Armour Pieces |
 | Weapons | Guns, heavy weapons, melee weapons, shields and turrets. A weapon the game names gets its name after the mesh: `WPN_ASLi_MDL (Argus)` | Assault Rifles, Pistols, SMGs, Shotguns, Sniper Rifles, Heavy Weapons, Melee, Weapon Mods (barrels, scopes, lasers) … |
 | Vehicles | Ships, shuttles, fighters, trucks, cars, the Mako | Starships, Shuttles & Pods, Fighters, Ground Vehicles, Cars & Skycars, Other Vehicles |
 | Props | Placeable objects | Furniture, Crates, Containers, Doors, Terminals & Screens, Industrial, Decoration, Plants & Foliage, Corpses, Cover & Barriers … (the first game: Interactive, Standard, Physics …) |
@@ -180,53 +201,57 @@ Assets go into a collection named after their category (`ME3 Weapons`, `ME3 Char
 
 The categories come from BioWare's naming of the packages a mesh was made in: `BIOG_<race>_<part>_*` and `<RACE>_<PART>_*` meshes are characters, `BIOG_WPN_*` weapons, `BioApl_Veh_*` vehicles, `BioApl_<family>_*` props, `BioS_*` and a level's own meshes architecture, `BioVFX_*` effects. A mesh cooked into many packages is listed once, and read from the smallest package that holds it. A cutscene's own objects and AnimSets are left out: they import with their cutscene.
 
-A **whole character** (the person icon) imports every model in its package, as **File → Import → Mass Effect Models** does: the body, head, hair and headgear bound to the body's armature, and the powers' effect meshes in an excluded `<package>_EffectMeshes` collection. In Mass Effect 1 these packages hold only the head, because the game adds the body while it runs: `BIOG_Turian_Hench_C` is Garrus's head, breather and visors, and no animation set fits it. Tali's package has no meshes, so she isn't listed. A **part** imports that one mesh, and with **With What It Is Worn With** (on by default) the parts the game puts together with it: a body brings its head and hair, a head or hair brings its body and the rest. The others are bound to the body's armature, so they move with it. The sidebar names them under the selected part (*Worn with: ARIA_HED_MDL*). They come from the game's own actors: a head is put on a body by its component's `ParentAnimComponent`, and the set of parts most actors wear with that part is used. Names don't tell: Aria's body `ASA_ARM_ARA_MDL` wears `ARIA_HED_MDL`. A part no actor wears with others (one-piece armour, Reapers, geth, crowd meshes, most of the unused `_old` and `Review` meshes) is imported alone. In the Legendary Edition's Mass Effect 3, 223 of the 813 character parts have an outfit. A generic outfit (a civilian's clothes) brings the base head the game morphs into each NPC's face, not a particular face.
+A **whole character** is built from the template the game spawns it from, in a collection named after it:
+
+- In the third game, that is an actor archetype (`Char_Enemies.Archetypes.Cerberus.Atlas`), with its mesh components and its armour. The armour pieces no mesh component holds (the Atlas's canopy and plates, the Guardian's shield, the Engineer's turret pack, the Phantom's sword) are parented to their bones, so they move with the animation. What the game shows only once a character is damaged, such as the Atlas's broken canopy, is left out, and so is an Atlas's pilot, who is a character of their own (*Assault Trooper Pilot*).
+- In the first two games, it is a pawn type (`BIOG_Geth_C.Geth.MIN_GethTrooper`), whose appearance names its body, head and hair.
+
+The names come from the templates' own, tidied: *Geth Trooper - Elite*, *Harkin*. Words after a dash say what a copy is for (*Conversation*, *Decoration*) or its rank. Copies with the same name in one group have their place or package in brackets. Shepard isn't listed among the third game's characters, because the game puts the player together from the save: the bodies and heads are under **Character Parts**. Characters drawn only with effects (the Collectors' seeker swarms) aren't listed either. A few character packages without such a template are listed whole: importing one brings in every model in its package.
+
+A **character part** imports that one mesh, and with **Whole Outfits** (a preference, on by default) the parts the game puts together with it: a body brings its head and hair, a head or hair brings its body and the rest. The others are bound to the body's armature, so they move with it. The sidebar names them under the selected part (*Worn with ARIA_HED_MDL*). They come from the game's own actors: a head is put on a body by its component's `ParentAnimComponent`, and the set of parts most actors wear with that part is used. Names don't tell: Aria's body `ASA_ARM_ARA_MDL` wears `ARIA_HED_MDL`. A part no actor wears with others (one-piece armour, Reapers, geth, crowd meshes, most of the unused `_old` and `Review` meshes) is imported alone. A generic outfit (a civilian's clothes) brings the base head the game morphs into each NPC's face, not a particular face.
 
 A **prefab** imports its meshes, skeletal meshes and lights as the level import builds them, in a collection of its own, all parented to one empty at the prefab's origin: the point where a level places it. Move or turn that empty to move the whole group. Actors the prefab hides (its Kismet shows them during play) go into an excluded `<prefab>_Hidden` collection. Particle effects, triggers, path nodes and other actors with nothing to see are not built, so only prefabs with a mesh or a light are listed: 94 in the Legendary Edition's Mass Effect 3, 346 in Mass Effect 2 and 125 in Mass Effect 1. In Mass Effect 1, 37 of those import nothing, because the objects in them name no mesh of their own. You don't need the Prefabs list to get the prefabs a level places, because a level import already builds them. Characters in a prefab come in as a level import builds them: the second game's lite pawns (`Skel_Asari_Drinking`) without the head the game gives them while it runs.
 
 **Animations** can't be imported on their own, because they play on an armature. Pick an animation set and click **Show Sequences**: the **Animations** panel below lists its sequences, ready to import onto the selected armature. The sets include the third game's loose sets: most of its character animation is cooked without an AnimSet, as `<set>_<sequence>` AnimSequences sharing a `BioAnimSetData`, and each such set is listed under its own name (`RPR_BRT_CB_Brute`, `HMM_CB_PistolDraw`).
 
-**Importing a character lists its animations.** After a character import, its armature is selected and the **Animations** panel lists the animation sets made for its skeleton: first those cooked into the character's own package (a star marks them), with their sequences ready to tick, then every other set in the install whose bones it has, the character's own race first, then the human sets its race plays (an asari: `HMF_*`). You don't need to know which package holds them. See [Animations panel](#cutscenes-conversations-and-animations-in-the-sidebar).
+**Importing a character lists its animations.** After a character import, its armature is selected and the **Animations** panel, below the list, shows the animation sets made for its skeleton: first those cooked into the character's own package (a star marks them), with their sequences ready to tick, then every other set in the install whose bones it has, the character's own race first, then the human sets its race plays (an asari: `HMF_*`). You don't need to know which package holds them. See [Animations panel](#cutscenes-conversations-and-animations-in-the-sidebar).
 
 ### Asset import options
 
-Under **Import Options**, below the list. These are separate from the level options:
+**Materials** and the texture size are below the Import button. The rest are in the [preferences](#preferences), under **Characters, Weapons and Props**:
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| Materials & Textures | On | Build node materials and pack textures |
-| Max Tex Size | 2048 | Largest mip imported: 512 to 4096 px. Higher than the levels' default, since a single asset is usually seen up close |
-| Sockets | On | Shown for characters, weapons and vehicles. Adds each skeletal mesh's sockets (where the game attaches weapons, props and effects) as empties on their bones |
-| Split into Parts | Off | Shown with Sockets. Each skeletal mesh comes in as one object per bone, so its parts can be selected on their own: see [Splitting a model into parts](#splitting-a-model-into-parts) |
-| With What It Is Worn With | On | Character parts: also import the parts the game puts together with it (a body's head and hair, a head's body), bound to the body's armature |
-| Bind Parts to the Body | On | Whole characters: bind the head, hair and headgear to the body's armature |
-| Hide Effect Meshes | On | Whole characters: put the powers' effect meshes in an excluded collection |
-| Prefab at the Origin | Off | Prefabs: move the prefab's empty so its meshes are centred on the origin and stand on it, instead of where the prefab's saved actors put them, which can be their place in the level the prefab was made from. The 3D cursor, if on, then moves it from there |
-| At the 3D Cursor | On | Place the assets at the 3D cursor, else at the world origin |
-| Side by Side | On | Several assets: line them up along X, half a metre apart, instead of on top of each other |
+| Materials | On | Build node materials and pack textures. The size next to it is the largest mip imported: 512 to 4096 px, 2048 by default. Higher than the levels' default, since a single asset is usually seen up close |
+| Place at the 3D Cursor | On | Place the assets at the 3D cursor, else at the world origin |
+| Several Side by Side | On | Several assets: line them up along X, half a metre apart, instead of on top of each other |
+| Prefabs at the Origin | Off | Prefabs: move the prefab's empty so its meshes are centred on the origin and stand on it, instead of where the prefab's saved actors put them, which can be their place in the level the prefab was made from. The 3D cursor, if on, then moves it from there |
+| Sockets | On | Adds each skeletal mesh's sockets (where the game attaches weapons, props and effects) as empties on their bones |
+| Split into Parts | Off | Each skeletal mesh comes in as one object per bone, so its parts can be selected on their own: see [Splitting a model into parts](#splitting-a-model-into-parts) |
+| Whole Outfits | On | Character parts: also import the parts the game puts together with it (a body's head and hair, a head's body), bound to the body's armature |
 
 ### The asset index
 
-Sorting the models means reading the name and export tables of every package, about 6,500 for the Legendary Edition's Mass Effect 3. **Scan Game Installation** starts this in the background the first time. A progress bar under the scan button shows it, and the level list can be used meanwhile. It takes 30 to 90 seconds, depending on the game and the disk: after the tables, it reads the bone names of each animation set (a few hundred packages read whole), then the components of the packages holding two character parts or more, for the outfits (about 800 packages). The **Cutscenes** and **Conversations** panels also use the index, to know which of a map's packages hold cutscenes and start conversations; the **Animations** panel, to know which animation sets fit an armature.
+Sorting the models means reading the name and export tables of every package, about 6,500 for the Legendary Edition's Mass Effect 3. **Scan Game Installation** starts this in the background the first time. A progress bar in the sidebar shows it, and the level list can be used meanwhile. It takes 30 to 90 seconds, depending on the game and the disk: after the tables, it reads the bone names of each animation set (a few hundred packages read whole), then the components of the packages holding two character parts or more, for the outfits (about 800 packages). The **Cutscenes** and **Conversations** panels also use the index, to know which of a map's packages hold cutscenes and start conversations; the **Animations** panel, to know which animation sets fit an armature.
 
 **Legendary Edition: no wait.** The add-on comes with the index of each of the Legendary Edition's three games (`asset_indexes/`, about 320 KB). The first scan uses it when the install's packages are the ones it was built from: the same names and sizes, whatever the folder. That holds for an unmodded Steam or EA App install, in any language. A modded install (a `DLC_MOD_*` folder, replaced packages) doesn't match, so its index is read as above. The report says where the index came from: *shipped with the add-on*, *from the cache*, or the time the read took.
 
-The index is then saved in the extension's user folder (`extensions/.user/user_default/io_scene_me3/asset_index`), one file per game install, and later scans load it in a fraction of a second. It is read again by itself when the install's packages change (a DLC added, a mod installed). To read it again anyway, click the refresh button next to the asset count. The cross button cancels a running read.
+The index is then saved in the extension's user folder (`extensions/.user/user_default/io_scene_me3/asset_index`), one file per game install, and later scans load it in a fraction of a second. It is read again by itself when the install's packages change (a DLC added, a mod installed). To read it again anyway, unfold the game at the top of the sidebar and click the refresh button next to the asset count. The cross button cancels a running read.
 
 ### Scans carry over
 
-The add-on remembers the installs you scanned (`scans.json` in the same folder). A scene without a level list gets the scan back when the sidebar is first drawn for it: a new scene, a new file, or a new Blender session. It takes the install its **Game Directory** and **Game** settings name. With **Game** on *Auto* it takes the folder's latest scan (so a Mass Effect 1 scan of a Legendary Edition folder stays Mass Effect 1). With no folder set in the scene or the preferences, it takes the latest scan and fills those two settings in. A saved `.blend` keeps its lists, ticks included, and gets its asset index back the same way.
+The add-on remembers the installs you scanned (`scans.json` in the same folder). A scene without a level list gets the scan back when the sidebar is first drawn for it: a new scene, a new file, or a new Blender session. It takes the install its **Folder** and **Game** settings name. With **Game** on *Auto* it takes the folder's latest scan (so a Mass Effect 1 scan of a Legendary Edition folder stays Mass Effect 1). With no folder set in the scene or the preferences, it takes the latest scan and fills those two settings in. A saved `.blend` keeps its lists, ticks included, and gets its asset index back the same way.
 
 Carrying a scan over only loads what is stored: the index from the cache (or the shipped one). If the install changed since, or the read never finished, the scene stays empty until you click **Scan Game Installation**. A game you never scanned in that folder isn't carried over.
 
 ## File → Import menu
 
-The first three are at the bottom of the sidebar too, in the closed **Import From Files** panel: you need them only for a `.pcc` outside the scanned install, such as a mod's. Cutscenes and conversations have [panels of their own](#cutscenes-conversations-and-animations-in-the-sidebar).
+You need these only for a `.pcc` outside the scanned install, such as a mod's. The sidebar imports everything else.
 
 | Menu entry | Operator | What it imports |
 | --- | --- | --- |
 | Mass Effect Level (.pcc) | `import_scene.me3_level` | Same as the sidebar level import, but for a `.pcc` you pick on disk |
-| Mass Effect Models (.pcc) | `import_scene.me3_models` | Every `StaticMesh` and/or `SkeletalMesh` in the package, into a `<package>_Models` collection |
+| Mass Effect Models (.pcc) | `import_scene.me3_models` | The whole characters in the package, or every `StaticMesh` and/or `SkeletalMesh` in it, into a `<package>_Models` collection |
 | Mass Effect Animations (.pcc) | `import_scene.me3_animset` | Every `AnimSequence` in the package's AnimSets, as Actions on the **active armature** |
 | Mass Effect Cutscene (.pcc) | `import_scene.me3_cutscene` | A Matinee cutscene's cameras, camera cuts, characters, props, light rigs, moved actors, emitters, keyed materials and lights |
 | Mass Effect Conversation (.pcc) | `import_scene.me3_conversation` | A stage conversation's lines from a level package, with the stage's cameras and the performers on their marks |
@@ -239,6 +264,7 @@ Each entry reads the picked file with the game install it lies in (base game, DL
 
 | Option | Default | Effect |
 | --- | --- | --- |
+| Whole Characters | On | A package with character templates (`SFXPawn_Atlas`, `BioH_Liara_00`) gives its characters, one per outfit, side by side and put together as the game does. Its other meshes go into an excluded `<package>_OtherMeshes` collection. Off, or in a package without templates, every mesh is imported as it is |
 | StaticMeshes / SkeletalMeshes | On | Which mesh types to import |
 | Link Character Parts to Body Armature | On | Binds head, hair and headgear to the body rig via `ParentAnimComponent` |
 | Sockets | On | Adds each SkeletalMesh socket (the points the game attaches weapons, props and effects to) as an empty parented to its bone |
@@ -252,7 +278,7 @@ Character packages (`BioH_*`) also hold VFX meshes for powers (shockwaves, bioti
 
 #### Splitting a model into parts
 
-A skeletal mesh is one object, skinned to its armature through a vertex group per bone. With **Split into Parts** (here and in the sidebar's asset options), it comes in as one object per bone instead, named `<mesh>_<bone>` (`WPN_ASLa_MDL_Butt`, `CRB_ATA_NKDa_MDL_LeftArm`) and parented to the armature. Click one in the Outliner or the viewport to select, hide, move or export that piece alone.
+A skeletal mesh is one object, skinned to its armature through a vertex group per bone. With **Split into Parts** (here and in the preferences), it comes in as one object per bone instead, named `<mesh>_<bone>` (`WPN_ASLa_MDL_Butt`, `CRB_ATA_NKDa_MDL_LeftArm`) and parented to the armature. Click one in the Outliner or the viewport to select, hide, move or export that piece alone.
 
 Each face goes to the bone whose vertex group weights its three corners most. The parts keep their skin weights, materials, UVs and normals, so they pose and animate exactly as the whole mesh did. Each part has only the vertex groups of the bones that move it. Vertices on a cut are doubled, one copy per part. A mesh on a single bone stays whole. Static meshes have no vertex groups, so they stay whole too.
 
@@ -264,6 +290,8 @@ How useful the parts are depends on the model:
 The objects carry `me3_part_bone` (the bone) and `me3_part_of` (the mesh's name). To put a model back together, select its parts and **Join** them (Ctrl+J): the vertex groups merge by name. The doubled vertices on the cuts stay doubled.
 
 ### Animations
+
+The sidebar's **Animations** panel uses the same options, set in the [preferences](#preferences).
 
 | Option | Default | Effect |
 | --- | --- | --- |
@@ -362,12 +390,12 @@ The options are the cutscene options above (*Starting Poses* and *Gestures* amon
 
 ## Cutscenes, conversations and animations in the sidebar
 
-Cutscenes and conversations play in a map: their cameras and actors are placed in its coordinates, and they key its lights and materials. So the **Cutscenes** and **Conversations** panels start from the map picked under **Browse: Levels** and walk through numbered steps.
+Cutscenes and conversations play in a map: their cameras and actors are placed in its coordinates, and they key its lights and materials. So the **Cutscenes** and **Conversations** panels start from the map picked in the **Levels** list and walk through numbered steps.
 
 **Cutscenes**
 
-1. **Map.** The map picked in the level list. The panel says whether it is already in the scene. If not, **Import <map> First** imports it with the level options, which is what the cutscene needs to look right.
-2. **Package.** The map's packages that hold Matinee sequences, from the [asset index](#the-asset-index), each with how many of its sequences have cameras (`BioD_ProEar_140Invasion: 1 with cameras`). Packages whose sequences have no camera are dimmed. Picking one lists its cutscenes. For a package of another map, or a `.pcc` file outside the install, open **Another Package or File**, type its name or path and click **List Cutscenes**.
+1. **Map.** The map picked in the level list. The panel says whether it is already in the scene. If not, import it first: the cutscene needs its lights and materials to look right.
+2. **Package.** The map's packages that hold Matinee sequences, from the [asset index](#the-asset-index), each with how many of its sequences have cameras (the number with the camera). Packages whose sequences have no camera are dimmed. Picking one lists its cutscenes. For a package of another map, or a `.pcc` file outside the install, open **Another Package or File**, type its name or path and click the button next to it.
 3. **Cutscene.** Each is listed with its length, cameras and cuts. Many packages also hold Matinee sequences without a camera (the mortar hits and action stations in `BioD_Cat002_100Intro`, Anderson's moves in `BioD_ProEar_400`). The camera button next to the search field hides them, and is on by default. Pick one and click **Import Cutscene…**.
 
 The dialog groups the [cutscene options](#cutscenes) by what they decide: **Timeline & Cameras**, **Cast** (who appears), **Shepard** (whom the game fills in), **Lighting & Materials** (what it keys in the imported level) and **Textures**.
@@ -383,28 +411,34 @@ The dialog's title names the line or the conversation, and its options are the c
 
 **Animations**
 
-1. **Character.** Select a character's armature, or a mesh bound to it: the panel follows the selection, so with several characters in the scene it always lists the selected one's. A character imported from the sidebar is selected at once. Selecting something else (a camera, a prop, nothing) keeps the last list. The first selection of a character reads its package (a fraction of a second for a level's character), and later ones are instant. **Find Animations** (the magnifier) lists it again, for instance after the asset index changed. The list shows the animation sets made for its skeleton, with their sequence count and group:
+1. **Character.** Select a character's armature, or a mesh bound to it: the panel follows the selection, so with several characters in the scene it always lists the selected one's. A character imported from the sidebar is selected at once. Selecting something else (a camera, a prop, nothing) keeps the last list. The first selection of a character reads its package (a fraction of a second for a level's character), and later ones are instant. The refresh button lists it again, for instance after the asset index changed. The list shows the animation sets made for its skeleton, with how many sequences each has:
    - first, those cooked into its own package (starred): the character's package, or the level it stands in;
    - then the scanned install's other sets whose bones it has (the [asset index](#the-asset-index)), with the sets of its own race code first (`HMF_*` for a human female), then the human sets its race is animated with (the third game has no asari or quarian character sets: they play the human female `HMF_*` sets; turians, salarians, drell and krogan also play the human male `HMM_*` ones), then the other human sets, then everything else that fits (creatures, crowds).
 
    A set fits when at least half of its tracks are the armature's bones, and it keys at least 8 of them, or half the rig. A door's single `Root` track doesn't count as a character animation. The third game's humanoids (humans, asari, turians, krogan) share one skeleton, so hundreds of sets fit them; type in the filter to narrow the list.
-2. **Sequences.** Click a set: its sequences are listed from its package, filtered to that set (clear the filter to see the package's other sets). For a character's own package, the sequences of all its fitting sets are listed at once. **All**, **None** and **Invert** act only on the sequences shown.
+2. **Sequences.** Click a set: its sequences are listed from its package, filtered to that set (clear the filter to see the package's other sets). For a character's own package, the sequences of all its fitting sets are listed at once. The two buttons next to the search field tick or untick the sequences shown.
 
    **Click a sequence to preview it.** With **Preview on Click** on (the default), clicking a sequence's name plays it on the armature at once, looping, without importing it. The scene's frame range is fitted to it. Clicking another replaces the preview. Ticking a box does not preview. With the option off, use **Preview**. While a sequence previews, the panel shows play/pause, a jump back to the start and the current frame, and two buttons:
    - **Keep** makes the preview an imported Action, saved with the file.
    - **✕** (Stop Preview) removes it, stops playback, and gives the armature back the Action it had and the scene its frame range.
 
    The preview is an Action named `Preview <set>.<sequence>` with no fake user. Importing replaces it.
-3. Click **Import N Sequence(s) onto *armature***. The options are the same as in [Animations](#animations).
+3. Tick the sequences to keep and click **Import N Sequences**. The options are the same as in [Animations](#animations).
 4. **Actions on *armature*.** The Actions imported (or kept) onto the armature are listed below. Click one to play it: it becomes the armature's Action, and the scene's frame range is fitted to it. The same play/pause row is under the list. Actions imported before version 1.3 are listed only while they are the armature's Action.
 
-Under **Another Package or File**, set **Package** (a package name, such as `BioH_Liara_00`, or a `.pcc` path) and click **List Sequences** to list every set of any package. **Browse: Animations** → **Show Sequences** does the same for one set.
+Under **Another Package or File**, set **Package** (a package name, such as `BioH_Liara_00`, or a `.pcc` path) and click the button next to it to list every set of any package. **Show Sequences**, on a set picked in the **Animations** category, does the same for one set.
 
 ## Typical character workflow
 
-1. Scan, pick **Browse: Characters**, choose the *Squad & Henchmen* group and import `BioH_Liara_00` (or use **File → Import → Mass Effect Models** on `BIOGame\CookedPCConsole\BioH_Liara_00.pcc`).
-2. The resulting `*_Armature` is selected, and the **Animations** panel lists the sets made for it: Liara's own package's first, ready to tick, then every other set her skeleton fits (*Human Female* first).
-3. Click a sequence to watch it play; **Keep** the ones you want, or tick them and click **Import N Sequence(s)**. Kept and imported sequences are listed under **Actions**, where clicking one plays it again. For another set, click it in the list. Or use **File → Import → Mass Effect Animations** (also under **Import From Files**, at the bottom of the sidebar) on a package with compatible sets.
+For example, the Cerberus Atlas:
+
+1. Scan the game, pick **Everything** and type `atlas`. The first hit, *Atlas* (Cerberus), is the whole mech. Click **Import Atlas**.
+2. Its armature is selected, and the **Animations** panel lists the 6 sets made for it. The starred ones are its own: click `CRB_ATA_CB_Atlas` for its combat moves (walking, turning, the rocket launch, the orbital drop).
+3. Click a sequence, such as `CB_WalkNorth`, to watch it play. **Keep** the ones you want, or tick several and click **Import N Sequences**. Kept and imported sequences are listed under **Actions on Atlas_Armature**, where clicking one plays it again.
+
+A squad mate works the same way: pick **Characters**, choose the *Squad* group, and import *Liara*. The sets of her own package come first, then every other set her skeleton fits (`HMF_*` first).
+
+For a package on disk, use **File → Import → Mass Effect Models**, then **File → Import → Mass Effect Animations** with the armature selected.
 
 ## Conventions
 

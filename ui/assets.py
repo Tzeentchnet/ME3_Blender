@@ -3,7 +3,8 @@
 Scan Game Installation lists the levels at once and starts the asset index (me3_io.asset_index):
 from the cache when the install hasn't changed, else from the index shipped for an unmodded
 Legendary Edition game, else read in a background thread while the sidebar shows its progress.
-The scene's asset list holds the browsed category only.
+The scene's asset list holds the browsed category only; Everything lists what the search text finds
+in all of them, whole characters first.
 
 A character's armature lists the animation sets made for its skeleton (fill_rig_animations):
 those cooked into its own package first, then the index's whose bones it has; an imported
@@ -25,14 +26,15 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
 import bpy
-from bpy.props import EnumProperty
-from mathutils import Vector
+from bpy.props import EnumProperty, StringProperty
 
+from ..blender_import.character_builder import BODY_PROP, build_character
 from ..blender_import.level_builder import build_prefab, map_hint_packages
 from ..blender_import.material_builder import MaterialBuilder
 from ..blender_import.mesh_builder import EmptyMeshError, MeshBuilder
 from ..me3_io import asset_index as ai
 from ..me3_io.animation import list_anim_sets
+from ..me3_io.characters import template_ref
 from ..me3_io.diagnostics import note_issue
 from ..me3_io.game import pick_install
 from .operators import (
@@ -48,9 +50,14 @@ from .operators import (
     list_anim_sequences_into,
     refresh_sublevel_list,
 )
+from .placing import Placer, center_prefab
+from .settings import get_settings
 
-# The browser's views: the levels, then the index's categories
+# The browser's views: the levels, the index's categories, and a search through all of them
 LEVELS = "LEVEL"
+EVERYTHING = "ALL"
+# Everything lists this many of what the search finds: more is a search to refine, not to scroll
+MAX_FOUND = 300
 
 
 class _IndexJob:
@@ -229,7 +236,7 @@ def _scene_index_ready(scene, index: ai.AssetIndex, keep: bool = False) -> None:
 
     props = scene.me3_props
     ctx = scene_context(scene)
-    if props.browse != LEVELS and not (keep and props.asset_items and props.asset_items_category == props.browse):
+    if props.browse != LEVELS and not (keep and props.asset_items and not asset_list_stale(props)):
         fill_asset_items(props, index)
     try:
         refresh_map_packages(ctx, force=not keep)
@@ -358,6 +365,13 @@ def restore_scan(scene) -> str:
     if not listed:
         for name, value in settings.items():  # their update empties the lists, filled below
             setattr(props, name, value)
+    return _fill_scene(scene, ctx, res, job, listed)
+
+
+def _fill_scene(scene, ctx, res, job: _IndexJob, listed: bool) -> str:
+    """The levels (unless `listed`) and what waits for the index of a stored scan, in a scene."""
+    props = scene.me3_props
+    if not listed:
         fill_level_items(props, res)
         if props.active_level_index != 0:
             props.active_level_index = 0
@@ -372,6 +386,26 @@ def restore_scan(scene) -> str:
     return what
 
 
+def open_picked_game(scene) -> str:
+    """List the game the scene's folder and Game now name, when that takes no reading: it was
+    scanned before, or its index comes with the add-on. Returns what was listed ('' for nothing:
+    Scan reads it)."""
+    done = restore_scan(scene)
+    props = getattr(scene, "me3_props", None)
+    if done or props is None or len(props.level_items):
+        return done
+    ctx = scene_context(scene)
+    root, game = get_me3_root(ctx), get_game(ctx)
+    if not root or pick_install(root, game) is None:
+        return ""
+    res = get_resolver(root, game)
+    job = start_index(ctx, res, cache_only=True)
+    if job is None:
+        return ""
+    remember_scan(os.path.normpath(root), game)
+    return _fill_scene(scene, ctx, res, job, listed=False)
+
+
 # Scenes the sidebar has asked to restore this session (pointer, name)
 _RESTORE_TRIED: set = set()
 
@@ -383,18 +417,41 @@ def request_restore(scene) -> None:
     if tag in _RESTORE_TRIED:
         return
     _RESTORE_TRIED.add(tag)
+    _run_soon(scene, restore_scan, "restore the scan")
+
+
+def request_picked_game(scene) -> None:
+    """After the folder or the game changed: list it when that takes no reading."""
+    _run_soon(scene, open_picked_game, "list the picked game")
+
+
+def request_asset_list(scene) -> None:
+    """From the sidebar's draw: list the assets again, for another text or category."""
+    def fill(target) -> bool:
+        if not asset_list_stale(target.me3_props):
+            return False
+        fill_asset_items(target.me3_props, current_index(scene_context(target)))
+        return True
+
+    _run_soon(scene, fill, "list the assets")
+
+
+def _run_soon(scene, action, what: str) -> None:
+    """Run `action` on the scene from a timer (a draw and a property's update can't do everything),
+    then redraw the sidebars if it did something."""
+    pointer, name = scene.as_pointer(), scene.name
 
     def run():
-        target = next((s for s in bpy.data.scenes if s.as_pointer() == tag[0]), None)
+        target = next((s for s in bpy.data.scenes if s.as_pointer() == pointer), None)
         if target is not None:
             try:
-                if restore_scan(target):
+                if action(target):
                     _redraw_sidebars()
             except Exception as ex:  # a timer has nowhere to report
                 import traceback
 
                 traceback.print_exc()
-                print(f"[ME3] Could not restore the scan of scene {tag[1]}: {type(ex).__name__}: {ex}")
+                print(f"[ME3] Could not {what} in scene {name}: {type(ex).__name__}: {ex}")
         return None
 
     bpy.app.timers.register(run, first_interval=0.0)
@@ -417,6 +474,7 @@ _KIND_ICONS = {
     ai.KIND_SKELETAL: "ARMATURE_DATA",
     ai.KIND_ANIMSET: "ACTION",
     ai.KIND_PACKAGE: "OUTLINER_OB_ARMATURE",
+    ai.KIND_PAWN: "OUTLINER_OB_ARMATURE",
     ai.KIND_PREFAB: "OUTLINER_COLLECTION",
 }
 
@@ -425,27 +483,48 @@ def kind_icon(kind: str) -> str:
     return _KIND_ICONS.get(kind, "DOT")
 
 
+def _list_key(props) -> str:
+    """What the asset list is filled for: the category, or the text searched for in all."""
+    if props.browse != EVERYTHING:
+        return props.browse
+    return f"{EVERYTHING} {' '.join(ai.search_words(props.asset_filter))}"
+
+
+def asset_list_stale(props) -> bool:
+    return props.asset_items_category != _list_key(props)
+
+
 def fill_asset_items(props, index: Optional[ai.AssetIndex]) -> None:
-    """Put the browsed category's assets in the scene's list (ticks are dropped)."""
+    """Put the browsed category's assets in the scene's list, ticks dropped; for Everything, those
+    the text finds (the first MAX_FOUND), below the ones ticked in an earlier search."""
+    everything = props.browse == EVERYTHING
+    kept = {(it.kind, it.path) for it in props.asset_items if it.selected} \
+        if everything and props.asset_items_category.startswith(EVERYTHING) else set()
     props.asset_items.clear()
     props.active_asset_index = 0
     props.asset_items_category = ""
     if index is None or props.browse == LEVELS:
         return
+    if everything:
+        entries = [e for e in index.entries if (e.kind, e.path) in kept] if kept else []
+        entries += [e for e in index.search(props.asset_filter)[:MAX_FOUND] if (e.kind, e.path) not in kept]
+    else:
+        entries = [e for e in index.entries if e.category == props.browse]
     items = props.asset_items
-    for i, e in enumerate(index.entries):
-        if e.category != props.browse:
-            continue
+    for i, e in enumerate(entries):
         it = items.add()
         it.name = e.display
         it.object_name = e.name
         it.path = e.path
         it.kind = e.kind
+        it.category = e.category
         it.group = e.group
         it.package = e.package
         it.copies = e.copies
-    props.asset_items_category = props.browse
-    if props.asset_group != "ALL" and props.asset_group not in {e.group for e in index.entries if e.category == props.browse}:
+        it.search = e.search_text
+        it.selected = i < len(kept)
+    props.asset_items_category = _list_key(props)
+    if props.asset_group != "ALL" and props.asset_group not in {e.group for e in entries}:
         props.asset_group = "ALL"
 
 
@@ -461,7 +540,7 @@ def asset_group_items(self, context):
     """
     global _GROUP_ITEMS, _GROUP_FOR
     index = current_index(context) if context is not None else None
-    category = None if index is None or self.browse == LEVELS else self.browse
+    category = None if index is None or self.browse in (LEVELS, EVERYTHING) else self.browse
     if _GROUP_ITEMS and _GROUP_FOR[0] is index and _GROUP_FOR[1] == category:
         return _GROUP_ITEMS
     items = [("ALL", "All Groups", "Show every group of the category")]
@@ -478,18 +557,24 @@ def asset_group_items(self, context):
 
 
 def asset_filter(props):
-    """A test of whether the list shows an item, reading the group and filter text once.
+    """A test of whether the list shows an item, reading the group and filter text once: an item
+    shows when each word of the text is in its name, path or group.
 
     Read them once per pass, not per item: a category can list 7,000 assets, redrawn on every
     mouse move over the sidebar.
     """
+    if props.browse == EVERYTHING:  # the list is what the text found
+        return lambda item: True
     group = props.asset_group
-    text = props.asset_filter.strip().lower()
+    words = ai.search_words(props.asset_filter)
 
     def shown(item) -> bool:
         if group != "ALL" and item.group != group:
             return False
-        return not text or text in item.name.lower() or text in item.path.lower() or text in item.group.lower()
+        if not words:
+            return True
+        text = item.search or f"{item.name}\n{item.path}\n{item.group}".lower()  # (listed by an older version)
+        return all(w in text for w in words)
 
     return shown
 
@@ -497,6 +582,14 @@ def asset_filter(props):
 def shown_asset_items(props) -> list:
     shown = asset_filter(props)
     return [it for it in props.asset_items if shown(it)]
+
+
+def found_elsewhere(props, index: Optional[ai.AssetIndex], text: str, shown: int) -> int:
+    """How many assets the text finds in the whole index besides the `shown` ones: a search in one
+    category or group says so instead of coming up empty."""
+    if index is None or props.browse == EVERYTHING or not ai.search_words(text):
+        return 0
+    return max(0, len(index.search(text)) - shown)
 
 
 def ticked_or_active(props) -> list:
@@ -526,7 +619,7 @@ def target_armature(context):
 
 def _race_code(arm_obj) -> str:
     """The character code its meshes are named by (HMF_ARM_CTHa_MDL: hmf), or ''."""
-    for name in (arm_obj.get("me3_path", ""), arm_obj.name):
+    for name in (arm_obj.get(BODY_PROP, ""), arm_obj.get("me3_path", ""), arm_obj.name):
         token = str(name).rsplit(".", 1)[-1].split("_", 1)[0].lower()
         if token in ai.RACES:
             return token
@@ -768,6 +861,23 @@ class ME3_OT_select_assets(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class ME3_OT_search_everything(bpy.types.Operator):
+    bl_idname = "me3.search_everything"
+    bl_label = "Search Everything"
+    bl_description = "Search every category of the game's assets for this text"
+    bl_options = {"INTERNAL", "UNDO"}
+
+    text: StringProperty(default="", options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        props = context.scene.me3_props
+        props.asset_filter = self.text
+        props.browse = EVERYTHING
+        if asset_list_stale(props):
+            fill_asset_items(props, current_index(context))
+        return {"FINISHED"}
+
+
 def _category_label(category: str) -> str:
     return next((c[1] for c in ai.CATEGORIES if c[0] == category), category.title())
 
@@ -789,78 +899,12 @@ def _find_export(pkg, path: str):
     return exp
 
 
-def _roots(objs) -> list:
-    return [o for o in objs if o.parent is None]
-
-
-def _bounds(objs) -> Optional[Tuple[Vector, Vector]]:
-    """World-space box around the objects' meshes (their armatures and empties have no extent)."""
-    lo = Vector((float("inf"),) * 3)
-    hi = Vector((float("-inf"),) * 3)
-    found = False
-    for o in objs:
-        if o.type != "MESH":
-            continue
-        for corner in o.bound_box:
-            w = o.matrix_world @ Vector(corner)
-            lo = Vector(map(min, lo, w))
-            hi = Vector(map(max, hi, w))
-            found = True
-    return (lo, hi) if found else None
-
-
-def _center_prefab(context, root) -> None:
-    """Move a prefab's empty so its contents sit at the origin: the box around its meshes in the
-    view layer (not its excluded _Hidden actors, nor viewport-hidden volumetrics) centred in X and
-    Y, its bottom at Z = 0. Lights alone (no mesh) are centred on their mean location."""
-    context.view_layer.update()
-    in_layer = context.view_layer.objects
-    parts = [o for o in root.children_recursive if o.name in in_layer]
-    box = _bounds([o for o in parts if o.visible_get()]) or _bounds(parts)
-    if box is not None:
-        lo, hi = box
-        middle = Vector(((lo.x + hi.x) / 2.0, (lo.y + hi.y) / 2.0, lo.z))
-    elif parts:
-        middle = sum((o.matrix_world.translation for o in parts), Vector()) / len(parts)
-    else:
-        return
-    root.location -= middle
-    root["me3_prefab_offset"] = tuple(-middle)  # where the empty was moved from the prefab's origin
-
-
-class _Placer:
-    """Puts each imported asset at the 3D cursor, or in a row along +X from it."""
-
-    GAP = 0.5  # metres between assets in a row
-
-    def __init__(self, context, at_cursor: bool, row: bool) -> None:
-        self.context = context
-        self.origin = context.scene.cursor.location.copy() if at_cursor else Vector((0.0, 0.0, 0.0))
-        self.row = row
-        self.x = 0.0
-
-    def place(self, new_objects) -> None:
-        roots = _roots(new_objects)
-        if not roots:
-            return
-        self.context.view_layer.update()
-        box = _bounds(new_objects)
-        if self.row and box is not None:
-            lo, hi = box
-            shift = self.origin + Vector((self.x - lo.x, -(lo.y + hi.y) / 2.0, 0.0))
-            self.x += (hi.x - lo.x) + self.GAP
-        else:
-            shift = self.origin.copy()
-        for o in roots:
-            o.location += shift
-
-
 class ME3_OT_import_assets(bpy.types.Operator):
     bl_idname = "me3.import_assets"
     bl_label = "Import Assets"
     bl_description = (
-        "Import the ticked assets (or the selected one) into an ME3 <Category> collection, with the options "
-        "shown above"
+        "Import the ticked assets (or the selected one) into an ME3 <Category> collection. The add-on "
+        "preferences say how they are built and placed"
     )
     bl_options = {"REGISTER", "UNDO"}
 
@@ -876,13 +920,11 @@ class ME3_OT_import_assets(bpy.types.Operator):
         if any(it.kind == ai.KIND_ANIMSET for it in picked):
             self.report({"ERROR"}, "AnimSets are imported onto an armature: use Show Sequences")
             return {"CANCELLED"}
-        root = get_me3_root(context)
-        resolver = get_resolver(root, get_game(context))
-        category = props.asset_items_category or props.browse
-        col = _collection_for(context, category)
-        placer = _Placer(context, props.asset_at_cursor, props.asset_in_row and len(picked) > 1)
+        settings = get_settings(context)
+        resolver = get_resolver(get_me3_root(context), get_game(context))
+        placer = Placer(context, settings.asset_at_cursor, settings.asset_in_row and len(picked) > 1)
         mat_builder = (
-            MaterialBuilder(resolver=resolver, max_texture_size=int(props.asset_max_texture_size), import_textures=True)
+            MaterialBuilder(resolver=resolver, max_texture_size=int(settings.asset_max_texture_size), import_textures=True)
             if props.asset_materials
             else None
         )
@@ -891,6 +933,7 @@ class ME3_OT_import_assets(bpy.types.Operator):
         built = 0
         issues_all = None
         new_armatures = []
+        cols: list = []
         done_paths: set = set()  # the meshes built: a part another one's outfit brought is not built again
         wm = context.window_manager
         wm.progress_begin(0, len(picked))
@@ -901,18 +944,23 @@ class ME3_OT_import_assets(bpy.types.Operator):
                 for i, it in enumerate(picked):
                     wm.progress_update(i)
                     before = set(bpy.data.objects)
+                    col = _collection_for(context, it.category or props.browse)
+                    if col not in cols:
+                        cols.append(col)
                     try:
-                        if it.kind == ai.KIND_PACKAGE:
-                            ok = self._import_package(context, resolver, it, col, props)
+                        if it.kind == ai.KIND_PAWN:
+                            ok = self._import_character(resolver, mesh_builder, index, it, col, settings)
+                        elif it.kind == ai.KIND_PACKAGE:
+                            ok = self._import_package(context, resolver, it, col, settings, props.asset_materials)
                         elif it.kind == ai.KIND_PREFAB:
                             ok = self._import_prefab(
-                                context, resolver, mesh_builder, mat_builder, it, col, props.asset_prefab_centered
+                                context, resolver, mesh_builder, mat_builder, it, col, settings.asset_prefab_centered
                             )
                         else:
-                            parts = self._outfit(index, it, props)
+                            parts = self._outfit(index, it, settings)
                             if all(p[1].lower() in done_paths for p in parts):
                                 continue
-                            ok = self._import_outfit(resolver, mesh_builder, parts, col, props, done_paths)
+                            ok = self._import_outfit(resolver, mesh_builder, parts, col, settings, done_paths)
                     except Exception as ex:
                         note_issue(resolver, "asset", f"{it.package}.{it.path}", ex)
                         ok = False
@@ -932,7 +980,8 @@ class ME3_OT_import_assets(bpy.types.Operator):
         if issues_all is not None:
             issues_all.print_report("asset import")
         what = picked[0].name if len(picked) == 1 else f"{built} of {len(picked)} assets"
-        msg = f"Imported {what} into {col.name} in {time.perf_counter() - t0:.1f} s"
+        into = ", ".join(c.name for c in cols)
+        msg = f"Imported {what} into {into} in {time.perf_counter() - t0:.1f} s"
         if new_armatures:
             msg += self._animations(context, new_armatures[-1])
         _report_result(self, msg, issues_all)
@@ -960,20 +1009,38 @@ class ME3_OT_import_assets(bpy.types.Operator):
         return f"; {n} animation sets fit {arm_obj.name} ({own} its own): see Animations"
 
     @staticmethod
-    def _outfit(index, it, props) -> list:
+    def _outfit(index, it, settings) -> list:
         """The meshes to build for a picked mesh, as (package, path, kind, name): a character part
         with what the game puts together with it (asset_index.outfit_for), its body first; else
         the mesh alone."""
         alone = [(it.package, it.path, it.kind, it.object_name)]
-        if index is None or it.kind != ai.KIND_SKELETAL or not props.asset_outfit:
-            return alone
-        if (props.asset_items_category or props.browse) != "CHARACTER":
+        if index is None or it.kind != ai.KIND_SKELETAL or it.category != "PART" or not settings.asset_outfit:
             return alone
         parts = index.outfit_for(it.path)
         return [(e.package, e.path, e.kind, e.name) for e in parts] or alone
 
+    @staticmethod
+    def _import_character(resolver, mesh_builder, index, it, col, settings) -> bool:
+        """Build a whole character from the template the game spawns it from, in a collection of
+        its own (character_builder.build_character)."""
+        pkg = resolver.get_package(it.package)
+        if pkg is None:
+            raise FileNotFoundError(f"package {it.package} not found")
+        template = template_ref(pkg, it.path)
+        if template is None:
+            raise LookupError(f"{it.path} not found in {pkg.name}")
+        # Its materials' masters may be cooked only into other packages of the map
+        with resolver.hint_scope(map_hint_packages(pkg, resolver), tables_only=True):
+            arm_obj = build_character(
+                pkg, template, resolver, mesh_builder, col, it.name, sockets=settings.asset_sockets,
+                split_parts=settings.asset_split_parts, find_mesh=index.find_mesh if index is not None else None,
+            )
+        if arm_obj is None:
+            raise LookupError(f"{it.name}: its template names no body mesh")
+        return True
+
     @classmethod
-    def _import_outfit(cls, resolver, mesh_builder, parts, col, props, done_paths: set) -> bool:
+    def _import_outfit(cls, resolver, mesh_builder, parts, col, settings, done_paths: set) -> bool:
         """Build the first part, then the others bound to its armature."""
         arm_obj = None
         built = False
@@ -982,7 +1049,7 @@ class ME3_OT_import_assets(bpy.types.Operator):
                 continue
             done_paths.add(path.lower())
             try:
-                made = cls._import_mesh(resolver, mesh_builder, package, path, kind, name, col, props, arm_obj)
+                made = cls._import_mesh(resolver, mesh_builder, package, path, kind, name, col, settings, arm_obj)
             except Exception as ex:
                 if arm_obj is None:
                     raise  # the body: the outfit fails with it
@@ -995,7 +1062,7 @@ class ME3_OT_import_assets(bpy.types.Operator):
         return built
 
     @classmethod
-    def _import_mesh(cls, resolver, mesh_builder, package, path, kind, name, col, props, target_armature=None):
+    def _import_mesh(cls, resolver, mesh_builder, package, path, kind, name, col, settings, target_armature=None):
         """Build one mesh. Returns its armature (a skeletal mesh), True (a static mesh) or None
         (a skeletal mesh without vertices)."""
         pkg = resolver.get_package(package)
@@ -1006,10 +1073,10 @@ class ME3_OT_import_assets(bpy.types.Operator):
             raise LookupError(f"{path} not found in {pkg.name}")
         # Its materials' masters may be cooked only into other packages of the map
         with resolver.hint_scope(map_hint_packages(pkg, resolver), tables_only=True):
-            return cls._build_mesh(resolver, mesh_builder, pkg, exp, path, kind, name, col, props, target_armature)
+            return cls._build_mesh(resolver, mesh_builder, pkg, exp, path, kind, name, col, settings, target_armature)
 
     @staticmethod
-    def _build_mesh(resolver, mesh_builder, pkg, exp, path, kind, name, col, props, target_armature):
+    def _build_mesh(resolver, mesh_builder, pkg, exp, path, kind, name, col, settings, target_armature):
         if kind == ai.KIND_STATIC:
             mesh = mesh_builder.get_or_create_static_mesh(pkg, exp)
             obj = bpy.data.objects.new(name, mesh)
@@ -1019,14 +1086,14 @@ class ME3_OT_import_assets(bpy.types.Operator):
             return True
         try:
             arm_obj, _mesh_obj, _sk = mesh_builder.build_skeletal_mesh(
-                pkg, exp, col, target_armature=target_armature, split_parts=props.asset_split_parts
+                pkg, exp, col, target_armature=target_armature, split_parts=settings.asset_split_parts
             )
         except EmptyMeshError:
             return None
         if target_armature is None:
             arm_obj["me3_package"] = pkg.name
             arm_obj["me3_path"] = path
-        if props.asset_sockets:
+        if settings.asset_sockets:
             try:
                 mesh_builder.add_sockets(arm_obj, pkg, exp, col)
             except Exception as ex:
@@ -1050,23 +1117,22 @@ class ME3_OT_import_assets(bpy.types.Operator):
         if root is None:
             raise LookupError(f"{it.path}: no mesh or light to build")
         if centered:
-            _center_prefab(context, root)
+            center_prefab(context, root)
         print(f"[ME3] Prefab {it.path}: {stats.static_instances} static, {stats.skeletal_instances} skeletal, "
               f"{stats.lights} lights")
         return True
 
     @staticmethod
-    def _import_package(context, resolver, it, col, props) -> bool:
+    def _import_package(context, resolver, it, col, settings, materials: bool) -> bool:
         pkg = resolver.get_package(it.package)
         if pkg is None:
             raise FileNotFoundError(f"package {it.package} not found")
         outer = resolver.issues
         result = import_package_models(
             context, resolver, pkg,
-            static=True, skeletal=True, link_attachments=props.asset_link_parts, sockets=props.asset_sockets,
-            hide_effect_meshes=props.asset_hide_effects, split_parts=props.asset_split_parts,
-            materials=props.asset_materials,
-            max_texture_size=int(props.asset_max_texture_size), parent_collection=col,
+            static=True, skeletal=True, link_attachments=True, sockets=settings.asset_sockets,
+            hide_effect_meshes=True, split_parts=settings.asset_split_parts, materials=materials,
+            max_texture_size=int(settings.asset_max_texture_size), parent_collection=col,
         )
         if outer is not None:  # the package's own log, into the import's
             outer.entries.extend(result.issues.entries)
@@ -1125,6 +1191,7 @@ ASSET_CLASSES = (
     ME3_OT_rebuild_asset_index,
     ME3_OT_cancel_asset_index,
     ME3_OT_select_assets,
+    ME3_OT_search_everything,
     ME3_OT_import_assets,
     ME3_OT_show_asset_sequences,
     ME3_OT_find_rig_animations,

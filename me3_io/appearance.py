@@ -44,7 +44,7 @@ headgear replaces the head.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 from .asset_resolver import AssetResolver
 from .level import SkeletalMeshInstance, compose_ue3_matrix
@@ -64,6 +64,8 @@ ARMOR_CODES = {
 
 # The first game's squad mates: hench_<name> is the pawn type in BIOG_<name>_Hench_C
 SQUAD_TYPE_PREFIX = "hench_"
+# How a missing name ends when another model of the appearance stands in for it (PawnAppearance.missing)
+WORN_INSTEAD = " is worn instead)"
 
 
 @dataclass
@@ -127,6 +129,30 @@ def _armor_entry(body: PropertyCollection, armor: str) -> Optional[PropertyColle
     return None
 
 
+def _has_mesh(entry: PropertyCollection) -> bool:
+    return str(entry.get("m_meshPackageName", "") or "None").lower() != "none"
+
+
+def _dresses(body: Optional[PropertyCollection], armor: str, variant: int, config: int) -> List[Tuple[str, PropertyCollection, int, int]]:
+    """The bodies to try, as (armour type, its entry, model variant, material config): the one the
+    settings ask for; then, as some settings ask for a mesh the game doesn't have (a model variant
+    past the type's last, a type the appearance leaves empty), the type's first model, and the first
+    model of the appearance's other types."""
+    if body is None:
+        return []
+    asked = _armor_entry(body, armor)
+    out = []
+    if asked is not None and armor in ARMOR_CODES:
+        out.append((armor, asked, variant, config))
+        if variant:
+            out.append((armor, asked, 0, 0))
+    for entry in body.get("Armor") or []:
+        kind = str(entry.get("ArmorType", "")).upper() if isinstance(entry, PropertyCollection) else ""
+        if kind != armor and kind in ARMOR_CODES and _has_mesh(entry):
+            out.append((kind, entry, 0, 0))
+    return out
+
+
 def body_names(prefix: str, code: str, variant: int, config: int, mesh_package: str, material_package: str, materials: int) -> Tuple[str, List[str]]:
     """The body mesh's path and its materials' paths (see the module docstring)."""
     model = f"{code}{chr(ord('a') + variant)}"
@@ -136,8 +162,14 @@ def body_names(prefix: str, code: str, variant: int, config: int, mesh_package: 
     return mesh, mats
 
 
-def pawn_appearance(resolver: AssetResolver, pkg: ME3Package, type_exp: ExportEntry) -> PawnAppearance:
-    """The body, head and hair the game builds for a pawn type (see the module docstring)."""
+def pawn_appearance(
+    resolver: AssetResolver,
+    pkg: ME3Package,
+    type_exp: ExportEntry,
+    find_mesh: Optional[Callable[[str], Optional[Ref]]] = None,
+) -> PawnAppearance:
+    """The body, head and hair the game builds for a pawn type (see the module docstring).
+    `find_mesh` is asked for a body mesh that no package in reach has."""
     out = PawnAppearance(name=pkg.get_full_object_path(type_exp.uindex))
     tprops, _ = parse_export_properties(pkg, type_exp)
     appr_ref = _ref(resolver, pkg, tprops.get("m_oAppearance", 0))
@@ -155,30 +187,34 @@ def pawn_appearance(resolver: AssetResolver, pkg: ME3Package, type_exp: ExportEn
     armor = str(body_set.get("m_eArmorType", "ARMOR_TYPE_NONE")).upper() if body_set is not None else "ARMOR_TYPE_NONE"
     variant = _int(body_set, "m_nModelVariant")
     config = _int(body_set, "m_nMaterialConfig")
-    entry = _armor_entry(body, armor) if body is not None else None
-    code = ARMOR_CODES.get(armor, "")
-    if body is None or entry is None or not code:
-        out.missing.append(f"body ({armor})")
-    else:
+    wanted = ""  # the mesh the settings ask for, when the game's packages lack it
+    for armor, entry, variant, config in _dresses(body, armor, variant, config):
         variations = [v for v in entry.get("Variations") or [] if isinstance(v, PropertyCollection)]
         per = _int(variations[variant], "MaterialsPerVariation") if variant < len(variations) else 1
         mesh_path, mat_paths = body_names(
-            str(body.get("AppearancePrefix", "")), code, variant, config,
+            str(body.get("AppearancePrefix", "")), ARMOR_CODES[armor], variant, config,
             str(entry.get("m_meshPackageName", "")), str(entry.get("m_materialPackageName", "")), per,
         )
+        mesh = resolver.resolve_path(mesh_path, "SkeletalMesh")
+        if mesh is None and find_mesh is not None:
+            mesh = find_mesh(mesh_path)
+        if mesh is None:
+            wanted = wanted or mesh_path
+            continue
+        if wanted:
+            out.missing.append(f"{wanted} ({mesh[1].object_name}{WORN_INSTEAD}")
         out.armor = mesh_path.split(".")[1]
         out.material_config = config
-        mesh = resolver.resolve_path(mesh_path, "SkeletalMesh")
-        if mesh is None:
-            out.missing.append(mesh_path)
-        else:
-            mats: List[Optional[Ref]] = []
-            for path in mat_paths:
-                hit = resolver.resolve_path(path, "MaterialInstanceConstant")
-                if hit is None:
-                    out.missing.append(path)
-                mats.append(hit)
-            out.parts.append(AppearancePart("body", mesh, mats))
+        mats: List[Optional[Ref]] = []
+        for path in mat_paths:
+            hit = resolver.resolve_path(path, "MaterialInstanceConstant")
+            if hit is None:
+                out.missing.append(path)
+            mats.append(hit)
+        out.parts.append(AppearancePart("body", mesh, mats))
+        break
+    else:
+        out.missing.append(wanted or f"body ({armor})")
     if not out.parts:
         return out
 
