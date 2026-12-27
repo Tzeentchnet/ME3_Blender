@@ -766,4 +766,4 @@ Reported on the Atlas: `ADD_DG_Light_HitReact` crumpled the body, playing import
 48. Five of that audit's findings: materials of single imports (A1), graphs of masters in their own package (A3), Mass Effect 2's eyes (A4), one key per constant curve (S1) and poses made in a scene of their own (S2).
 49. Whole characters from the games' templates with their armour (A7), the search through everything, a shorter sidebar with its settings in the add-on preferences, and the levels' in-game names.
 50. Pictures for the README and the usage guide: renders of imported characters and levels from the three games (`docs/images/`), and labelled screenshots of the panels (`docs/ui/`). Release 1.5.0.
-51. Additive animations, no duplicate imports, removing imported animations, and a sidebar that no longer stalls playback.
+51. Additive animations, no duplicate imports, removing imported animations, and a sidebar that no longer stalls playback. Release 1.5.1.
