@@ -1,5 +1,10 @@
 # Mass Explorer
 
+<p align="center">
+  <img src="docs/images/hero.jpg" alt="A Cerberus Atlas mech and its pilot, rifle in hand, on a landing pad above snowy mountains at sunset">
+</p>
+<p align="center"><em>A Cerberus Atlas and its pilot on Firebase White. The map, the mech, the pilot and the rifle were all imported with the add-on<br>and posed with the game's own animations, then rendered in Blender (EEVEE) with a low sun and a few lights added.</em></p>
+
 **Mass Explorer** is a Blender 5.x extension that imports **Mass Effect Legendary Edition** (Mass Effect 1, 2 and 3) straight from an installed copy of the game. It parses the game's packages in pure Python and NumPy, so you don't need any external tools, converters or Legendary Explorer exports. It only imports: nothing is ever written back to game files.
 
 ## What it imports
@@ -17,6 +22,43 @@
 The original 2007 and 2010 PC releases of Mass Effect 1 and 2 are not supported. Mass Effect 3 (PC, 2012) is supported. To see what isn't imported yet, read [Limitations](USAGE.md#limitations).
 
 > Note: The add-on was once called *Mass Effect 3 Importer* and developed from there. Its extension id (`io_scene_me3`), operators (`import_scene.me3_*`), node groups (`ME3 …`) and custom properties (`me3_*`) keep those names, so existing scripts and `.blend` files keep working. It is not related to the ME3Explorer or Legendary Explorer modding tools.
+
+## Gallery
+
+All of these are imports from the Legendary Edition, rendered in EEVEE. Each character comes from a single import in the sidebar, and stands in one of the games' idle animations. The levels are lit only by their own lights and baked light-maps (see [Getting the in-game look](USAGE.md#getting-the-in-game-look)). Click a picture to enlarge it.
+
+<table>
+<tr>
+<td width="50%"><img src="docs/images/me1-characters.jpg" alt="Six first-game squad mates side by side: Kaidan, Ashley, Wrex, Garrus, Liara and Tali"></td>
+<td width="50%"><img src="docs/images/me1-citadel.jpg" alt="The Citadel's Presidium from the first game, with its lake, bridges and curved skyline"></td>
+</tr>
+<tr>
+<td><strong>Mass Effect 1:</strong> Kaidan, Ashley, Wrex, Garrus, Liara, Tali</td>
+<td><strong>Mass Effect 1:</strong> <em>Citadel: Presidium</em></td>
+</tr>
+<tr>
+<td><img src="docs/images/me2-characters.jpg" alt="Seven second-game squad mates side by side: Mordin, Thane, Grunt, Legion, Garrus, Tali and Zaeed"></td>
+<td><img src="docs/images/me2-illium.jpg" alt="Nos Astra on Illium from the second game, at dusk"></td>
+</tr>
+<tr>
+<td><strong>Mass Effect 2:</strong> Mordin, Thane, Grunt, Legion, Garrus, Tali, Zaeed</td>
+<td><strong>Mass Effect 2:</strong> <em>Illium: Nos Astra</em></td>
+</tr>
+<tr>
+<td><img src="docs/images/me3-characters.jpg" alt="Six third-game squad mates side by side: James, Liara, Javik, Garrus, Tali and Kaidan"></td>
+<td><img src="docs/images/me3-thessia.jpg" alt="The approach to the temple on Thessia from the third game"></td>
+</tr>
+<tr>
+<td><strong>Mass Effect 3:</strong> James, Liara, Javik, Garrus, Tali, Kaidan</td>
+<td><strong>Mass Effect 3:</strong> <em>Thessia: Temple Approach</em></td>
+</tr>
+<tr>
+<td colspan="2"><img src="docs/images/me3-enemies.jpg" alt="Six third-game enemies side by side: Brute, Marauder, Geth Prime, Guardian with its shield, Centurion and Phantom"></td>
+</tr>
+<tr>
+<td colspan="2"><strong>Mass Effect 3:</strong> Brute, Marauder, Geth Prime, Guardian, Centurion, Phantom</td>
+</tr>
+</table>
 
 ## Requirements
 
@@ -40,11 +82,16 @@ DLC is read in place, from the 2012 game's `Default.sfar` archives or the Legend
 1. Open **3D Viewport → Sidebar (N) → Mass Explorer** and set **Folder** to your game folder.
 2. Click **Scan Game Installation**. The first scan of a game also sorts its models into categories in the background (10 to 30 seconds; at once for an unmodded Legendary Edition, whose indexes come with the add-on). New scenes and later Blender sessions get the scan back without scanning again.
 3. Keep **Levels** in the drop-down: pick a map by its in-game name and click **Import**; *Sub-Levels* and *What to Import* below it are folded and can stay as they are. Or pick **Everything** and search the game's assets by name (*Atlas*, *Garrus*, *shuttle*), or browse **Characters**, **Weapons**, **Vehicles**, **Props** and the other categories.
+
+   <p><img src="docs/ui/level-imported.jpg" width="800" alt="Blender after importing Firebase White: the landing pad in the viewport, the Mass Explorer sidebar beside it with the map picked and its options unfolded"></p>
+
 4. An imported character is listed in the **Animations** sub-panel with the animation sets made for it: click a sequence to watch it play, and import the ones you keep. The **Cutscenes** and **Conversations** sub-panels list what plays in the picked map, step by step. **File → Import** takes any `.pcc` file.
+
+   <p><img src="docs/ui/animations.jpg" width="800" alt="Blender with an imported Atlas walking in the viewport, and the Animations panel in the sidebar listing its animation sets and sequences"></p>
 
 How things are built (texture sizes, placement, viewport hiding, animation speed) is set once in **Preferences → Add-ons → Mass Explorer**; the gear in the sidebar's header opens it.
 
-The [usage guide](USAGE.md) walks through each import in detail.
+The [usage guide](USAGE.md) walks through each import in detail, with a [labelled picture of the sidebar](USAGE.md#the-sidebar-at-a-glance).
 
 ## Settings
 
@@ -94,7 +141,7 @@ For each option's full behaviour, see [USAGE.md](USAGE.md#level-options). Assets
 
 ## Documentation
 
-- [USAGE.md](USAGE.md): the full user guide, covering every option, baked lighting, the asset categories, cutscenes, conversations, conventions and limitations
+- [USAGE.md](USAGE.md): the full user guide, with pictures of each panel, covering every option, baked lighting, the asset categories, cutscenes, conversations, conventions and limitations
 - [docs/materials.md](docs/materials.md): how materials are rebuilt, the authored graphs, and the hand-built masters
 - [docs/development.md](docs/development.md): development setup, tests, building and project layout
 - [docs/](docs/README.md): file formats, importer architecture, roadmap and the record of finished work
@@ -105,4 +152,4 @@ GPL-3.0-or-later. The full text is in [LICENSE](LICENSE).
 
 **Material graphs.** The files in `material_graphs/` are repacked from LegendaryExplorer's material graph archives (`LegendaryExplorerCore/Embedded/LE{1,2,3}MaterialGraphArchive.zip`), by [ME3Tweaks](https://github.com/ME3Tweaks) and the [LegendaryExplorer contributors](https://github.com/ME3Tweaks/LegendaryExplorer/graphs/contributors), distributed under the GNU General Public License v3.0. The reader in `me3_io/material_graph.py` is a port of LegendaryExplorer's `MaterialGraphArchive`, `MaterialGraphColumns`, `MaterialGraphPayload` and `MaterialGraphPropertyCodec` (`LegendaryExplorerCore/Shaders/`), under the same licence. Thanks to the LegendaryExplorer team for recovering the authored graphs.
 
-Mass Effect is a trademark of Electronic Arts Inc. This project is not affiliated with or endorsed by EA or BioWare. It contains no game assets (meshes, textures, sounds or animations). The only game-derived data is the material node graphs described above, as LegendaryExplorer publishes them. You need your own legally obtained copy of the game.
+Mass Effect is a trademark of Electronic Arts Inc. This project is not affiliated with or endorsed by EA or BioWare. The extension contains no game assets (meshes, textures, sounds or animations). The only game-derived data is the material node graphs described above, as LegendaryExplorer publishes them. You need your own legally obtained copy of the game. The pictures in `docs/images/` and `docs/ui/` show imported game content to illustrate what the add-on does. That content belongs to Electronic Arts and BioWare. The pictures are not part of the extension zip.

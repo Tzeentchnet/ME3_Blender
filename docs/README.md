@@ -11,6 +11,7 @@
 - [Roadmap](ROADMAP.md) — The work that is still open: findings (the 1.4.0 audit's first), planned groups, the gaps in Mass Effect 1 and 2, and longer-term directions.
 - [Work Done](workdone.md) — The record of finished work, moved out of the roadmap: audit and review findings, releases, cutscenes, and Legendary Edition support.
 - [Importer Architecture & Structures](importer-architecture.md) — Extension registration, `me3_io` parser dataclasses and cross-package resolution (`AssetResolver`), `blender_import` coordinate conversions and scene builders, `ui` operators/panel, and test suite.
+- [images/](images/) and [ui/](ui/) — The pictures in the README and the usage guide: renders of imported characters and levels, and screenshots of the add-on's panels.
 
 ## End-to-End Pipeline
 

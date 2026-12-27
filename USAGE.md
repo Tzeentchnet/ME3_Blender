@@ -3,6 +3,7 @@
 This guide covers each import in detail. For an overview, requirements and installation, see the [README](README.md).
 
 - [Setup](#setup)
+  - [The sidebar at a glance](#the-sidebar-at-a-glance)
   - [Games](#games)
   - [Preferences](#preferences)
 - [Importing levels](#importing-levels)
@@ -40,6 +41,28 @@ The sidebar's **Folder** belongs to the scene and takes priority over the prefer
 **Oodle (Legendary Edition).** Legendary Edition packages and textures are compressed with Oodle. The add-on doesn't include a decompressor. Instead it loads the `oo2core_8_win64.dll` that ships with the game, from `Game\ME1\Binaries\Win64` (or `ME2`, `ME3`) in the install, so you don't need to copy anything. To use a copy elsewhere, set the `OODLE_DLL` environment variable to its path. The 2012 Mass Effect 3 uses zlib and needs no DLL.
 
 **DLC.** The 2012 game's DLC is read straight from each DLC's `Default.sfar` archive. Legendary Edition DLC is already unpacked in the install and is read from its folders.
+
+### The sidebar at a glance
+
+<table>
+<tr>
+<td width="420" valign="top"><img src="docs/ui/sidebar.png" width="400" alt="The Mass Explorer sidebar after a scan, with its parts numbered 1 to 10"></td>
+<td valign="top">
+
+1. **Preferences:** the gear opens the add-on's settings (see [Preferences](#preferences)).
+2. **Game:** which game to list. The arrow beside it folds the folder and scan rows away.
+3. **Folder:** your game folder.
+4. **Scan Again:** reads *Scan Game Installation* until the game has been scanned. The row below counts the assets found; its button reads the [asset index](#the-asset-index) again.
+5. **What to browse:** *Levels*, *Everything*, or one category of assets.
+6. **Search:** the globe next to it is **Maps Only**.
+7. **The list:** maps by their in-game names, with the developers' code dimmed.
+8. **Import:** brings in what is picked in the list.
+9. **Sub-Levels** and **What to Import:** options of the level import, folded.
+10. **Animations**, **Cutscenes** and **Conversations** (see [their section](#cutscenes-conversations-and-animations-in-the-sidebar)).
+
+</td>
+</tr>
+</table>
 
 ### Games
 
@@ -79,6 +102,8 @@ The sidebar holds what changes from one import to the next. How things are built
 | Characters, Weapons and Props | Texture size, where assets are placed, sockets, splitting into parts. See [Asset import options](#asset-import-options) |
 | Animations | Preview on click, rate scale, frame range, NLA tracks. See [Animations](#animations) |
 
+<p><img src="docs/ui/preferences.png" width="720" alt="The add-on's preferences: the game installation path, then the settings for levels, for characters, weapons and props, and for animations"></p>
+
 Up to version 1.4.0 the sidebar held these, saved with each scene. Those saved values are ignored now. The **File → Import** dialogs still have options of their own.
 
 ## Importing levels
@@ -87,7 +112,31 @@ Up to version 1.4.0 the sidebar held these, saved with each scene. Those saved v
 2. Click **Scan Game Installation**. This finds every `.pcc` and `.tfc` in `CookedPCConsole` and in the DLC, and lists the game's levels. It also loads the [asset index](#the-asset-index), which sorts the game's models into categories (shipped with the add-on for the Legendary Edition, else read in the background the first time). The report names the game that was scanned. You scan once: new scenes and later sessions [get the scan back](#scans-carry-over) by themselves.
 3. Keep **Levels** picked in the browse drop-down. The list shows the whole maps by their **in-game names**, with the developers' code dimmed behind: *Horizon: Sanctuary* is `CerMir`. The picked map's mission (*Priority: Horizon*) and package (`BioP_CerMir`) are shown under the list.
 4. Type in the search field to find a map by its place, its mission or its package, in any order: `horizon`, `cermir`, `priority thessia`. The globe button next to it is **Maps Only**: turn it off to list every sub-level too, to import one on its own.
-5. Select a map and click **Import <map>**. It comes with the sub-levels ticked under **Sub-Levels**. **What to Import** says which kinds of thing to bring in. Both are folded.
+5. Select a map and click **Import \<map>**. It comes with the sub-levels ticked under **Sub-Levels**. **What to Import** says which kinds of thing to bring in. Both are folded.
+
+For example, Firebase White, a multiplayer map of the third game, with both option panels unfolded:
+
+<table>
+<tr>
+<td width="420" valign="top"><img src="docs/ui/level-options.png" width="400" alt="The sidebar with Firebase White picked and Sub-Levels and What to Import unfolded, numbered 1 to 8"></td>
+<td valign="top">
+
+1. Type part of the name to find the map.
+2. Pick it. Its package is shown under the list.
+3. **Import Firebase White** imports it with the options below.
+4. **Sub-Levels:** the tick in the header imports the map's sub-levels with it.
+5. Untick a sub-level to leave it out.
+6. **What to Import:** the kinds of thing to bring in. **Characters** is off by default.
+7. **Light-Maps:** off by default. Tick it for the in-game look (see [Baked lighting](#baked-lighting)).
+8. The largest texture size to import for levels.
+
+</td>
+</tr>
+</table>
+
+The imported map, in Rendered shading:
+
+<p><img src="docs/ui/level-imported.jpg" width="800" alt="Firebase White in Blender's viewport after the import, with the sidebar beside it and the level's collections in the Outliner"></p>
 
 **In-game names.** The names come from the games' own tables: the area names of the save-game list, the galaxy map's planets, and the journal's missions. They are in English, and a sub-level has its map's name. A few maps have none, because players never see them as a place (`BioP_Global`, `BioP_Char`). They are listed by their package.
 
@@ -159,11 +208,19 @@ The light-maps are shaded the way the game's shaders do it, so the material's no
 
 The game lights a level almost entirely with its light-maps. Its lights mostly light characters, through lighting channels the importer keeps. To see a level the way the game shows it:
 
-1. **Import with Light-Maps on.** In the sidebar, tick **Light-Maps** (it needs **Materials & Textures**) and import as usual. Leave **Lights** on: the few lights that light the level in the game (movable and toggleable ones) still do, and character lights stay linked away from the level.
+1. **Import with Light-Maps on.** In the sidebar, tick **Light-Maps** (it needs **Materials**) and import as usual. Leave **Lights** on: the few lights that light the level in the game (movable and toggleable ones) still do, and character lights stay linked away from the level.
 2. **Remove the world light.** In **Properties > World > Surface**, set **Strength** to 0 (or the colour to black). Blender's default grey world adds ambient light to every surface, but in the game the light-maps already hold the sky light.
 3. **Use the Standard view transform.** In **Properties > Render > Color Management**, set **View Transform** to **Standard**. AgX and Filmic compress bright values, so light-maps look flat and grey with them.
 4. **Look in Rendered shading with EEVEE.** Press Z > Rendered in the viewport (**Render Engine: EEVEE**). Material Preview uses its own studio lighting, not the scene's, so it can't show the in-game look.
 5. **Show the volumetrics if you want them.** With **Hide Volumetrics in the Viewport** on (the default), light shafts, glow shells and fog sheets are hidden in the viewport but still render. Select them in the Outliner and press Alt+H, or import with the option off, to see them in the viewport too.
+
+These three maps, one from each game, were rendered with these steps. Nothing was added to light them:
+
+| | |
+| --- | --- |
+| <img src="docs/images/me1-citadel.jpg" alt="The Citadel's Presidium from the first game, with its lake, bridges and curved skyline"> | *Citadel: Presidium*, Mass Effect 1 |
+| <img src="docs/images/me2-illium.jpg" alt="Nos Astra on Illium from the second game, at dusk"> | *Illium: Nos Astra*, Mass Effect 2 |
+| <img src="docs/images/me3-thessia.jpg" alt="The approach to the temple on Thessia from the third game"> | *Thessia: Temple Approach*, Mass Effect 3 |
 
 Then adjust to taste:
 
@@ -176,13 +233,33 @@ Then adjust to taste:
 
 After a scan, the browse drop-down lists the game's models by category as well as its levels. To find something by name, pick **Everything** and type: `atlas`, `garrus`, `shuttle`, `omni-tool`. It searches every category at once, whole characters first.
 
+<table>
+<tr>
+<td width="400" valign="top"><img src="docs/ui/search.png" width="380" alt="The sidebar searching Everything for cerberus atlas, numbered 1 to 6"></td>
+<td valign="top">
+
+1. Pick **Everything** to search all categories.
+2. Type the words to look for, in any order. The two buttons at the end tick or untick the assets shown.
+3. Click a result to pick it, or tick several.
+4. Where the picked asset comes from: its object path and its package.
+5. **Import Atlas** imports the picked asset. With ticked assets, the button imports those.
+6. **Materials**, and the largest texture size to import for assets.
+
+</td>
+</tr>
+</table>
+
 To look through a category instead, pick it, then:
 
 1. Narrow the list with the **group** drop-down next to it (*Assault Rifles*, *Furniture*, *Cerberus* …) or the search field. The search looks for each word you type, in any order, in the name, the object path and the group: `cerberus atlas` and `atlas cerberus` find the same. When other categories or groups hold more of it, **Show N in All Assets** lists them.
 2. Click an asset to see where it comes from: its object path (`BIOG_WPN_ASL_R.ASLi.WPN_ASLi_MDL`) and the package it is read from, with how many other packages carry a copy.
-3. Click **Import <asset>**, or tick several and click **Import N Ticked Assets**. The two buttons next to the search field tick or untick the assets shown. In **Everything**, ticked assets stay in the list when you search for something else, so you can collect them from several searches.
+3. Click **Import \<asset>**, or tick several and click **Import N Ticked Assets**. The two buttons next to the search field tick or untick the assets shown. In **Everything**, ticked assets stay in the list when you search for something else, so you can collect them from several searches.
 
 Assets go into a collection named after their category (`ME3 Weapons`, `ME3 Characters`) and sit at the 3D cursor, side by side along X when there are several. Each mesh object records where it came from in its `me3_package` and `me3_path` custom properties.
+
+<p><img src="docs/ui/browse.png" width="720" alt="Left: the browse drop-down open, from Levels and Everything to Prefabs. Right: the Characters category narrowed to the Cerberus group"></p>
+
+*Left: what the drop-down offers. Right: **Characters**, narrowed to the Cerberus group.*
 
 ### Categories
 
@@ -205,6 +282,20 @@ A **whole character** is built from the template the game spawns it from, in a c
 
 - In the third game, that is an actor archetype (`Char_Enemies.Archetypes.Cerberus.Atlas`), with its mesh components and its armour. The armour pieces no mesh component holds (the Atlas's canopy and plates, the Guardian's shield, the Engineer's turret pack, the Phantom's sword) are parented to their bones, so they move with the animation. What the game shows only once a character is damaged, such as the Atlas's broken canopy, is left out, and so is an Atlas's pilot, who is a character of their own (*Assault Trooper Pilot*).
 - In the first two games, it is a pawn type (`BIOG_Geth_C.Geth.MIN_GethTrooper`), whose appearance names its body, head and hair.
+
+Whole characters from the three games, standing in the games' idle animations. The Guardian's shield and the Phantom's sword came with them:
+
+<p><img src="docs/images/me3-enemies.jpg" width="800" alt="Six third-game enemies side by side: Brute, Marauder, Geth Prime, Guardian with its shield, Centurion and Phantom"></p>
+
+*Mass Effect 3: Brute, Marauder, Geth Prime, Guardian, Centurion, Phantom.*
+
+<p><img src="docs/images/me1-characters.jpg" width="800" alt="Six first-game squad mates side by side: Kaidan, Ashley, Wrex, Garrus, Liara and Tali"></p>
+
+*Mass Effect 1: Kaidan, Ashley, Wrex, Garrus, Liara, Tali.*
+
+<p><img src="docs/images/me2-characters.jpg" width="800" alt="Seven second-game squad mates side by side: Mordin, Thane, Grunt, Legion, Garrus, Tali and Zaeed"></p>
+
+*Mass Effect 2: Mordin, Thane, Grunt, Legion, Garrus, Tali, Zaeed.*
 
 The names come from the templates' own, tidied: *Geth Trooper - Elite*, *Harkin*. Words after a dash say what a copy is for (*Conversation*, *Decoration*) or its rank. Copies with the same name in one group have their place or package in brackets. Shepard isn't listed among the third game's characters, because the game puts the player together from the save: the bodies and heads are under **Character Parts**. Characters drawn only with effects (the Collectors' seeker swarms) aren't listed either. A few character packages without such a template are listed whole: importing one brings in every model in its package.
 
@@ -247,6 +338,8 @@ Carrying a scan over only loads what is stored: the index from the cache (or the
 ## File → Import menu
 
 You need these only for a `.pcc` outside the scanned install, such as a mod's. The sidebar imports everything else.
+
+<p><img src="docs/ui/file-import.png" width="480" alt="Blender's File, Import menu with the five Mass Effect entries"></p>
 
 | Menu entry | Operator | What it imports |
 | --- | --- | --- |
@@ -398,6 +491,21 @@ Cutscenes and conversations play in a map: their cameras and actors are placed i
 2. **Package.** The map's packages that hold Matinee sequences, from the [asset index](#the-asset-index), each with how many of its sequences have cameras (the number with the camera). Packages whose sequences have no camera are dimmed. Picking one lists its cutscenes. For a package of another map, or a `.pcc` file outside the install, open **Another Package or File**, type its name or path and click the button next to it.
 3. **Cutscene.** Each is listed with its length, cameras and cuts. Many packages also hold Matinee sequences without a camera (the mortar hits and action stations in `BioD_Cat002_100Intro`, Anderson's moves in `BioD_ProEar_400`). The camera button next to the search field hides them, and is on by default. Pick one and click **Import Cutscene…**.
 
+<table>
+<tr>
+<td width="380" valign="top"><img src="docs/ui/cutscenes.png" width="360" alt="The Cutscenes panel with the Earth trial cutscene picked, numbered 1 to 5"></td>
+<td valign="top">
+
+1. The map picked in the level list, here *Earth: Vancouver*. It isn't in the scene yet, so the panel says to import it first.
+2. Pick the package.
+3. The package's cutscenes. The camera button next to the search field hides those without a camera.
+4. Pick a cutscene. Its length, cameras and cuts are listed beside it.
+5. **Import Cutscene…** opens the options.
+
+</td>
+</tr>
+</table>
+
 The dialog groups the [cutscene options](#cutscenes) by what they decide: **Timeline & Cameras**, **Cast** (who appears), **Shepard** (whom the game fills in), **Lighting & Materials** (what it keys in the imported level) and **Textures**.
 
 **Conversations**
@@ -407,9 +515,45 @@ The dialog groups the [cutscene options](#cutscenes) by what they decide: **Time
 3. **Conversation.** Each is listed with its stage and its line count. Conversations without a stage (barks, ambient chatter) are greyed out and hidden by the stage button next to the search field. The picked one shows its stage, and how many lines it has and how many a play-through plays.
 4. **Line, or the Whole Conversation.** Its lines are listed with their speaker and length, and a dot marks the lines **Play Through** plays (the first reply at every choice). Click **Import Line E3…** for the picked line, or **Play Through…** for the default path.
 
+<table>
+<tr>
+<td width="400" valign="top"><img src="docs/ui/conversations.png" width="380" alt="The Conversations panel with the Earth trial conversation picked, numbered 1 to 6"></td>
+<td valign="top">
+
+1. The map picked in the level list.
+2. Pick the level package that starts the conversation.
+3. Pick the conversation. Its stage and line count are shown below.
+4. Pick a line. A dot marks the lines **Play Through** plays.
+5. **Import Line E0…** imports the picked line.
+6. **Play Through…** imports the whole default path.
+
+</td>
+</tr>
+</table>
+
 The dialog's title names the line or the conversation, and its options are the cutscene's, with **Actors on Marks** under **Cast** (see [Conversations](#conversations)).
 
 **Animations**
+
+An imported Atlas playing its walk, before any animation is imported:
+
+<p><img src="docs/ui/animations.jpg" width="800" alt="Blender with an imported Atlas walking in the viewport, its armature selected, and the Animations panel in the sidebar"></p>
+
+<table>
+<tr>
+<td width="420" valign="top"><img src="docs/ui/animations-panel.png" width="400" alt="The Animations panel for the Atlas, numbered 1 to 6"></td>
+<td valign="top">
+
+1. The selected armature, and how many animation sets fit it.
+2. Pick an animation set. A star marks the character's own.
+3. The search field is filled with the picked set. Clear it to see the package's other sets.
+4. Click a sequence to play it. Tick it to import it.
+5. **Preview on Click**, and **Preview** for when it is off.
+6. The preview's play/pause and frame, **Keep** to import it, and **✕** to stop it.
+
+</td>
+</tr>
+</table>
 
 1. **Character.** Select a character's armature, or a mesh bound to it: the panel follows the selection, so with several characters in the scene it always lists the selected one's. A character imported from the sidebar is selected at once. Selecting something else (a camera, a prop, nothing) keeps the last list. The first selection of a character reads its package (a fraction of a second for a level's character), and later ones are instant. The refresh button lists it again, for instance after the asset index changed. The list shows the animation sets made for its skeleton, with how many sequences each has:
    - first, those cooked into its own package (starred): the character's package, or the level it stands in;

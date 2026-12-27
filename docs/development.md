@@ -105,6 +105,6 @@ The names are not part of the asset indexes, so those needn't be built again.
 | `material_graphs/` | LegendaryExplorer's material graph archives, repacked (`LE<n>.graphs.xz`) |
 | `asset_indexes/` | The Legendary Edition games' asset indexes (`LE<n>.assets.xz`) |
 | `tests/` | `unit/`: game-free pytest suite. Parser and Blender integration scripts (need a game install) |
-| `docs/` | File formats, importer architecture, materials, roadmap and work record |
+| `docs/` | File formats, importer architecture, materials, roadmap and work record; the renders (`images/`) and panel screenshots (`ui/`) the README and usage guide show |
 
 For the module-by-module structure, see [Importer architecture](importer-architecture.md).
