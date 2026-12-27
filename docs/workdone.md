@@ -693,6 +693,27 @@ Asked for with the Cerberus Atlas as the example: only an Atlas with a broken co
 - **Levels by their in-game names.** *Horizon: Sanctuary* instead of `BioP_CerMir`, with the mission it belongs to. The names are the games' own English strings, from the tables the save-game list uses (`tools/build_level_names.py`, `me3_io/level_names.json`): all 43 maps of the first game, 73 of 77 in the second and 56 of 62 in the third. The rest have no name in the game and keep their package's.
 - **Checks.** 350 unit tests; the Legendary Edition Blender test in 18 parts, with two new ones for whole characters and unhurt Reapers; the installed zip driven through its sidebar in each game (scan, search, import, animation sets, preview, import of a sequence, a level found by its in-game name), and in a windowed Blender with screenshots. The Atlas imports in 1.4 s with its seven armour pieces on their bones and its four animation sets listed.
 
+### Additive animations, no duplicate imports, removing animations, smoother playback
+
+Reported on the Atlas: `ADD_DG_Light_HitReact` crumpled the body, playing imported sequences stuttered, and the same sequence could be imported again and again (`.001`, `.002`) with no way to take one off the list. Checked in the Legendary Edition; the 2012 game's data was not at hand, so its test, changed to expect no duplicates, has not been run. Scripts, logs and renders are in `E:\tests\ME3_Blender_20261227_additive`.
+
+- **Additive sequences.** Their keys are offsets from another sequence's pose (`bIsAdditive`, file formats 3.5), and were used as the pose itself. They are added to the reference pose now: a flinch leaves the Atlas standing. To play one over the idle, the additive Action goes on the lower NLA track and the idle above it on *Combine*, which is within 0.01 cm of offset x pose. The other way round is 7 and 22 cm off on the two sequences measured.
+- **No duplicates.** A sequence the armature already has is not imported again, and *Keep* on a preview uses the one that is there. An additive sequence imported by 1.5.0 or older is replaced when it is imported again, on its NLA strips too.
+- **Removing.** A ✕ on each row of *Actions on <armature>*, and a bin for all of them after a confirmation. Both can be undone, and leave alone what the add-on didn't import.
+- **Stutter.** The imported Actions were not slow: 13.1 ms per frame against 13.4 ms for the preview of the same sequence. The sidebar was. Each redraw looked for the game's install on disk again, several times, and filtered the asset list three times over, and the sidebar redraws on every mouse move over it. Both answers are kept now. One redraw of the main panel, on this computer:
+
+  | List shown | 1.5.0 | Now |
+  | --- | --- | --- |
+  | *Everything* | 4.1 ms | 0.3 ms |
+  | *Architecture* | 8.6 ms | 1.3 ms |
+  | *Architecture*, "wall" | 16.1 ms | 1.2 ms |
+  | *Characters*, "atlas" | 6.9 ms | 0.5 ms |
+  | *Levels* | 1.4 ms | 0.9 ms |
+  | *Levels*, "atlas" | 3.6 ms | 2.9 ms |
+
+  With the Atlas playing at 24 fps (41.7 ms per frame) and real mouse moves and clicks in the sidebar, the worst frames went from 54 to 57 ms down to 42 to 44 ms.
+- **Checks.** 352 unit tests, the Legendary Edition parser test, and the Legendary Edition Blender test in 19 parts, with a new one (`check_imported_animations`) that imports twice, keeps, replaces and removes animations.
+
 ## 6. Order the work was done in
 
 1. Release 1.0.1 in full.
@@ -745,3 +766,4 @@ Asked for with the Cerberus Atlas as the example: only an Atlas with a broken co
 48. Five of that audit's findings: materials of single imports (A1), graphs of masters in their own package (A3), Mass Effect 2's eyes (A4), one key per constant curve (S1) and poses made in a scene of their own (S2).
 49. Whole characters from the games' templates with their armour (A7), the search through everything, a shorter sidebar with its settings in the add-on preferences, and the levels' in-game names.
 50. Pictures for the README and the usage guide: renders of imported characters and levels from the three games (`docs/images/`), and labelled screenshots of the panels (`docs/ui/`). Release 1.5.0.
+51. Additive animations, no duplicate imports, removing imported animations, and a sidebar that no longer stalls playback.

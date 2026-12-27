@@ -32,8 +32,10 @@ def _pawn_package(brute_sequences=("CB_BoostDown_Enter", "CB_BoostDown_Land"), e
         return NET + Props(b).array("TrackBoneNames", len(bones), _names(b, bones)).end()
 
     def seq(name, data_uid):
-        return NET + Props(b).name("SequenceName", name).int("NumFrames", 31).float("SequenceLength", 1.0) \
-            .object("m_pBioAnimSetData", data_uid).end()
+        p = Props(b).name("SequenceName", name).int("NumFrames", 31).float("SequenceLength", 1.0)
+        if name.startswith("ADD_"):
+            p = p.bool("bIsAdditive", True)
+        return NET + p.object("m_pBioAnimSetData", data_uid).end()
 
     hmm = b.add_export(c_pkg, "BIOG_HMM_CB_A", export_flags=FORCED)
     cbt = b.add_export(c_pkg, "RPR", outer=b.add_export(c_pkg, "BIOG_CBT_A", export_flags=FORCED))
@@ -82,6 +84,16 @@ def test_loose_sets_are_listed_and_loaded(tmp_path):
     assert brute.name == "RPR_BRT_CB_Brute" and brute.track_bone_names == BRUTE
     assert [s.sequence_name for s in brute.sequences] == ["CB_BoostDown_Land"]
     assert load_anim_set(pkg, sets[0].uindex).sequences[0].sequence_name == "CB_Melee1"
+
+
+def test_additive_sequences_are_marked(tmp_path):
+    # The game's flag, not the name, says that a sequence's keys are offsets (a flinch over the idle)
+    path = tmp_path / "SFXPawn_Brute.pcc"
+    path.write_bytes(_pawn_package(("CB_Idle", "ADD_DG_Light_HitReact1")))
+    pkg = ME3Package(str(path))
+    brute = next(a for a in list_anim_sets(pkg) if a.name == "RPR_BRT_CB_Brute")
+    seqs = {s.sequence_name: s.additive for s in load_anim_set(pkg, brute.uindex).sequences}
+    assert seqs == {"CB_Idle": False, "ADD_DG_Light_HitReact1": True}
 
 
 class _Resolver:

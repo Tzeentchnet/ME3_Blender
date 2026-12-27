@@ -91,11 +91,25 @@ def cache_dir() -> str:
         return path
 
 
+# (folder set, game picked) -> the key of its job, once it has one
+_CONTEXT_KEYS: Dict[Tuple[str, str], tuple] = {}
+
+
 def _context_key(context) -> Optional[tuple]:
+    """The key of the picked game's job. Finding it reads the disk (the install's folders and a
+    package of each game), and the sidebar asks several times per redraw, on every mouse move over
+    it: once the game has a job, its key is kept."""
+    picked = (configured_me3_root(context), get_game(context))
+    key = _CONTEXT_KEYS.get(picked)
+    if key is not None and key in _JOBS:
+        return key
     root = get_me3_root(context)
     if not root:
         return None
-    return _resolver_key(os.path.normpath(root), get_game(context))
+    key = _resolver_key(os.path.normpath(root), picked[1])
+    if key in _JOBS:
+        _CONTEXT_KEYS[picked] = key
+    return key
 
 
 def current_job(context) -> Optional[_IndexJob]:
@@ -132,6 +146,7 @@ def start_index(context, resolver, force: bool = False, cache_only: bool = False
     thread when Blender runs without a window (scripts and tests), else in the background.
     `force` reads it whatever is stored. `cache_only` never reads: it returns the index already
     loaded or stored, else None."""
+    _CONTEXT_KEYS.clear()  # a scan: the folder may hold another game by now
     key = _resolver_key(resolver.me3_root, resolver.game.key)
     job = _JOBS.get(key)
     if job is not None and (job.state == "building" or (cache_only and job.state == "ready")):
@@ -274,6 +289,7 @@ def clear_index_jobs() -> None:
     for job in _JOBS.values():
         job.cancel.set()
     _JOBS.clear()
+    _CONTEXT_KEYS.clear()
     _RESTORE_TRIED.clear()
 
 
@@ -494,9 +510,14 @@ def asset_list_stale(props) -> bool:
     return props.asset_items_category != _list_key(props)
 
 
+_FILLS = 0  # how often a list was filled: shown_assets' answers are for one filling
+
+
 def fill_asset_items(props, index: Optional[ai.AssetIndex]) -> None:
     """Put the browsed category's assets in the scene's list, ticks dropped; for Everything, those
     the text finds (the first MAX_FOUND), below the ones ticked in an earlier search."""
+    global _FILLS
+    _FILLS += 1
     everything = props.browse == EVERYTHING
     kept = {(it.kind, it.path) for it in props.asset_items if it.selected} \
         if everything and props.asset_items_category.startswith(EVERYTHING) else set()
@@ -579,9 +600,27 @@ def asset_filter(props):
     return shown
 
 
+_SHOWN: Tuple[Optional[tuple], List[bool]] = (None, [])  # shown_assets' last answer and what it was for
+
+
+def shown_assets(props) -> List[bool]:
+    """Whether the list shows each asset, by its row. Kept until the list or what filters it
+    changes: a category can list 7,000 assets, and the sidebar asks on every redraw."""
+    global _SHOWN
+    items = props.asset_items
+    n = len(items)
+    key = (
+        _FILLS, props.game, props.asset_items_category, n, items[0].path if n else "", items[n - 1].path if n else "",
+        props.browse, props.asset_group, ai.search_words(props.asset_filter),
+    )
+    if _SHOWN[0] != key:
+        shown = asset_filter(props)
+        _SHOWN = (key, [shown(it) for it in items])
+    return _SHOWN[1]
+
+
 def shown_asset_items(props) -> list:
-    shown = asset_filter(props)
-    return [it for it in props.asset_items if shown(it)]
+    return [it for it, shown in zip(props.asset_items, shown_assets(props)) if shown]
 
 
 def found_elsewhere(props, index: Optional[ai.AssetIndex], text: str, shown: int) -> int:

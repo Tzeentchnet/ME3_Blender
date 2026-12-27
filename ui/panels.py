@@ -26,7 +26,6 @@ from .assets import (
     EVERYTHING,
     LEVELS,
     MAX_FOUND,
-    asset_filter,
     asset_group_items,
     asset_list_stale,
     current_index,
@@ -38,6 +37,7 @@ from .assets import (
     request_picked_game,
     request_restore,
     rig_anim_picked,
+    shown_assets,
     target_armature,
 )
 from .operators import (
@@ -51,7 +51,14 @@ from .operators import (
     refresh_conversation_lines,
     refresh_sublevel_list,
 )
-from .preview import action_shown, draw_transport, on_action_picked, on_sequence_picked, preview_action
+from .preview import (
+    action_removable,
+    action_shown,
+    draw_transport,
+    on_action_picked,
+    on_sequence_picked,
+    preview_action,
+)
 from .settings import (
     ADDON_ID,
     BAKED_LIGHTING_DESC,
@@ -570,9 +577,8 @@ class ME3_UL_asset_list(bpy.types.UIList):
     """The browsed category's assets, filtered by group and text."""
 
     def filter_items(self, context, data, propname):
-        items = getattr(data, propname)
-        shown = asset_filter(data)
-        return [self.bitflag_filter_item if shown(it) else 0 for it in items], []
+        bit = self.bitflag_filter_item
+        return [bit if shown else 0 for shown in shown_assets(data)], []
 
     def draw_filter(self, context, layout):
         pass
@@ -648,7 +654,7 @@ class ME3_UL_anim_list(bpy.types.UIList):
 
 
 class ME3_UL_action_list(bpy.types.UIList):
-    """The Actions imported onto the target armature: clicking one plays it."""
+    """The Actions imported onto the target armature: clicking one plays it, its X removes it."""
 
     def filter_items(self, context, data, propname):
         arm_obj = target_armature(context)
@@ -666,6 +672,11 @@ class ME3_UL_action_list(bpy.types.UIList):
         sub.enabled = False
         start, end = item.frame_range
         sub.label(text=f"{int(round(end - start))}f")
+        arm_obj = target_armature(context)
+        if arm_obj is not None and action_removable(item, arm_obj):
+            row.operator("me3.remove_action", text="", icon="X", emboss=False).action = item.name
+        else:
+            row.label(text="", icon="BLANK1")
 
 
 def rig_anim_item_shown(item, text: str) -> bool:
@@ -939,9 +950,12 @@ class VIEW3D_PT_me3_importer(bpy.types.Panel):
         if asset_list_stale(props):
             request_asset_list(context.scene)  # (another text, or a list an older version made)
         layout.template_list("ME3_UL_asset_list", "", props, "asset_items", props, "active_asset_index", rows=9)
-        shown = asset_filter(props)
-        items = [it for it in props.asset_items if shown(it)]
-        ticked = [it for it in items if it.selected]
+        items = props.asset_items
+        shown = shown_assets(props)
+        n_shown = sum(shown)
+        ticks = [False] * len(items)
+        items.foreach_get("selected", ticks)
+        ticked = [items[k] for k, tick in enumerate(ticks) if tick and shown[k]]
         if everything:
             total = len(index.search(props.asset_filter))
             if not ai.search_words(props.asset_filter):
@@ -951,17 +965,15 @@ class VIEW3D_PT_me3_importer(bpy.types.Panel):
             elif total > MAX_FOUND:
                 layout.label(text=f"The first {MAX_FOUND} of {total:,}: add a word to narrow it", icon="INFO")
         else:
-            self._draw_elsewhere(layout, context, props, props.asset_filter, len(items))
+            self._draw_elsewhere(layout, context, props, props.asset_filter, n_shown)
 
         i = props.active_asset_index
-        active = props.asset_items[i] if 0 <= i < len(props.asset_items) else None
-        if active is not None and not shown(active):
-            active = None
+        active = items[i] if 0 <= i < len(items) and shown[i] else None
         picked = ticked or ([active] if active is not None else [])
         if active is not None:
             self._draw_asset_info(layout, index, active)
         if not picked:
-            if items:
+            if n_shown:
                 layout.label(text="Pick an asset, or tick several", icon="INFO")
             return
         if any(it.kind == ai.KIND_ANIMSET for it in picked):
@@ -1074,7 +1086,10 @@ class VIEW3D_PT_me3_animations(bpy.types.Panel):
     def _draw_actions(layout, context, props, target):
         if not any(action_shown(a, target) for a in bpy.data.actions):
             return
-        layout.label(text=f"Actions on {target.name}", icon="ACTION")
+        row = layout.row(align=True)
+        row.label(text=f"Actions on {target.name}", icon="ACTION")
+        if any(action_removable(a, target) for a in bpy.data.actions):
+            row.operator("me3.remove_all_actions", text="", icon="TRASH")
         layout.template_list("ME3_UL_action_list", "", bpy.data, "actions", props, "active_action_index", rows=4)
         if preview_action(target) is None:
             draw_transport(layout.column(), context, target)

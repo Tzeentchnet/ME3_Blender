@@ -308,6 +308,11 @@ def test_loop_clip():
     assert xs[:15] == [15.0 + k for k in range(15)] and xs[15] == 15.0 and xs[30] == 15.0
 
 
+def test_clips_of_an_additive_sequence_stay_additive():
+    seq = AnimSequenceData("S", "S", 1.0, 30, 1.0, [BoneTrack("Root", [], [(0.0, (0.0, 0.0, 0.0, 1.0))])], additive=True)
+    assert held_sequence(seq, 0.5).additive and loop_clip(seq, 0.0, 1.0).additive
+
+
 def test_rig_fit():
     """A pose plays only on a rig that has most of its sequence's bones: the human standing idle
     that the conversation archetypes give every stunt actor twisted an Atlas through the 9 bones

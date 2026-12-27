@@ -959,6 +959,92 @@ def check_whole_characters() -> None:
               f"{len(props.rig_anim_items)} animation sets")
 
 
+def check_imported_animations() -> None:
+    """The Animations panel's Actions on the Atlas: a sequence is imported once however it is asked for,
+    an additive one moves the reference pose instead of folding it up, and removing takes an imported
+    Action off the armature, its NLA strips with it, but not one made by hand or used elsewhere."""
+    assets, preview = _sub("ui.assets"), _sub("ui.preview")
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    props = scene.me3_props
+    props.me3_root, props.game = LE_ROOT, "ME3"
+    assert bpy.ops.me3.scan_install() == {"FINISHED"}
+    assert bpy.ops.me3.search_everything(text="cerberus atlas") == {"FINISHED"}
+    props.active_asset_index = next(i for i, it in enumerate(props.asset_items) if it.name == "Atlas")
+    props.asset_materials = False
+    assert bpy.ops.me3.import_assets() == {"FINISHED"}
+    arm = assets.target_armature(bpy.context)
+    ad = lambda: arm.animation_data
+    row = lambda: bpy.data.actions[props.active_action_index] if props.active_action_index >= 0 else None
+    rest = {b.name: b.head_local.copy() for b in arm.data.bones}
+
+    def tick(*sequences) -> None:
+        for it in props.anim_items:
+            it.selected = it.sequence in sequences
+
+    def farthest(action) -> float:
+        """How far any joint gets from the rest pose, in metres."""
+        worst = 0.0
+        for f in range(int(action.frame_range[0]), int(action.frame_range[1]) + 1, 3):
+            scene.frame_set(f)
+            worst = max(worst, max((arm.pose.bones[n].head - p).length for n, p in rest.items()))
+        return worst
+
+    idle, flinch, base = "CRB_ATA_CB_Atlas.CB_Idle", "CRB_ATA_DG_HitReacts.ADD_DG_Light_HitReact1", "CRB_ATA_CB_Atlas.ADD_CB_BasePose"
+    tick("CB_Idle", "ADD_DG_Light_HitReact1", "ADD_CB_BasePose")
+    for _ in range(3):
+        assert bpy.ops.me3.import_anim_sequences() == {"FINISHED"}
+        assert sorted(bpy.data.actions.keys()) == sorted((idle, flinch, base)), bpy.data.actions.keys()
+        assert row() == ad().action and row() is not None
+
+    # The keys are offsets: the base pose has none, a light flinch a few degrees a joint
+    actions = bpy.data.actions
+    assert actions[flinch]["me3_additive"] and actions[base]["me3_additive"] and "me3_additive" not in actions[idle]
+    reach = {}
+    for name in (base, flinch):
+        preview.assign_action(arm, actions[name])
+        reach[name] = farthest(actions[name])
+    assert reach[base] < 0.001 and 0.01 < reach[flinch] < 0.5, reach
+
+    # Previewing and keeping an imported sequence gives the Action it has
+    props.active_anim_index = next(i for i, it in enumerate(props.anim_items) if it.name == idle)
+    assert ad().action.name == "Preview " + idle and row() is None
+    assert bpy.ops.me3.keep_anim_preview() == {"FINISHED"}
+    assert ad().action == actions[idle] == row() and len(actions) == 3
+
+    # An additive sequence version 1.5.0 imported as a pose is replaced where it is used
+    del actions[flinch]["me3_additive"]
+    _sub("blender_import.anim_builder").push_action_to_nla(arm, actions[flinch])
+    tick("ADD_DG_Light_HitReact1")
+    assert bpy.ops.me3.import_anim_sequences() == {"FINISHED"}
+    assert len(actions) == 3 and actions[flinch]["me3_additive"]
+    strip = ad().nla_tracks[0].strips[0]
+    assert strip.action == actions[flinch] and strip.action_slot is not None
+
+    # Removing: the armature's Action (back to the rest pose), its strips; not an Action made by hand
+    assert ad().action == actions[flinch]
+    assert bpy.ops.me3.remove_action(action=flinch) == {"FINISHED"}
+    assert flinch not in actions and ad().action is None and not len(ad().nla_tracks) and row() is None
+    scene.frame_set(5)
+    assert max((arm.pose.bones[n].head - p).length for n, p in rest.items()) < 1e-4
+    mine = actions.new("Mine")
+    mine.slots.new("OBJECT", arm.name)
+    preview.assign_action(arm, mine)
+    try:
+        bpy.ops.me3.remove_action(action="Mine")
+        raise AssertionError("removed an Action the add-on didn't import")
+    except RuntimeError:
+        pass
+    # One that another armature plays leaves this one's list and stays in the file
+    other = bpy.data.objects.new("Other", arm.data)
+    scene.collection.objects.link(other)
+    preview.assign_action(other, actions[idle])
+    assert bpy.ops.me3.remove_all_actions() == {"FINISHED"}
+    assert sorted(actions.keys()) == [idle, "Mine"] and other.animation_data.action == actions[idle]
+    assert ad().action == mine and not preview.action_shown(actions[idle], arm)
+    print(f"[PASS] Imported animations: once each, additive ones within {reach[flinch] * 100:.0f} cm of the rest pose, removed")
+
+
 def check_unhurt_reapers() -> None:
     """The Reapers' masters cut the mesh away around wounds: an imported Brute has none, so none of its
     opaque or masked materials ends up see-through."""
@@ -994,6 +1080,7 @@ def run_blender_tests() -> None:
     ext.register()
     check_scan_restore()
     check_whole_characters()
+    check_imported_animations()
     check_unhurt_reapers()
     for game, case in CASES.items():
         run_game(game, case)

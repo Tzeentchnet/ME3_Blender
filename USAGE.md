@@ -567,10 +567,21 @@ An imported Atlas playing its walk, before any animation is imported:
    - **✕** (Stop Preview) removes it, stops playback, and gives the armature back the Action it had and the scene its frame range.
 
    The preview is an Action named `Preview <set>.<sequence>` with no fake user. Importing replaces it.
-3. Tick the sequences to keep and click **Import N Sequences**. The options are the same as in [Animations](#animations).
-4. **Actions on *armature*.** The Actions imported (or kept) onto the armature are listed below. Click one to play it: it becomes the armature's Action, and the scene's frame range is fitted to it. The same play/pause row is under the list. Actions imported before version 1.3 are listed only while they are the armature's Action.
+
+   **Additive sequences** (`ADD_*`, such as `ADD_DG_Light_HitReact1`) are small movements the game adds to whatever the character is doing: a flinch, a recoil. On their own they move the reference pose, so some barely show, and the base poses (`ADD_CB_BasePose`) not at all. To play one over another animation, see [Layering an additive animation](#layering-an-additive-animation).
+3. Tick the sequences to keep and click **Import N Sequences**. The options are the same as in [Animations](#animations). A sequence the armature already has is not imported again. To import it with other options (another scene frame rate, or **Apply Rate Scale** changed), remove it first.
+4. **Actions on *armature*.** The Actions imported (or kept) onto the armature are listed below. Click one to play it: it becomes the armature's Action, and the scene's frame range is fitted to it. The same play/pause row is under the list. The **✕** on a row removes that animation, with its NLA strips, and the bin above the list removes all of them (Ctrl+Z brings them back). Only animations the add-on imported can be removed here. One that another object also uses leaves the list but stays in the file. Actions imported before version 1.3 are listed only while they are the armature's Action.
 
 Under **Another Package or File**, set **Package** (a package name, such as `BioH_Liara_00`, or a `.pcc` path) and click the button next to it to list every set of any package. **Show Sequences**, on a set picked in the **Animations** category, does the same for one set.
+
+### Layering an additive animation
+
+To play a flinch over the idle, as the game does, import both and put them on the armature's NLA tracks in this order:
+
+1. the **additive** Action on the **lower** track, with Blending *Replace*;
+2. the **other** Action on the track **above** it, with Blending *Combine*.
+
+The order looks upside down, but Blender's *Combine* and the game multiply the rotations in opposite orders. With the additive Action on top the limbs bend the wrong way.
 
 ## Typical character workflow
 
@@ -597,7 +608,7 @@ For a package on disk, use **File → Import → Mass Effect Models**, then **Fi
 - Collision, Kismet/sequence logic, particle systems, lens flares, height fog, sky lights, Mass Effect 1's sun sprites (`BioSunActor`), BSP geometry, run-time decals (impacts) and post-process volumes are not imported. Placed decals are imported (see **Decals**), but only on the surfaces the game cooked them onto: a decal with no cooked surfaces (on terrain, BSP or a moved mesh) is left out. Terrain foliage is drawn anew, not in the game's exact pattern (see **Foliage**).
 - Now and then a surface comes in plain or in the wrong colours, because the add-on can't find the material it is based on. See [when a material comes in plain or wrong](docs/materials.md#when-a-material-comes-in-plain-or-wrong).
 - Ambient poses cover Mass Effect 3's characters, Mass Effect 2's lite pawns, the characters the looping Matinee vignettes of the three games put to work, and the meshes the three games pose with an animation node. Characters at action stations (most of Mass Effect 1's and Mass Effect 2's `BioPawn`s) stay in their reference pose. A vignette that walks its actor along a path loops in place where the path starts. The heads of Mass Effect 3's crowd actors (`SFXSkeletalMeshActor`) are missing, because the game picks them at run time.
-- Additive animations (the sets' `ADD_*` sequences, such as `CRB_ATA_CB_Atlas.ADD_CB_BasePose`) are imported as ordinary poses, not added on top of another sequence, so on their own they bend the character oddly.
+- Additive animations (`ADD_*`) are added to the reference pose, not to the sequence the game plays them over: layer them yourself (see [Layering an additive animation](#layering-an-additive-animation)). Those imported with version 1.5.0 or older fold the character up: import them again, and the new ones take their place.
 - Morph targets are not imported as shape keys. Morph heads (`BioMorphFace`) are applied to the head mesh itself, so a face can't be blended back to the base head.
 - The original 2007 and 2010 PC releases of Mass Effect 1 and 2 are not read, only their Legendary Edition versions. The Legendary Edition needs Windows, for the game's Oodle DLL.
 - Gestures, in cutscenes and conversations, follow the data's timing and weights, but the game's own blending is native code. A walking gesture steps the character away and back again, and new poses are held rather than looped. The second game's generic standing idle (`HMM_DL_StandingDefault` `DL_Idle`) is found only where a level cooks it in.

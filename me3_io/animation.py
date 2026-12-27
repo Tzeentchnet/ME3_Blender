@@ -36,6 +36,9 @@ class AnimSequenceData:
     num_frames: int
     rate_scale: float
     tracks: List[BoneTrack]
+    # bIsAdditive: the keys are offsets the game adds to the pose of another sequence (a flinch
+    # over the idle), not a pose: rotation = offset x pose, translation = pose + offset
+    additive: bool = False
 
 
 @dataclass(slots=True)
@@ -312,6 +315,7 @@ def _decode_sequence(
         num_frames=num_frames,
         rate_scale=head.rate_scale,
         tracks=tracks,
+        additive=bool(props.get("bIsAdditive", False)),
     )
 
 

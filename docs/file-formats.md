@@ -411,6 +411,11 @@ An instance's parameter values count only when the root `Material` has a paramet
 - **`AnimSequence`**:
   - Properties: `SequenceName`, `SequenceLength`, `NumFrames`, `RateScale`, `TranslationCompressionFormat`, `RotationCompressionFormat`, `KeyEncodingFormat` (`AKF_ConstantKeyLerp` vs `AKF_VariableKeyLerp`), and `CompressedTrackOffsets` (`4 x int32` per bone track: `trans_offset`, `num_trans_keys`, `rot_offset`, `num_rot_keys`).
   - Binary payload immediately after properties: `int32 byte_stream_len`, followed by `byte[byte_stream_len]` (`CompressedByteStream`).
+  - `bIsAdditive` marks an additive sequence (`AnimSequenceData.additive`): its keys are offsets the game adds to the pose of another sequence, not a pose. Per bone, in its parent's space: **rotation = offset x pose** (the offset conjugated on every bone but the root, like any other track's keys), **translation = pose + offset**. The flag decides, not the name.
+
+    The order comes from the planted feet, not from the game's code. In `CRB_ATA_CB_Atlas.ADD_CB_FireLoop` over `CB_Idle`, the Atlas's root moves 2.9 cm and its feet should stay where they are: they move at most 0.3 cm with offset x pose, and about 3 to 10 cm in the other orders tried. The Praetorian's worst claw moves 15 cm this way and 36 cm the other.
+
+    Few sequences are additive, and in the Legendary Edition's packages (localized copies left out) the flag and an `ADD*` name always go together in the second and third games: 34 in the third (the Atlas, Banshee, Adjutant, Praetorian and Scion, and one for cover), 4 in the second (`HMM_AM_PistolWeightShift`: two noises for the eyes). The first has 10, all named `ADD_*`.
 
 #### Track Keyframe Codecs
 

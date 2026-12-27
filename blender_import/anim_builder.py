@@ -24,6 +24,8 @@ _LINEAR = 1  # FCurve keyframe interpolation enum value for 'LINEAR'
 # Most bones don't move in most sequences: their curves were 2/3 of a crowded level's keys.
 _CONSTANT_RANGE = 1e-6
 
+ARMATURE_KEY = "me3_armature"  # on an imported Action: the armature it was imported onto
+
 
 def _bracket(times: List[float], t: float) -> Tuple[int, int, float]:
     """Return (i0, i1, alpha) so the value at source frame t lerps keys i0 -> i1 by alpha."""
@@ -117,6 +119,11 @@ def build_action_on_armature(
     the scene's frame range is set to the Action's; the scene frame rate is never changed.
     A curve that never changes has a single key: read the length off the Action's frame range,
     not off a curve.
+
+    An additive sequence (seq.additive, marked me3_additive on the Action) is added to the
+    reference pose. Being an offset x pose, not the pose x offset of an NLA strip set to Combine,
+    it layers exactly when it is the one below: its strip, then the other sequence's over it, set
+    to Combine.
     """
     scene = bpy.context.scene
     if fps is None:
@@ -133,6 +140,8 @@ def build_action_on_armature(
     action["me3_sequence"] = seq.sequence_name or seq.name
     action["me3_rate_scale"] = float(seq.rate_scale)
     action["me3_sequence_length"] = float(seq.length)
+    if seq.additive:
+        action["me3_additive"] = True
     slot = action.slots.new("OBJECT", arm_obj.name)
     layer = action.layers.new("Base")
     strip = layer.strips.new(type="KEYFRAME")
@@ -222,12 +231,16 @@ def build_action_on_armature(
         prev_q: Optional[mathutils.Quaternion] = None
         for k in range(num_keys):
             p_bl = ue3_vec_to_blender(pos_samples[k]) if pos_samples is not None else rest_p
+            if seq.additive and pos_samples is not None:
+                p_bl = rest_p + p_bl
             if rot_samples_ue is not None:
                 q_raw = rot_samples_ue[k]
                 # ME3 AnimSequence stores non-root rotations conjugated relative to RefSkeleton
                 if not is_root:
                     q_raw = (-q_raw[0], -q_raw[1], -q_raw[2], q_raw[3])
                 q_bl = ue3_quat_to_blender(q_raw)
+                if seq.additive:
+                    q_bl = q_bl @ rest_q
             else:
                 q_bl = rest_q
 
@@ -269,6 +282,49 @@ def build_action_on_armature(
         scene.frame_end = int(math.ceil(action.frame_end))
 
     return action
+
+
+def assign_action(arm_obj: bpy.types.Object, action: Optional[bpy.types.Action]) -> None:
+    """Make `action` the armature's Action, with its slot."""
+    if arm_obj.animation_data is None:
+        arm_obj.animation_data_create()
+    ad = arm_obj.animation_data
+    ad.action = action
+    if action is not None and ad.action_slot is None and len(action.slots):
+        ad.action_slot = action.slots[0]
+
+
+def imported_action(
+    arm_obj: bpy.types.Object, anim_set_name: str, sequence_name: str, length: float
+) -> Optional[bpy.types.Action]:
+    """The Action a sequence is already imported onto the armature as, or None. The length tells
+    apart sequences of one name in different packages' sets of one name."""
+    for a in bpy.data.actions:
+        if (
+            a.get(ARMATURE_KEY) == arm_obj.name
+            and a.get("me3_sequence") == sequence_name
+            and a.get("me3_anim_set") == anim_set_name
+            and abs(a.get("me3_sequence_length", 0.0) - length) < 1e-4
+        ):
+            return a
+    return None
+
+
+def is_additive(action: bpy.types.Action) -> bool:
+    return bool(action.get("me3_additive", False))
+
+
+def replace_action(old: bpy.types.Action, new: bpy.types.Action) -> None:
+    """Put `new` wherever `old` is used, under its name, and remove `old`."""
+    name = old.name
+    old.user_remap(new)
+    bpy.data.actions.remove(old)
+    new.name = name
+
+
+def on_nla(arm_obj: bpy.types.Object, action: bpy.types.Action) -> bool:
+    ad = arm_obj.animation_data
+    return ad is not None and any(s.action == action for t in ad.nla_tracks for s in t.strips)
 
 
 def push_action_to_nla(arm_obj: bpy.types.Object, action: bpy.types.Action, mute: bool = True) -> bpy.types.NlaStrip:

@@ -683,7 +683,7 @@ def held_sequence(seq: AnimSequenceData, time: float) -> AnimSequenceData:
                 rot_keys=[(0.0, _sample(t.rot_keys, at))] if t.rot_keys else [])
         for t in seq.tracks
     ]
-    return AnimSequenceData(seq.name, seq.sequence_name, 1.0 / src_fps, 1, 1.0, tracks)
+    return AnimSequenceData(seq.name, seq.sequence_name, 1.0 / src_fps, 1, 1.0, tracks, seq.additive)
 
 
 def loop_clip(seq: AnimSequenceData, start: float, span: float, wraps: bool = False) -> AnimSequenceData:
@@ -703,7 +703,7 @@ def loop_clip(seq: AnimSequenceData, start: float, span: float, wraps: bool = Fa
                 rot_keys=[(float(k), _sample(t.rot_keys, at)) for k, at in enumerate(ats)] if t.rot_keys else [])
         for t in seq.tracks
     ]
-    return AnimSequenceData(seq.name, seq.sequence_name, count / src_fps, count, 1.0, tracks)
+    return AnimSequenceData(seq.name, seq.sequence_name, count / src_fps, count, 1.0, tracks, seq.additive)
 
 
 def ambient_poses(pkg: ME3Package, actors: Iterable[Tuple[ExportEntry, str]], resolver=None) -> Dict[int, AmbientPose]:

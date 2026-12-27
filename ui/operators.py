@@ -11,7 +11,16 @@ import bpy
 from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
 
-from ..blender_import.anim_builder import build_action_on_armature, push_action_to_nla
+from ..blender_import.anim_builder import (
+    ARMATURE_KEY,
+    assign_action,
+    build_action_on_armature,
+    imported_action,
+    is_additive,
+    on_nla,
+    push_action_to_nla,
+    replace_action,
+)
 from ..blender_import.cutscene_builder import (
     ActorFinder,
     build_cutscene_actors,
@@ -850,16 +859,17 @@ def _import_sequences(
 ):
     """Build an Action per sequence. `selection` maps a set (an AnimSet's export index, a loose
     set's BioAnimSetData's: me3_io.animation.load_anim_set) -> sequence names to import; without
-    it, every set's sequences (name_filter, limit).
+    it, every set's sequences (name_filter, limit). A sequence the armature already has is not
+    imported again. The last one is left as the armature's Action.
 
-    Returns (number imported, IssueLog).
+    Returns (number imported, number it already had, IssueLog).
     """
     filt = name_filter.strip().lower()
-    imported = 0
+    imported = already = 0
     last_action = None
     with resolver.collect_issues() as issues:
         for uid in (list(selection) if selection is not None else anim_set_keys(pkg)):
-            if limit > 0 and imported >= limit:
+            if limit > 0 and imported + already >= limit:
                 break
             only = None
             if selection is not None:
@@ -875,6 +885,15 @@ def _import_sequences(
                 sname = seq.sequence_name or seq.name
                 if filt and filt not in sname.lower():
                     continue
+                if limit > 0 and imported + already >= limit:
+                    break
+                old = imported_action(arm_obj, aset.name, sname, seq.length)
+                if old is not None and is_additive(old) == seq.additive:
+                    already += 1
+                    last_action = old
+                    if push_to_nla and not on_nla(arm_obj, old):
+                        push_action_to_nla(arm_obj, old)
+                    continue
                 try:
                     last_action = build_action_on_armature(
                         seq,
@@ -883,21 +902,34 @@ def _import_sequences(
                         anim_set_name=aset.name,
                         apply_rate_scale=apply_rate_scale,
                     )
-                    last_action["me3_armature"] = arm_obj.name  # the Animations panel's Actions list
-                    if push_to_nla:
+                    last_action[ARMATURE_KEY] = arm_obj.name  # the Animations panel's Actions list
+                    if old is not None:  # version 1.5.0 or older made a pose of an additive sequence
+                        replace_action(old, last_action)
+                    if push_to_nla and not on_nla(arm_obj, last_action):
                         push_action_to_nla(arm_obj, last_action)
                 except Exception as ex:
                     note_issue(resolver, "animation", f"{aset.name}.{sname}", ex)
                     continue
                 imported += 1
-                if limit > 0 and imported >= limit:
-                    break
 
-    if last_action is not None and fit_scene_range:
-        context.scene.frame_start = int(last_action.frame_range[0])
-        context.scene.frame_end = int(math.ceil(last_action.frame_range[1]))
+    if last_action is not None:
+        from .preview import select_action_row, stop_preview  # (preview imports this module)
+
+        stop_preview(context, arm_obj, restore=False)  # the import replaces the preview
+        assign_action(arm_obj, last_action)
+        select_action_row(context.scene, arm_obj)
+        if fit_scene_range:
+            context.scene.frame_start = int(last_action.frame_range[0])
+            context.scene.frame_end = int(math.ceil(last_action.frame_range[1]))
     issues.print_report(f"{pkg.name} animation import")
-    return imported, issues
+    return imported, already, issues
+
+
+def _imported_message(imported: int, already: int, arm_obj) -> str:
+    had = f"{already} already imported onto {arm_obj.name}"
+    if already and not imported:
+        return f"Nothing new: {had}"
+    return f"Imported {imported} animation actions onto {arm_obj.name}" + (f" ({already} it already had)" if already else "")
 
 
 class IMPORT_SCENE_OT_me3_animset(bpy.types.Operator, ImportHelper):
@@ -935,7 +967,7 @@ class IMPORT_SCENE_OT_me3_animset(bpy.types.Operator, ImportHelper):
         if pkg is None:
             self.report({"ERROR"}, f"Failed to open {self.filepath}")
             return {"CANCELLED"}
-        imported, issues = _import_sequences(
+        imported, already, issues = _import_sequences(
             context,
             arm_obj,
             pkg,
@@ -946,11 +978,7 @@ class IMPORT_SCENE_OT_me3_animset(bpy.types.Operator, ImportHelper):
             fit_scene_range=self.fit_scene_range,
             push_to_nla=self.push_to_nla,
         )
-        if imported:
-            from .preview import stop_preview  # (preview imports this module)
-
-            stop_preview(context, arm_obj, restore=False)  # the import replaces the preview
-        _report_result(self, f"Imported {imported} animation actions onto {arm_obj.name}", issues)
+        _report_result(self, _imported_message(imported, already, arm_obj), issues)
         return {"FINISHED"}
 
 
@@ -1901,7 +1929,7 @@ class ME3_OT_import_anim_sequences(bpy.types.Operator):
             self.report({"ERROR"}, f"Package not found: {props.anim_package_loaded}")
             return {"CANCELLED"}
         settings = get_settings(context)
-        imported, issues = _import_sequences(
+        imported, already, issues = _import_sequences(
             context,
             arm_obj,
             pkg,
@@ -1911,9 +1939,5 @@ class ME3_OT_import_anim_sequences(bpy.types.Operator):
             fit_scene_range=settings.anim_fit_scene_range,
             push_to_nla=settings.anim_push_to_nla,
         )
-        if imported:
-            from .preview import stop_preview  # (preview imports this module)
-
-            stop_preview(context, arm_obj, restore=False)  # the import replaces the preview
-        _report_result(self, f"Imported {imported} animation actions onto {arm_obj.name}", issues)
+        _report_result(self, _imported_message(imported, already, arm_obj), issues)
         return {"FINISHED"}

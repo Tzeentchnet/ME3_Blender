@@ -512,14 +512,15 @@ def run_blender_tests() -> None:
     nla_before = len(gar_arm.animation_data.nla_tracks)
     before = set(bpy.data.actions.keys())
     assert bpy.ops.me3.import_anim_sequences() == {"FINISHED"}
-    picked = sorted(a.name for a in bpy.data.actions if a.name not in before)
+    # 5b imported both: they go on the NLA, and no second Action is made of them
+    assert set(bpy.data.actions.keys()) == before, sorted(set(bpy.data.actions.keys()) - before)
+    picked = sorted(a.name for a in bpy.data.actions if a.name in kept_actions and a["me3_sequence"] == "CB_CoverNeutral_Nav")
     assert len(picked) == 2 and all(a["me3_sequence"] == "CB_CoverNeutral_Nav" for a in map(bpy.data.actions.get, picked)), picked
     tracks = list(gar_arm.animation_data.nla_tracks)[nla_before:]
     assert len(tracks) == 2 and all(t.mute and len(t.strips) == 1 for t in tracks), [t.name for t in tracks]
     assert {t.strips[0].action.name for t in tracks} == set(picked)
     assert all(t.strips[0].action_slot is not None for t in tracks)
-    kept_actions += picked
-    print(f"[PASS] AnimSet picker: {len(items)} sequences listed, imported {picked} onto muted NLA tracks")
+    print(f"[PASS] AnimSet picker: {len(items)} sequences listed, {picked} put onto muted NLA tracks, not imported twice")
 
     # 6a. By default, level imports leave characters out (Garrus, his head, his bed sheets stay)
     skip_stats = import_level_package(
