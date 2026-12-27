@@ -6,7 +6,7 @@ This document describes the module organization, data structures, cross-package 
 
 ## 1. Extension Entry Point & Registration
 
-- **[`blender_manifest.toml`](../blender_manifest.toml)**: Declares extension ID `io_scene_me3` (version `1.4.0`, `type = "add-on"`, `blender_version_min = "5.0.0"`, `SPDX:GPL-3.0-or-later`).
+- **[`blender_manifest.toml`](../blender_manifest.toml)**: Declares extension ID `io_scene_me3` (version `1.5.0`, `type = "add-on"`, `blender_version_min = "5.0.0"`, `SPDX:GPL-3.0-or-later`).
 - **[`__init__.py`](../__init__.py)**:
   - Registers `_CLASSES` in this order: `ME3AddonPreferences` (`ui/settings.py`, 4.3), the scan, import, list and select operators of `ui/operators.py` (`_OPERATOR_CLASSES`), then `ASSET_CLASSES` (`ui/assets.py`), `PREVIEW_CLASSES` (`ui/preview.py`) and `PANEL_CLASSES` (`ui/panels.py`: property groups, then lists, then the panels that use them).
   - Attaches `bpy.types.Scene.me3_props` (`PointerProperty(type=ME3SceneProperties)`) and appends five entries (`Level`, `Models`, `Animations`, `Cutscene`, `Conversation`) to `bpy.types.TOPBAR_MT_file_import`.

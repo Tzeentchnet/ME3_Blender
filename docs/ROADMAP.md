@@ -1,6 +1,6 @@
 # Roadmap: `io_scene_me3`
 
-**Updated:** 2026-12-27 (add-on version 1.4.0) · **Finished work:** [workdone.md](workdone.md)
+**Updated:** 2026-12-27 (add-on version 1.5.0) · **Finished work:** [workdone.md](workdone.md)
 
 This roadmap lists the work that is still open. Finished work, with its evidence, is in [workdone.md](workdone.md); item names are the same in both (3.x for the findings of the 1.0.0 audit, N1 to N7 for the findings of the 2026-12-09 review, A1 to A7 and S1 to S6 for the audit of 1.4.0, the planned groups 1.1 to 1.4 of §2, and L1 to L18 of §3). Every finding of the 1.0.0 audit is closed, and so are N1 to N5; of the 1.4.0 audit's, A1, A3, A4, A7, S1 and S2 are fixed and the rest are open. Effort: **S** = under a day, **M** = a few days, **L** = a week or more.
 
@@ -81,7 +81,7 @@ The first version and the shading pass are done (the *Light-Maps* option, shaded
 
 ## 2. Planned groups
 
-The numbers 1.1 to 1.4 are the groups the work was planned under after the 1.0.0 audit. They are labels, not version numbers: the add-on's releases (1.1.0, 1.1.1, 1.3.0, 1.4.0) shipped work from several groups and from §3 and §4. Only open items are listed; a group whose items are all done (1.0.1) is in [workdone.md](workdone.md).
+The numbers 1.1 to 1.4 are the groups the work was planned under after the 1.0.0 audit. They are labels, not version numbers: the add-on's releases (1.1.0, 1.1.1, 1.3.0, 1.4.0, 1.5.0) shipped work from several groups and from §3 and §4. Only open items are listed; a group whose items are all done (1.0.1) is in [workdone.md](workdone.md).
 
 ### 1.1: Animation and characters
 

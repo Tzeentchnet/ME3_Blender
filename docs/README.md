@@ -46,7 +46,7 @@ flowchart LR
 
 | Path | Purpose |
 | --- | --- |
-| [blender_manifest.toml](../blender_manifest.toml) | Blender extension manifest (`id = "io_scene_me3"`, `version = "1.4.0"`, `blender_version_min = "5.0.0"`). |
+| [blender_manifest.toml](../blender_manifest.toml) | Blender extension manifest (`id = "io_scene_me3"`, `version = "1.5.0"`, `blender_version_min = "5.0.0"`). |
 | [__init__.py](../__init__.py) | Extension entry point (`ME3AddonPreferences`, File > Import menu hooks, class/property registration). |
 | [me3_io/](../me3_io/__init__.py) | Blender-independent UE3/ME3 binary readers, archive/package parsers, property deserializer, and asset resolver. |
 | [me3_io/binary_reader.py](../me3_io/binary_reader.py) | Little-endian `BinaryReader`, UE3 primitive types (`FName`, `FBulkData`), block decompression, and packed normal decoding. |
